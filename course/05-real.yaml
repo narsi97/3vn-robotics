@@ -44,40 +44,83 @@ lessons:
       So the host runs everything else. The 50 Hz control loop, the
       controllers, limits, logging and every decision stay on the computer
       running ROS, and the hardware interface, `FeetechSystemInterface`, is a
-      thin adapter: once per cycle it writes six goal positions in one packet
-      and reads back six positions, speeds, loads and temperatures. It is about
-      a third the size of the interface the project's first robot needed for
-      its microcontroller, because there is no firmware of ours on the other
-      end to keep in step with.
+      thin adapter. Once per cycle it sends one packet asking all six servos
+      for their position, speed, load, voltage and temperature, collects six
+      replies, and sends one packet with six new goal positions. There is no
+      firmware of ours on the other end to keep in step with it.
 
-      The numbers decide the split. At 1 Mbit/s the bus carries one read and
-      one write of six servos in a few milliseconds, well inside a 20 ms
-      cycle. Anything that would need a faster loop than that — current
-      control, a force-limited grip — is the servo's job, not the host's.
+      **The numbers decide the split.** One cycle is a 14-byte request, six
+      14-byte replies and a 26-byte write: 124 bytes. At 1 Mbaud, with ten
+      bits on the wire per byte, that is about 1.2 ms of a 20 ms cycle,
+      before each servo's small delay in replying. The bus has room to
+      spare; anything that would need a much faster loop — current control,
+      a force-limited grip — is the servo's job, not the host's.
 
-      What the servo cannot do is be trusted to know the arm. It knows counts,
-      not radians, and nothing about the joint it turns. Turning one into the
-      other, per joint, is the calibration lesson's job.
+      What the interface is responsible for is short, and every item on it is
+      a decision about the physical arm: refuse to start if a servo the
+      description names is not there; never move the arm on activation, so
+      the first goal is wherever the arm already is; turn a joint's radians
+      into a servo's counts using the profile's calibration; report a bus that
+      stops answering as an error the controller manager acts on; and pass on
+      what the servos measure about themselves.
+
+      It talks to a **transport**, not a serial port, so all of that runs
+      against a simulated bus of six STS3215s, behind a TCP port. The same
+      class runs unchanged over a USB serial adapter. TCP is also how a Mac
+      will reach the real adapter, because Docker on macOS cannot pass a USB
+      device into a container; the host-side bridge for that does not exist
+      yet.
     concepts:
       - term: Host-side control loop
-        meaning: >-
-          Running the control loop on the computer that runs ROS, with the
-          hardware below it doing only what must be done in real time. Here the
-          servos close their own position loops.
+        meaning: Running the control loop on the computer that runs ROS, with the hardware below it doing only what must be done in real time. Here the servos close their own position loops.
       - term: Bus servo
-        meaning: >-
-          A servo with its own controller and an id, sharing one serial line
-          with others. It is addressed, not wired to a pin, and it answers with
-          what it measures.
+        meaning: A servo with its own controller and an id, sharing one serial line with others. It is addressed, not wired to a pin, and it answers with what it measures.
+      - term: Sync read
+        meaning: One instruction that asks several servos for the same registers; each answers in turn, in the order asked. How six servos are read in one exchange.
     read:
       - so101.md
       - architecture.md
       - decisions/0003-hardware-seam.md
-    planned: >-
-      The `feetech` hardware interface and its 23 unit tests exist, and run
-      against a simulated servo bus; the steps are being written around
-      them, and will be checked on the physical arm in the first recorded
-      session.
+    steps:
+      - do: Read what the interface is responsible for. It is the only code that is different when the arm is real.
+        run: sed -n 16,45p src/threevn_hardware/include/threevn_hardware/feetech_system_interface.hpp
+      - do: Start six simulated servos. Leave this terminal running.
+        run: make fake-bus
+        expect: '`fake Feetech bus: 6 servos (ids 1,2,3,4,5,6) on 127.0.0.1:6560`.'
+      - do: In a second terminal, run the arm against them through the real hardware interface.
+        run: make robot BUS=fake
+        expect: '`6 servos answering on 127.0.0.1:6560 (tcp)`, then the three controllers configured and activated. The bus terminal says `host connected`.'
+      - do: In a third terminal, look at the hardware side of the seam.
+        run: "make shell\nros2 control list_hardware_components\nros2 control list_hardware_interfaces | grep -E \"effort|temperature\"\n"
+        expect: "`plugin name: threevn_hardware/FeetechSystemInterface`, `state: ... active`, `read/write rate: 50 Hz`. Then an `effort` and a `temperature` state interface per joint: what each servo reports about itself, which neither the mock nor Gazebo's servo has."
+      - do: From the host, run a scenario through it.
+        run: make scenario NAME=home
+        expect: '`PASS`. The same scenario as on the mock and in Gazebo, now through the plugin that will drive the real arm, with six simulated servos behind it.'
+      - do: Stop the arm with Ctrl-C in its terminal, then the bus with Ctrl-C in its own.
+        expect: The arm's log ends with `Successful 'deactivate' of hardware 'so101_follower'`. On the real arm that is the moment the servos let go.
+    checkpoint: >-
+      `list_hardware_components` names `FeetechSystemInterface` at 50 Hz,
+      and `home` passes through it against the simulated bus.
+    pitfalls:
+      - symptom: '`make robot BUS=fake` dies at once with `exit code -6`.'
+        cause: 'The line above it says why. `cannot connect to 127.0.0.1:6560: Connection refused` means no bus is running; the controller manager then aborts, because the hardware could not be configured.'
+        fix: Start `make fake-bus` in another terminal first, and wait for its `6 servos` line.
+      - symptom: The bus was running, and after `make stop` it is gone.
+        cause: '`make stop` stops everything this workspace runs, and the simulated bus is one of those programs.'
+        fix: Start `make fake-bus` again. Stop the arm with Ctrl-C in its terminal when you want the bus to stay up.
+      - symptom: A second `make robot BUS=fake` gets no answers from a bus that is clearly running.
+        cause: The simulated bus serves one host at a time, as a real bus has one adapter. An earlier stack may still hold it.
+        fix: Ctrl-C the earlier stack, or `make stop` and start the bus again.
+    quiz:
+      - q: Why does the SO-101 need no microcontroller between the computer and the motors?
+        a: Each servo closes its own position loop and speaks a serial protocol. The computer can address all six on one bus directly, so there is nothing left for a microcontroller to do.
+      - q: One cycle moves 124 bytes. At 1 Mbaud, how much of a 50 Hz cycle is that?
+        a: 1240 bits, about 1.2 ms of the 20 ms cycle, plus each servo's short reply delay. The bus is far from the limit; the loop rate is decided by the controllers, not the wire.
+      - q: Why is the first goal after activation wherever the arm already is, and not `home`?
+        a: The arm could have been left anywhere, or moved by hand while it was off. A first goal of `home` would drive it there at full speed the instant torque comes on.
+    exercise:
+      task: Find the test that proves activation does not move the arm. Read what it sets up and what it checks, then describe what would happen on the bench if that test were deleted and the bug it guards against came back.
+      hint: '`TEST(Activate, DoesNotMoveTheArm)` in `src/threevn_hardware/test/test_feetech_system_interface.cpp`.'
   - id: protocol-on-a-laptop
     title: Somebody else's protocol, tested on your laptop
     tags: [hardware, testing]
@@ -89,54 +132,98 @@ lessons:
       servo attached.
     body: |
       The SO-101's servos speak Feetech's protocol, not one this project
-      designed: a header of two `0xFF` bytes, an id, a length, an instruction,
-      parameters and a one-byte checksum. Somebody else's protocol is the
-      normal case in robotics, and it changes what testing means. You cannot
-      fix the other end, so the job is to read the documentation once,
-      carefully, write down what you understood as tests, and make the code
-      agree with them.
+      designed:
+
+      ```
+      instruction   FF FF  ID  LEN  INSTR  PARAM...  CHK
+      status        FF FF  ID  LEN  ERROR  PARAM...  CHK
+
+      LEN = number of PARAM bytes + 2
+      CHK = ~(ID + LEN + INSTR + PARAM...) & 0xFF
+      ```
+
+      Somebody else's protocol is the normal case in robotics, and it changes
+      what testing means. You cannot change the other end, and you cannot
+      compile your code into it. The only way to be wrong is to have misread
+      the manual. So the job is to read it once, carefully, write down what
+      you understood as tests, and make the code agree with them.
 
       Two kinds of test, for two different mistakes. **Packets worked out by
       hand**: a ping to servo 1, a read of its position, a synchronised write
-      to all six, each written out byte by byte from the datasheet and
-      compared with what the code builds. These catch the code disagreeing
-      with the reading. **A simulated bus**: six STS3215s in software,
-      in-process for unit tests and behind a TCP port for the whole stack
-      (`make fake-bus`), so the real hardware interface can run every scenario
-      with no arm attached.
+      to two servos, each written out byte by byte from the published layout
+      and compared with what the code builds. Those catch the code disagreeing
+      with the reading. **A simulated bus**: six STS3215s in software, which
+      the hardware interface can be run against in every test and in the whole
+      stack. Those catch the interface mishandling a servo: a missing one, a
+      slow one, a reply split across two reads.
 
-      Be honest about what that proves. The simulated bus was written from the
-      same reading of the protocol as the code, so the two agree by
-      construction. A wrong register address, a byte-order mistake or a
-      misread sign bit would pass both. Only a real servo can catch those, and
-      the first session on the physical arm is planned to: a wrong voltage
-      register shows up as a servo claiming 200 V.
+      Be precise about what the second kind proves. The simulated bus was
+      written from the same reading of the protocol as the driver, and it
+      includes the same header: it frames, checks and parses with the same
+      functions. Where the reading is wrong, both are wrong the same way, and
+      they agree. This lesson has you plant exactly that — the checksum's
+      complement, forgotten — and watch the simulated bus and every interface
+      test stay green while the hand-worked packets go red. A real servo would
+      reject every packet.
 
-      The same transport that reaches the simulated bus over TCP is how a Mac,
-      whose Docker cannot reach a USB device, reaches the real one.
+      So the hand-worked tests are the ones standing between a misreading and
+      the bench, and even they only check the reading against itself. A
+      register address read off the wrong row, or a sign bit in the wrong
+      place, would pass everything here. The first session on the physical arm
+      is planned to catch those: a wrong voltage register shows up as a servo
+      claiming 200 V.
     concepts:
       - term: Framing
-        meaning: >-
-          How a receiver finds where one packet ends and the next begins in a
-          stream of bytes. Here, the two-byte header and a length.
+        meaning: How a receiver finds where one packet ends and the next begins in a stream of bytes. Here, the two-byte header and a length.
       - term: Checksum
-        meaning: >-
-          A short value computed from a packet's bytes and sent with it, so the
-          receiver can tell a corrupted packet from a good one. The Feetech
-          protocol uses one byte.
+        meaning: A short value computed from a packet's bytes and sent with it, so the receiver can tell a corrupted packet from a good one. The Feetech protocol uses one byte, the complement of a sum.
       - term: Agreement by construction
-        meaning: >-
-          Two pieces of code written from the same understanding, which
-          therefore agree whether or not the understanding is right. A simulator
-          and a driver from one reading of a datasheet.
+        meaning: Two pieces of code written from the same understanding, or sharing the same functions, which therefore agree whether or not the understanding is right. A simulator and a driver built from one reading of a datasheet.
+      - term: Little-endian
+        meaning: Storing a multi-byte number low byte first. The STS3215 does, so count 2048 (`0x0800`) goes on the wire as `00 08`.
     read:
       - so101.md
       - testing.md
-    planned: >-
-      The protocol code exists, with 24 tests against packets worked out by
-      hand and 16 against the simulated bus. The steps are being written;
-      until a real servo answers, the register table is a reading of the
-      datasheet and says so.
+    steps:
+      - do: Read the wire format, as the header writes it down.
+        run: sed -n 16,50p src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
+      - do: 'Work out a ping to servo 1 by hand before you look: header, id, length, instruction `01`, checksum. Then compare.'
+        run: grep -n -A6 "TEST(Encode, Ping)" src/threevn_hardware/test/test_feetech_protocol.cpp
+        expect: '`FF FF 01 02 01 FB`. The sum is `01 + 02 + 01 = 04`, and its complement is `FB`.'
+      - do: 'Run the three suites that cover the bus: the hand-worked packets, the simulated bus, and the interface against it.'
+        run: "make shell\ncd /ws/build/threevn_hardware\n./test_feetech_protocol | tail -1\n./test_fake_feetech_bus | tail -1\n./test_feetech_system_interface | tail -1\n"
+        expect: '`[  PASSED  ] 24 tests.`, `[  PASSED  ] 16 tests.`, `[  PASSED  ] 31 tests.`'
+      - do: 'Now misread the manual on purpose. On the host, in `src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp`, find `checksum()` and change `~sum & 0xFF` to `sum & 0xFF`: the complement, forgotten. Then rebuild that package and run all three again, in the shell.'
+        run: "cd /ws && colcon build --packages-select threevn_hardware\ncd /ws/build/threevn_hardware\n./test_feetech_protocol | tail -1\n./test_fake_feetech_bus | tail -1\n./test_feetech_system_interface | tail -1\n"
+        expect: '`13 FAILED TESTS` in the first, every one a packet worked out by hand. Then `PASSED 16` and `PASSED 31`: the simulated bus checks with the same wrong function, so it agrees with the wrong driver, and every interface test passes on top of it.'
+      - do: Put it back, rebuild, and confirm all three are green.
+        run: "git checkout src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp\nmake test\n"
+        expect: '`git checkout` on the host. `make test` rebuilds and runs everything: `0 failures`.'
+    checkpoint: >-
+      You watched 13 hand-worked packet tests fail while the simulated bus
+      and 31 interface tests passed the same broken checksum, and you can
+      say why.
+    pitfalls:
+      - symptom: '`./test_feetech_protocol: No such file or directory`.'
+        cause: The test binaries are built into the build volume by `make test`, and you are in the wrong directory or have not built yet.
+        fix: Run `make test` once, then `cd /ws/build/threevn_hardware` inside `make shell`.
+      - symptom: You reverted the change and the tests still fail.
+        cause: The protocol is a header compiled into each test. Editing it changes nothing until the package is rebuilt.
+        fix: '`colcon build --packages-select threevn_hardware` in the shell, or `make test` from the host.'
+      - symptom: Every packet test fails, not thirteen.
+        cause: The edit changed more than the complement, or the file did not compile and an older binary is running.
+        fix: '`git diff` on the host should show exactly one changed line. Read the build output for errors.'
+    quiz:
+      - q: Why did the simulated bus accept packets with a checksum no real servo would?
+        a: It checks packets with the same `checksum()` the driver builds them with. A shared misreading is invisible to it, so it agrees with the driver by construction.
+      - q: Then what is the simulated bus good for?
+        a: "Everything that is not a misreading of the protocol: a missing servo, a quiet one, a reply split across two reads, the interface's behaviour over many cycles. It tests the interface's logic, not the reading."
+      - q: What would check the reading itself, before a servo arrives?
+        a: An implementation nobody here wrote. Feetech's own SDK, or the one LeRobot uses, encoding the same packets, would be an independent reading to compare against. Short of that, a real servo.
+    exercise:
+      task: Write out, byte by byte, the sync write that sends servo 1 to count 2048 and servo 2 to count 1024 in one packet. The goal-position register is address `0x2A`, two bytes wide. Then check your bytes against the encoder with a test of your own beside the existing ones.
+      hint: 'Broadcast id `FE`, instruction `83`, then the address, the width, and an id followed by its two bytes for each servo. Low byte first: 1024 is `00 04`.'
+      answer: '`FF FF FE 0A 83 2A 02 01 00 08 02 00 04 39`. Eight parameter bytes, so the length is `0A`; the sum of everything after the header is `0x1C6`, whose low byte `C6` complemented is `39`.'
   - id: decide-how-it-fails
     title: Decide how it fails before it fails
     tags: [hardware, safety, testing]
@@ -148,46 +235,92 @@ lessons:
       or the host goes wrong.
     body: |
       A robot's failure behaviour should be a decision written down before
-      the failure, not a discovery made during it. For a bus of six servos
-      there are four failures worth deciding in advance:
+      the failure, not a discovery made during it. For a bus of six servos,
+      these are the failures worth deciding in advance, and what this arm does
+      about each:
 
-      | failure | decided behaviour |
-      |---|---|
-      | a servo does not answer at start-up | refuse to activate, naming the joint and its id |
-      | a servo stops answering while running | mark the link lost after half a second of silence, and stop commanding |
-      | a reply arrives corrupted | discard it, count it, keep the last good reading, and say so when it repeats |
-      | the host stops sending | **not decided yet** |
+      | failure | what happens | how you know |
+      |---|---|---|
+      | a servo does not answer at start-up | the interface refuses to configure, naming the joint and its id | you run it in this lesson |
+      | the bus connection closes while running | the next write fails, and the controller manager takes the hardware and every controller out of service in that cycle | you run it in this lesson |
+      | a servo is connected but silent | one missed reply is a glitch and the last state stands; half a second of silence is an error | the `Link` tests |
+      | a reply arrives corrupted | its checksum fails, it is dropped, and the parser keeps looking for the next header | the `Parse` tests |
+      | the stack is stopped | the hardware is deactivated, and torque is released: the arm goes limp | you run it in this lesson |
+      | the host stops: a crash, a hang | the servos keep torque on and hold the last goal | **not decided yet** |
 
-      The first three are implemented in the hardware interface and tested
-      against the simulated bus, which can be told to drop a servo, go quiet or
-      garble a reply. The fourth is the hard one, and it is honest to leave it
-      open rather than pretend. A bus servo holds its last goal position
-      forever: if the computer above it hangs, the arm stays rigid wherever it
-      was, under power. Whether that is safe depends on what it was doing. An
-      arm holding a part over a person should perhaps let go; an arm holding
-      itself up should certainly not.
+      The last row is the hard one, and it is honest to leave it open rather
+      than pretend. A bus servo holds its last goal for as long as it has
+      power. If the computer above it hangs, the arm stays rigid wherever it
+      was. Whether that is safe depends on what it was doing: an arm holding
+      itself up should certainly not let go; an arm pressing into something,
+      or into someone, perhaps should.
 
-      One more decision is already made, and it is the safer failure for a
-      person: when the stack stops, the interface turns torque off and the arm
-      goes limp where it is. That is why the course drives the arm to `rest`,
-      a pose it can be left in, before stopping anything.
+      The stopped row was wrong until this lesson was written, and how it was
+      wrong is the point of the lesson. The decision had been made — release
+      the servos on stop, the safer failure for a person near the arm — and
+      the hardware interface implemented and tested it. But `make stop`
+      killed the stack with `-9`, which gives the interface no chance to run,
+      so the decided behaviour only happened on Ctrl-C. Measured on the
+      simulated bus: after `make stop`, all six servos still had torque on.
+      `make stop` now asks first, with SIGINT, and only forces what has not
+      exited a few seconds later. A decision is only as good as the paths
+      that reach it.
+
+      And it is still true that the arm goes limp where it is when the stack
+      stops. That is why the course drives it to `rest`, a pose it can be left
+      in, before stopping anything.
     concepts:
       - term: Link lost
-        meaning: >-
-          The hardware interface's verdict that a servo has stopped answering,
-          reached after a fixed silence rather than on the first missed reply.
+        meaning: The hardware interface's verdict that the servos have stopped answering, reached after half a second of silence rather than on the first missed reply.
       - term: Safe failure state
-        meaning: >-
-          What a machine does when it can no longer be controlled. For an arm
-          there is rarely one right answer: limp drops what it holds, rigid
-          holds whatever it was doing.
+        meaning: 'What a machine does when it can no longer be controlled. For an arm there is rarely one right answer: limp drops what it holds, rigid holds whatever it was doing.'
+      - term: Graceful shutdown
+        meaning: Asking a process to stop so it can run its own clean-up, before forcing it. For this arm, the clean-up is releasing the servos.
     read:
       - so101.md
       - safety.md
-    planned: >-
-      Half the code exists and is tested: a missing servo, a quiet one, a
-      corrupt reply and torque on. What a servo does when the host goes
-      quiet is not decided yet, and the lesson waits on that decision.
+    steps:
+      - do: 'Start a bus with one servo missing: no id 3, the elbow.'
+        run: make fake-bus IDS=1,2,4,5,6
+        expect: '`fake Feetech bus: 5 servos (ids 1,2,4,5,6) on 127.0.0.1:6560`.'
+      - do: In a second terminal, try to bring the arm up.
+        run: make robot BUS=fake
+        expect: '`no answer on 127.0.0.1:6560 from: elbow_flex (id 3). Check power, the bus cable, and that each servo was given its id.` Then the controller manager exits with code -6. That is the refusal, not a crash: five servos answering out of six is an arm with one joint nobody controls.'
+      - do: Stop the bus with Ctrl-C. Start a full one, bring the arm up against it, and from a third terminal check that it moves.
+        run: "make fake-bus\nmake robot BUS=fake\nmake scenario NAME=home\n"
+        expect: 'Three terminals: the bus, the arm, and `PASS` from the scenario.'
+      - do: 'Now pull the bus away while the arm is running: Ctrl-C in the bus terminal. Then look, from a shell.'
+        run: "make shell\nros2 control list_hardware_components | grep state\nros2 control list_controllers\n"
+        expect: "`state: id=1 label=unconfigured`, and all three controllers `inactive`. The arm's log says `Deactivating following hardware components as their write cycle resulted in an error: [ so101_follower ]`. One failed write took the whole arm out of service, in one cycle."
+      - do: A bus that stays connected but goes quiet takes a slower path, and the unit tests show it. Run them, in the same shell.
+        run: "cd /ws/build/threevn_hardware\n./test_feetech_system_interface --gtest_filter='Link.*:Shutdown.*'\n"
+        expect: 'Five tests: one missed reply is a glitch, a servo that stays quiet is an error, the link recovers when it comes back, deactivation releases the servos, cleanup closes the bus.'
+      - do: 'Read how `make stop` now stops things: asked first, then told.'
+        run: 'grep -n -B8 -A4 "^stop: up" Makefile'
+    checkpoint: >-
+      You saw a missing servo refused by name and a lost bus take the arm
+      out of service in one cycle, and you can say which failure is still
+      undecided and why.
+    pitfalls:
+      - symptom: "`terminate called after throwing an instance of 'std::runtime_error'` and `exit code -6`."
+        cause: It looks like a crash. It is how the controller manager reacts when hardware refuses to configure.
+        fix: 'Read the `FeetechSystemInterface` line just above it: it names the servo, or says why the bus could not be opened.'
+      - symptom: You restarted the bus, and the arm did not come back.
+        cause: Once a write has failed, the controller manager deactivated the hardware, and it stays down until the stack is restarted. Recovering by itself is only for a servo that went quiet briefly, inside the half second.
+        fix: Ctrl-C the arm's terminal and start `make robot BUS=fake` again.
+      - symptom: On the real arm, the joints are stiff after the computer froze.
+        cause: 'The host-crash row: the servos hold their last goal with torque on, and nothing told them otherwise.'
+        fix: Power the servos off at the switch, holding the arm, because it will drop. Deciding what should happen instead is this lesson's exercise.
+    quiz:
+      - q: Why does the interface wait for half a second of silence before calling the link lost, instead of failing on the first missed reply?
+        a: 'A single missed reply happens on any real bus: noise, a slow servo. Failing on one would stop the arm for glitches. Half a second is long enough to mean something is wrong, and short enough that the controllers stop acting on stale positions quickly.'
+      - q: '`make stop` used to kill everything with `-9`. Why did that matter for the real arm?'
+        a: '`-9` gives the hardware interface no chance to deactivate, so torque was never released: the arm stayed rigid, holding its last goal, though the decided behaviour on stop was to let go.'
+      - q: When the host crashes, the arm stays rigid. Why is that not simply wrong?
+        a: Rigid is right for an arm holding itself up, or holding something over a bench. It is wrong for an arm pressing into something. The right answer depends on what it was doing, which is why it is a decision to make, not a bug to fix.
+    exercise:
+      task: 'Decide the last row. Write down what the SO-101 should do when the host has sent nothing for one second, for each of: resting, holding a pose in the air, and gripping an object. Then say where that behaviour could live, given that the thing that failed is the host itself.'
+      hint: 'Anything that runs on the host has failed along with it. Look for what is still running when it is not: the servos themselves, or something between them and their power supply.'
   - id: where-safety-lives
     title: Where safety actually lives
     tags: [safety, hardware]
@@ -956,18 +1089,33 @@ project:
   brief: |
     One day the SO-101 will be assembled on a desk, and someone will plug
     it in for the first time. Write the runbook for that day — then rehearse
-    every step that can be rehearsed against the simulated servo bus.
+    every step that can be rehearsed, against the simulated servo bus.
 
-    A runbook is only useful if each step can be checked. Every line must
-    name the command, test or document that verifies it: before power,
-    wiring, first power with torque off, setting each servo's id one at a
-    time, finding zero, the first small and slow motion, what to watch, and
-    how to abort.
+    A runbook is only useful if each step can be checked. Every line you
+    write must name the command, test or document that verifies it, and say
+    plainly which steps cannot be rehearsed without the arm.
   read:
     - safety.md
     - so101.md
     - dashboard.md
-  planned: >-
-    Waits on the three servo lessons before it. The rehearsal it needs
-    already exists: `make fake-bus`, then `make robot BUS=fake`, runs the
-    real hardware interface against six simulated servos.
+  tasks:
+    - do: "**Before power.** List what must be green first, and how to check it: the fast suite, the integration tier through the real hardware interface against a simulated bus, and the profile's calibration still marked `assumed`."
+      run: "make test\nmake test-ros TARGET=feetech\n"
+    - do: "**Wiring.** From `docs/so101.md` and `docs/safety.md`: the servo supply and the voltage the profile assumes, the adapter and the daisy chain, the arm clamped to the bench, and where the power switch must be. The arm's bill of materials has no emergency stop; say where yours goes."
+    - do: '**Ids.** Each servo must be given its id alone on the bus, before assembly. Find out what this project has for doing that, and write down what is missing.'
+    - do: '**First power, torque off.** What the interface reads before it powers anything, and how you will know every servo answered. Use the start-up refusal from the failure lesson.'
+    - do: '**First motion.** The smallest, slowest command you would send first, and to which joint. Why that one?'
+    - do: '**What to watch.** Readiness, including a joint straining or a servo running hot, and the version block — and what each would tell you.'
+    - do: '**Abort.** The physical abort, and the software one. Say which leaves the arm limp and which leaves it rigid, and what you do about the rigid one.'
+    - do: 'Rehearse the software half for real: the arm against a simulated bus, the dashboard, a scenario, then pull the bus and watch readiness go red.'
+      run: "make fake-bus\nmake robot BUS=fake\nmake dash\nmake scenario NAME=home\n"
+  done_when:
+    - Every step names the command, test or document that verifies it.
+    - You rehearsed against the simulated bus, and saw `/readyz` go from 200 to 503 when you pulled it, with the reasons it gave.
+    - It says plainly which steps cannot be rehearsed without the arm, and what is missing for the ones that cannot be done at all yet.
+    - Someone else could follow it without asking you anything.
+  hints:
+    - title: The first motion
+      body: Pick the joint whose failure would hurt least and whose limit is furthest from anything — and command a few degrees, slowly, with your hand near the switch. Nothing about the first motion should be interesting.
+    - title: What readiness said when the bus went
+      body: 'With the bus pulled, `/readyz` answered 503 with three reasons: the joint state was seconds old, and `joint_state_broadcaster` and `arm_controller` were not active. Each is a line your runbook can tell someone to look for.'
