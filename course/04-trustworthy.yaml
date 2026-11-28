@@ -32,23 +32,6 @@ lessons:
     tags: [testing]
     builds_on: [fast-tests-or-no-tests, scenarios-are-tests]
     minutes: 30
-    flavors:
-      so101:
-        steps:
-          - do: Run the fast layer. It needs no robot, so it is the same command.
-            run: time make test
-          - do: Run the integration layer against the SO-101. It starts a real ROS graph against mock hardware.
-            run: time make test-ros PROFILE=so101_follower
-          - do: Run the simulation layer. Go and make tea.
-            run: time make test-sim PROFILE=so101_follower
-          - do: >-
-              Start the SO-101 in Gazebo, run the acceptance sequence against
-              it, then copy its report out.
-            run: |
-              make so101
-              make acceptance
-              make acceptance-report
-            expect: '`./acceptance.md` in your checkout, naming the commit, the target and every step''s result.'
     objective: Know which layer should catch a given bug, and why that layer and not another.
     body: |
       The test pyramid you already use survives contact with robotics, but
@@ -57,7 +40,7 @@ lessons:
 
       | layer | needs | catches | takes |
       |---|---|---|---|
-      | `make test` | nothing | config, structure, kinematics, inertia, the seam, protocol and firmware logic | under a minute |
+      | `make test` | nothing | config, structure, kinematics, the seam, the servo protocol and the hardware interface | under a minute |
       | `make test-ros` | a ROS graph, mock hardware | node startup, interface contracts, limit enforcement, transforms | a couple of minutes |
       | `make test-sim` | Gazebo | spawning, controllers under physics, real-time factor, scenarios | a few minutes |
       | `make acceptance` | Gazebo and the dashboard | the whole sequence, with a report naming the build | a minute or two, plus setup |
@@ -75,19 +58,20 @@ lessons:
       It is worth noticing how much ends up in the bottom layer. Geometry,
       limits, inertia, naming, structure, package boundaries, forward
       kinematics, readiness logic, the HTTP contract of the dashboard, the
-      wire protocol, and the firmware's safety behaviour all run with no
-      simulator and no hardware. That is deliberate: those tests run in
+      servo bus protocol, and what the hardware interface does with a
+      missing, quiet or garbled servo all run with no simulator and no
+      hardware. That is deliberate: those tests run in
       seconds, so they run constantly.
     steps:
-      - do: Run the fast layer.
+      - do: Run the fast layer. It needs no robot, so it is the same command.
         run: time make test
-      - do: Run the integration layer. It starts a real ROS graph against mock hardware.
+      - do: Run the integration layer against the SO-101. It starts a real ROS graph against mock hardware.
         run: time make test-ros
       - do: Run the simulation layer. Go and make tea.
         run: time make test-sim
       - do: >-
-          Run the acceptance sequence against a running robot, then copy its
-          report out.
+          Start the SO-101 in Gazebo, run the acceptance sequence against
+          it, then copy its report out.
         run: |
           make sim
           make acceptance
@@ -121,9 +105,10 @@ lessons:
           running graph, and needs no physics to do it.
       - q: The robot sinks into the floor when it spawns. Which layer?
         a: >-
-          `make test-sim` for the symptom — though the base's version of this
-          bug was actually caught by a fast test that checked the chassis sat
-          on its wheels, before anyone saw it in Gazebo.
+          `make test-sim` for the symptom, because only physics shows it.
+          The cause is often cheaper to catch: a wrong inertia or a
+          collision shape below the root is visible in the description
+          alone, to a fast test, before anyone opens Gazebo.
     exercise:
       task: >-
         Take the last three bugs you fixed in your own work. For each, name
@@ -134,7 +119,6 @@ lessons:
       - testing.md
 
   - id: tests-that-cannot-lie
-    scope: any
     title: Tests that cannot pass by accident
     tags: [testing]
     builds_on: [test-layers]
@@ -151,25 +135,29 @@ lessons:
       flag — `ros_gz`, `gz_ros2_control` — and names it must not — `xacro`,
       `controller_manager`.
 
-      **2. Make the input move the output.** The CAD generator is checked
-      against the profile: scale a link length by 1.5 and the printed beam
-      must scale by 1.5. Without that, a generator that ignored its input
-      entirely would pass every other test.
+      **2. Make the input move the output.** The SO-101's overlay derives
+      every joint's effort and velocity limit from the servo's datasheet
+      figures. Its test feeds it a toy arm whose servo stalls at 2.0 N·m,
+      derated by half, and asserts that exactly 1.0 comes out, where
+      upstream's file says 10. The numbers are chosen so the answer could
+      only have come from the input. Without that, a generator that
+      ignored its input and passed upstream's value straight through
+      would pass every other test.
 
       **3. Use an independent oracle.** Forward kinematics is computed twice
       — by this project's own matrix code, and by the standard library that
       `robot_state_publisher` uses. A test asserts they agree to a
       millimetre. Code tested only against its own arithmetic is merely
-      self-consistent, including when it is consistently wrong. This test
-      found the camera mount tilted up at the ceiling before any camera
-      existed. For the same reason, a few expected positions in the tests
+      self-consistent, including when it is consistently wrong. On this
+      project's first robot it found a camera mount tilted up at the
+      ceiling before any camera existed. For the same reason, a few expected positions in the tests
       are worked out **by hand** and stay that way: an expected value
       computed by the code under test checks nothing.
 
-      **4. Run a control.** The grasp verifier also tries to grasp empty
-      air. A detector that says yes to nothing is not a detector.
+      **4. Run a control.** This project's grasp verifier also tries to
+      grasp empty air. A detector that says yes to nothing is not a detector.
 
-      **5. Notice when a metric stops discriminating.** Twice here, a summary
+      **5. Notice when a metric stops discriminating.** Twice on this project, a summary
       number quietly stopped measuring anything: a dataset leakage check
       that passed everything once the data grew, and a heading error that
       averaged turns in both directions until they cancelled. The signal
@@ -180,8 +168,8 @@ lessons:
         run: grep -n -B2 -A12 "def test_test_dependencies_are_not_forbidden_by_accident" src/threevn_bringup/test/test_package_dependencies.py
       - do: Read why the kinematics are checked against a second implementation.
         run: sed -n 1,60p src/threevn_bringup/test/test_tf_matches_kinematics.py
-      - do: Find the CAD test that makes the generator prove it reads its input.
-        run: grep -rn -A12 "def test_changing_the_profile_changes_the_part" cad/
+      - do: Find the overlay test that makes the generator prove it reads its input.
+        run: grep -n -A13 "def test_limits_are_derived_from_the_servo_not_taken_from_upstream" src/threevn_robot_description/test/test_vendor_overlay.py
       - do: >-
           Now mutate. In `test_package_dependencies.py`, temporarily replace
           the pattern in `FORBIDDEN` with `r'(?!)'` — a regex that never
@@ -233,10 +221,9 @@ lessons:
         Did it go red? If not, write down what it would need to check.
     read:
       - testing.md
-      - cad.md
+      - so101.md
 
   - id: the-budget
-    scope: any
     title: Keeping the suite fast is a feature you maintain
     tags: [testing, devops]
     builds_on: [test-layers]
@@ -325,28 +312,6 @@ lessons:
     tags: [testing, safety, ros2]
     builds_on: [the-seam, test-layers, limits-from-the-datasheet]
     minutes: 35
-    flavors:
-      so101:
-        note: >-
-          The layer itself has been run on the SO-101: 14 passed, and one
-          skipped with its reason. The fault the last step plants has been
-          run on the SO-101 too: with the clamp off, the out-of-limit test
-          fails (the pan reached 200° against its 110° limit) while the
-          in-limit test still passes.
-        steps:
-          - do: Run the integration layer against the SO-101.
-            run: make test-ros PROFILE=so101_follower
-          - do: List what it checks.
-            run: grep -n "def test_" src/threevn_bringup/test/test_ros_integration.py src/threevn_bringup/test/test_tf_matches_kinematics.py
-          - do: Find the setting the limit tests pin, in the SO-101's controller file.
-            run: grep -n -B3 -A3 "enforce_command_limits" src/threevn_bringup/config/so101_controllers.yaml
-          - do: >-
-              Remove it — set it to `false` — and run the layer again. Then put it
-              back.
-            run: |
-              make test-ros PROFILE=so101_follower
-              git checkout src/threevn_bringup/config/so101_controllers.yaml
-            expect: '`test_out_of_limit_command_is_clamped_below_the_seam` should fail while its partner still passes.'
     objective: Test interface contracts and limit enforcement against a real ROS graph, with mock hardware.
     body: |
       Between the fast suite and the simulator sits a layer that starts a
@@ -362,7 +327,9 @@ lessons:
       exactly one of each node must be running.
 
       And it holds the line on a safety finding. Early on, commanding a
-      joint to 180° against a 90° limit drove it to 180° under the mock.
+      joint far past its limit drove it there under the mock: on the
+      SO-101, with the check off, the pan reached 200° against its 110°
+      limit.
       Neither the description's limit nor the controller config's min and
       max stopped it — Gazebo had only looked safe because its physics joint
       has a hard stop. Turning on `enforce_command_limits` made the
@@ -376,27 +343,31 @@ lessons:
       status says all is well. That is why Tier 5 adds a loud check above
       the seam as well as this silent one below it.
 
+      On the SO-101 this layer runs 14 tests, and skips one with its
+      reason printed. With `TARGET=feetech` it runs the same 14 through
+      the real hardware interface, against a simulated servo bus.
+
       And a warning, found while writing this lesson. **Nothing runs this
-      layer automatically** — not `make test`, not CI. When the CAD work
-      raised the arm's base by 15 mm, the hand-computed tool height in the
-      fast suite was updated; the copy in this layer was not, and it failed,
-      unnoticed, for nearly two weeks, until the course's own verification ran
-      `make test-ros`. A test layer nobody runs is not a safety net. It is
+      layer automatically** — not `make test`, not CI. On this project's
+      first robot, when a redesign raised the arm's base by 15 mm, the
+      hand-computed tool height in the fast suite was updated; the copy in
+      this layer was not, and it failed, unnoticed, for nearly two weeks,
+      until the course's own verification ran `make test-ros`. A test layer nobody runs is not a safety net. It is
       a list of things that used to be true.
     steps:
-      - do: Run the integration layer.
+      - do: Run the integration layer against the SO-101.
         run: make test-ros
       - do: List what it checks.
         run: grep -n "def test_" src/threevn_bringup/test/test_ros_integration.py src/threevn_bringup/test/test_tf_matches_kinematics.py
-      - do: Find the setting the limit tests pin.
-        run: grep -n -B3 -A3 "enforce_command_limits" src/threevn_bringup/config/controllers.yaml
+      - do: Find the setting the limit tests pin, in the SO-101's controller file.
+        run: grep -n -B3 -A3 "enforce_command_limits" src/threevn_bringup/config/so101_controllers.yaml
       - do: >-
           Remove it — set it to `false` — and run the layer again. Then put it
           back.
         run: |
           make test-ros
-          git checkout src/threevn_bringup/config/controllers.yaml
-        expect: '`test_out_of_limit_command_is_clamped_below_the_seam` fails; its partner still passes.'
+          git checkout src/threevn_bringup/config/so101_controllers.yaml
+        expect: '`test_out_of_limit_command_is_clamped_below_the_seam` should fail while its partner still passes.'
     checkpoint: >-
       `make test-ros` is green, and you watched it catch limit enforcement
       being switched off.
@@ -445,8 +416,8 @@ lessons:
       - safety.md
       - architecture.md
 
+
   - id: images-that-ship
-    scope: any
     title: An image that carries no simulator
     tags: [devops, robops, security]
     builds_on: [docker-and-nothing-else]
@@ -550,7 +521,6 @@ lessons:
       - deployment.md
 
   - id: ci-runs-what-you-run
-    scope: any
     title: CI that runs what you run
     tags: [devops, testing]
     builds_on: [headless-by-default, the-budget]
@@ -595,7 +565,11 @@ lessons:
     steps:
       - do: Read the workflow. Find the three decision checks.
         run: less .github/workflows/ci.yml
-      - do: Run CI's seam check yourself, exactly as CI does, inside the container.
+      - do: >-
+          Run CI's seam check yourself, exactly as CI does, inside the
+          container. CI runs it on the profiles this project generates
+          itself; the SO-101's is not in CI yet, because CI does not fetch
+          its description. That is a gap, and a good first contribution.
         run: |
           make shell
           S=/ws/install/threevn_robot_description/share/threevn_robot_description
@@ -653,7 +627,6 @@ lessons:
       - cicd.md
 
   - id: releases-are-evidence
-    scope: any
     title: A release is a tag plus evidence
     tags: [devops, security]
     builds_on: [images-that-ship, ci-runs-what-you-run]
@@ -674,10 +647,14 @@ lessons:
       from it.
 
       **Three versions, deliberately independent.** Software, firmware and
-      wire protocol change on different schedules. A host updated a dozen
-      times can still be talking to firmware nobody reflashed, and one
-      number would hide exactly that. All three are reported together — by
-      the running robot and in every release.
+      wire protocol change on different schedules. On the SO-101 the
+      firmware is inside each servo, written by Feetech rather than here,
+      and a host updated a dozen times can still be talking to servos
+      running whatever they shipped with. One number would hide exactly
+      that. So the running robot's version block keeps a field for firmware
+      apart from the software version. For the SO-101 that field is empty
+      today: nothing yet reads a servo's firmware version off the bus, and
+      that is a gap worth closing before there is more than one arm.
 
       **A release cannot ship something untested.** The release workflow
       refuses to run if the tag and `VERSION` disagree, because every
@@ -755,7 +732,6 @@ lessons:
       - cicd.md
 
   - id: gate-the-motors
-    scope: any
     title: A pipeline for a machine with motors
     tags: [robops, devops, safety, security]
     builds_on: [releases-are-evidence]
@@ -835,7 +811,6 @@ lessons:
       - deployment.md
 
   - id: every-input-is-a-dependency
-    scope: any
     title: Every input is a dependency
     tags: [security, devops]
     builds_on: [images-that-ship, releases-are-evidence]
@@ -1017,7 +992,6 @@ lessons:
       - so101.md
 
   - id: audit-the-gate
-    scope: any
     title: Audit the gate before someone else does
     tags: [security, devops, robops]
     builds_on: [gate-the-motors]
@@ -1228,7 +1202,6 @@ lessons:
       - deployment.md
 
 project:
-  scope: any
   title: Bug hunt
   minutes: 90
   brief: |
@@ -1246,14 +1219,17 @@ project:
     - do: >-
         **Version drift.** Change `VERSION` without touching any package.
     - do: >-
-        **Firmware drift.** Change `shoulder_pan_joint`'s `upper_deg` from
-        `90.0` to `100.0` in `config/threevn_arm_v1.yaml`. The firmware
-        duplicates this limit on purpose; find out what notices.
+        **A pose at the edge.** In `config/so101_follower.yaml`, change the
+        third value of the `ready` pose, `elbow_flex`, from `0.8` to `1.68`:
+        inside its 1.69 rad limit, by half a degree. A pose that close to a
+        limit is one a real arm may never arrive at; find out what notices.
     - do: >-
-        **Impossible motor.** Raise `elbow_joint`'s `effort` to `2.0`.
+        **Impossible motor.** In the same file, raise `limit_derate.effort`
+        from `0.68` to `1.2`, so the derived effort limit exceeds what the
+        servo can deliver.
     - do: >-
         **Unenforced limits.** Set `enforce_command_limits: false` in
-        `src/threevn_bringup/config/controllers.yaml`.
+        `src/threevn_bringup/config/so101_controllers.yaml`.
     - do: >-
         **Silent matcher.** Replace the pattern in `FORBIDDEN` in
         `test_package_dependencies.py` with `r'(?!)'`.

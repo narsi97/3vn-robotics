@@ -10,12 +10,11 @@ summary: >-
 
 outcomes:
   - Run Gazebo with no GPU and no display, and choose the right of three ways to watch it.
-  - Drive the mobile manipulator by keyboard, and explain why it stops when you let go.
+  - Jog the arm by keyboard, and explain why losing the keyboard mid-move is safe.
   - Choose correctly between a topic, a service and an action, and inspect each on a live robot.
   - Keep simulation time and wall time apart, and know why one real-time-factor reading proves nothing.
   - Send one goal to a mock and to a physics simulation, unchanged, and get the same answer.
   - Write and run scenarios that are tests and demos at once, against either backend.
-
 prerequisites:
   - Stage 2 complete.
   - Docker given at least 6 GB of memory — Gazebo is the first thing in the course that needs it.
@@ -36,14 +35,14 @@ lessons:
 
       Everything renders in software. There is no GPU inside the container
       and no X server on a Mac, so physics and rendering share the CPU. The
-      robot moves in something like slow motion. That is CPU physics, not a
-      fault, and the next lessons explain why it matters and why you should
-      not trust any single measurement of it.
+      arm can move in something like slow motion when the machine is busy.
+      That is CPU physics, not a fault, and the next lessons explain why it
+      matters and why you should not trust any single measurement of it.
 
-      `make play` starts the whole robot — the arm on its mobile base, with
-      a camera — in headless Gazebo, plus RViz in the browser. RViz shows
-      more than Gazebo's own window would, for less: the robot from its
-      description, the camera feed, and the trail its wheels think it left.
+      `make play` starts the SO-101 in headless Gazebo, plus RViz in the
+      browser. RViz shows more than Gazebo's own window would, for less: the
+      robot drawn from its description at the joint positions it reports,
+      which is what every other tool in this course sees too.
 
       In simulation, the controller manager lives **inside the Gazebo
       process**, started by a plugin when the robot spawns. So controllers
@@ -53,43 +52,32 @@ lessons:
       pitfall below is the most common thing to go wrong in this whole
       stage.
     steps:
-      - do: Start the whole robot.
+      - do: Start the robot.
         run: make play
         expect: Launch output scrolling, then quiet. Leave this terminal running.
       - do: Open **http://localhost:8106/vnc.html** in a browser.
-        expect: RViz, with the mobile manipulator on a grid and a camera panel.
+        expect: 'RViz, with the SO-101 on a grid in its home pose: upper arm vertical, forearm and gripper level. The first frame can take a few seconds.'
       - do: In a second terminal, check the controllers.
-        run: |
-          make shell
-          ros2 control list_controllers
-        expect: >-
-          Four controllers, all `active`: `arm_controller`,
-          `gripper_controller`, `base_controller` and
-          `joint_state_broadcaster`.
+        run: "make shell\nros2 control list_controllers\n"
+        expect: 'Three controllers, all `active`: `arm_controller`, `gripper_controller` and `joint_state_broadcaster`.'
       - do: Check the hardware side of the seam.
         run: ros2 control list_hardware_components
-        expect: >-
-          Two components, both `active`: the arm and the base — one
-          controller manager hosting both. Each lists the command interfaces
-          it has claimed: positions for the arm, velocities for the wheels.
+        expect: 'One component, `so101_follower`, `active`, listing the six position interfaces it has claimed: five arm joints and the gripper. In Gazebo the thing behind them is the physics engine.'
       - do: When you are done, stop everything from the host.
         run: make stop
     checkpoint: >-
-      Gazebo runs headless, RViz appears at port 8106, and all four
+      Gazebo runs headless, RViz shows the arm at port 8106, and all three
       controllers report `active`.
     pitfalls:
-      - symptom: 'One controller is missing, with "Switch controller timed out after 5 seconds" in the log.'
-        cause: >-
-          A loaded machine. Activation must complete inside the controller
-          manager's update loop, which runs in a simulator already short of
-          CPU. The launch files allow 30 seconds, but a build or a test run
-          alongside can still starve it.
-        fix: >-
-          Stop the other work, then `make stop && make play`. Confirm with
-          `ros2 control list_controllers` every time rather than assuming.
-      - symptom: RViz shows the robot with no joint positions, and teleop cannot read the arm.
+      - symptom: One controller is missing, with "Switch controller timed out" in the log.
+        cause: A loaded machine. Activation must complete inside the controller manager's update loop, which runs in a simulator already short of CPU. The launch files allow 30 seconds, but a build or a test run alongside can still starve it.
+        fix: Stop the other work, then `make stop && make play`. Confirm with `ros2 control list_controllers` every time rather than assuming.
+      - symptom: RViz shows the arm frozen in one pose, and the teleop cannot read it.
         cause: '`joint_state_broadcaster` is the controller that failed to start, so there is no `/joint_states`.'
-        fix: Same as above — restart on a quieter machine and confirm all four.
+        fix: Same as above — restart on a quieter machine and confirm all three.
+      - symptom: '`make play` fails at once, saying `so101.urdf` is missing.'
+        cause: The SO-101's description is fetched, not committed, and has not been fetched on this machine.
+        fix: Run `make so101-fetch` once.
       - symptom: Gazebo disappears mid-run with nothing useful in the log.
         cause: Docker's VM ran out of memory.
         fix: Give Docker 6 GB or more; `make doctor` checks it.
@@ -117,11 +105,7 @@ lessons:
           Until the robot has spawned, there is no controller manager to talk
           to — so spawners are chained off the spawn finishing.
     exercise:
-      task: >-
-        Run `make play` while `make test` runs in another terminal, a few
-        times. Does a controller ever fail to activate? Write down what you
-        would put in a CI job's setup to make that failure impossible to
-        miss, rather than impossible to happen.
+      task: Run `make play` while `make test` runs in another terminal, a few times. Does a controller ever fail to activate? Write down what you would put in a CI job's setup to make that failure impossible to miss, rather than impossible to happen.
     read:
       - simulation.md
       - gazebo.md
@@ -177,14 +161,12 @@ lessons:
       - do: Open the same desktop in the native viewer. The password is `threevn`.
         run: make vnc
         expect: The same RViz, noticeably smoother.
-      - do: >-
-          Optional, if you are willing to install Foxglove: restart the
-          simulation without RViz, and follow what `make foxglove` prints.
-        run: |
-          make stop
-          make play RVIZ=0
-          make foxglove
-        expect: The robot drawn on your own machine, from messages, with no framebuffer at all.
+      - do: 'Optional, if you are willing to install Foxglove: restart the simulation without RViz, and follow what `make foxglove` prints.'
+        run: "make stop\nmake play RVIZ=0\nmake foxglove\n"
+        expect: The arm drawn on your own machine, from messages, with no framebuffer at all.
+      - do: 'A fourth way, for any robot that is already running: RViz attached to it, rather than started with it. With `make sim` or `make mock` running in one terminal, start it in another.'
+        run: make watch
+        expect: The same picture at port 8106, whichever backend is publishing. `make watch` starts no robot of its own, so it is one view across the mock, Gazebo and, later, the real servos.
     checkpoint: >-
       You have viewed the running robot at least two ways, and can say what
       each one sends over the wire.
@@ -241,124 +223,106 @@ lessons:
     tags: [motion, ros2, simulation]
     builds_on: [headless-by-default]
     minutes: 30
-    objective: Move the robot by hand and feel how its controllers behave.
+    objective: Move the arm by hand, and feel how its controllers behave.
     body: |
-      Read nothing for ten minutes. Drive it into the bench.
+      Read nothing for ten minutes. Drive the arm into the bench.
 
       ```
-        base     w forward   s back   a left   d right   space stop now
         arm      1..9 select joint   , jog down   . jog up   tab next   h home
         gripper  [ open   ] close
-        speed    - slower   + faster
+        speed    - smaller steps   + larger steps
       ```
 
       Three things are worth noticing while you do.
 
-      **Let go of `w` and it stops** — not because the teleop sent a stop,
-      but because the base controller brakes when it has not heard a command
-      recently. Velocity is a subscription with a watchdog, not a setting.
-      Kill the teleop mid-drive and the robot still stops. That is the
-      property you want from anything that moves: silence is safe.
+      **Every keystroke is a position, not a velocity.** A jog sends the
+      arm controller a short trajectory to a new target, a third of a second
+      long, and the controller holds that target when it gets there. Let go
+      of the key and nothing more is sent, so the arm stays where it is.
+      Kill the teleop mid-jog and the arm finishes the step it was given and
+      holds. That is the property you want from anything that moves:
+      **silence is safe**. A robot driven by velocity has to build that
+      property in, with a watchdog that brakes when commands stop; an arm
+      driven by position targets has it by construction.
 
       **Jogging clamps at the joint limit**, and says so. The teleop reads
       those limits from the description the robot is *actually running*, not
-      a copy of its own. Change the profile, relaunch, and the clamp moves.
+      a copy of its own. Change the limits, relaunch, and the clamp moves.
 
-      **It feels slow**, because it is. You are watching CPU physics.
+      **Jogs add up from the last target, not from where the arm is.** Each
+      step is added to the position the teleop last commanded, not to the
+      one the arm reports. Add to the measured position instead and every
+      step fights the controller's small tracking error, and the arm creeps
+      rather than moves. The gripper keys are clamped too, between the jaw's
+      named closed and open positions from the profile rather than its joint
+      limits. In the simulator a joint parked exactly on its hard stop can
+      stay there, because the physics engine stops driving a joint that is on
+      a limit.
 
       One more thing is invisible but worth knowing: this teleop exists
-      because the stock one does not fit this robot. ROS's standard keyboard
-      teleop drives only a base, and by default it publishes a plain
-      velocity message, where this base controller expects a *timestamped*
-      one. Different message types on one topic name never connect — and
-      nothing reports an error. The next lesson shows how to see that in one
-      command.
+      because the stock ones do not fit. ROS's standard keyboard teleop
+      drives only a mobile base, and knows nothing about an arm's joints or
+      limits. This one asks the arm controller which joints it drives, and
+      the description what their limits are, so it names no joint of its
+      own. It still has drive keys, for robots with a base. On the SO-101
+      they say there is no base, rather than publishing to a topic nobody
+      listens to — a silent failure the next lesson shows you how to see.
     steps:
       - do: Start the robot if it is not running.
         run: make play
       - do: In a second terminal, start the teleop, and keep that terminal focused.
         run: make drive
-      - do: Hold `w` for a few seconds, then let go. Then hold it again and press Ctrl-C mid-drive.
-        expect: >-
-          The robot stops both times — within half a second of robot time,
-          which is longer by the clock on your wall.
-      - do: Press `1` to select the first arm joint, then hold `.` until it will not go further.
-        expect: The joint stops at its limit and the teleop says so.
-      - do: Press `h` to home the arm, then `[` and `]` to open and close the gripper.
+        expect: '`joints: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll`, read from the controller, then the key map and a status line.'
+      - do: Press `1` to select `shoulder_pan`, press `+` three times for the largest step, then hold `.` until it will not go further.
+        expect: The status line climbs about 11.5° a step and stops at `+110.0 deg`, with `shoulder_pan at its limit`. RViz shows the arm swung round to its right.
+      - do: Press `h` to home the arm, then `[` twice and `]` twice to open and close the jaw.
+        expect: '`homing`, and the arm back upright. The jaw opens and closes in quarters of its travel.'
+      - do: Press `w`, the drive-forward key.
+        expect: '`no base on this robot: nothing listens on /base_controller/cmd_vel`. Nothing is published.'
+      - do: Jog a joint, and press Ctrl-C while it is moving. Look at RViz.
+        expect: The arm finishes that one small step and holds. Nothing keeps moving after the teleop is gone.
     checkpoint: >-
-      `w` drives the base forward, letting go stops it, and jogging a joint
-      stops at its limit with a message.
+      Jogging a joint stops at its limit with a message, and killing the
+      teleop mid-jog leaves the arm holding still.
     pitfalls:
       - symptom: Keys do nothing.
         cause: The teleop reads the terminal it runs in.
         fix: Click into that terminal before pressing keys.
       - symptom: The teleop says it has no joint states.
         cause: '`joint_state_broadcaster` failed to activate.'
-        fix: '`make stop && make play` on a quieter machine, and confirm all four controllers.'
-      - symptom: A different keyboard teleop runs without errors, and the robot never moves.
-        cause: >-
-          It publishes an unstamped velocity message; the base controller
-          subscribes to a stamped one. They never match.
-        fix: Use `make drive`, or publish the stamped type.
+        fix: '`make stop && make play` on a quieter machine, and confirm all three controllers.'
+      - symptom: '"teleop needs a terminal".'
+        cause: It was started without one, from a script or with `docker compose exec -T`. It reads single keystrokes, which needs a real terminal.
+        fix: Run `make drive` from an interactive terminal.
+      - symptom: A jog moves the arm a little, then it drifts back.
+        cause: 'Something else is commanding the arm too: a scenario or a second teleop, each sending its own targets.'
+        fix: Run one thing that commands the arm at a time. `ros2 topic info /arm_controller/joint_trajectory` shows how many publishers there are.
     concepts:
+      - term: Position command
+        meaning: A command that says where a joint should be, rather than how fast it should move. Losing the next one leaves the joint where the last one put it.
       - term: Command watchdog
-        meaning: >-
-          A controller behaviour that stops the robot when commands stop
-          arriving — here, after half a second.
+        meaning: A controller behaviour that stops a robot when commands stop arriving. Needed by anything commanded by velocity, such as a mobile base.
       - term: Teleoperation
-        meaning: >-
-          Driving a robot directly by a human, here from a keyboard.
+        meaning: Driving a robot directly by a human, here from a keyboard.
     quiz:
-      - q: Why is "stops when commands stop" a property of the controller rather than the teleop?
-        a: >-
-          The teleop can crash, hang or lose its connection, and then it
-          cannot send a stop. Only the receiving end can notice silence.
+      - q: Why is it safe for the teleop to crash in the middle of a jog?
+        a: 'Each jog is a position target with an end. The controller finishes it and holds there; it is not waiting for a stream that has stopped. A velocity command is the opposite: lose the stream and the robot keeps going until a watchdog notices.'
       - q: Where does the teleop get the joint limits it clamps to?
-        a: >-
-          From the robot description the running robot publishes, so they
-          are always the limits actually in force.
+        a: From the robot description the running robot publishes, so they are always the limits actually in force.
+      - q: Why does a jog add to the last commanded position rather than the measured one?
+        a: The measured position always lags the command a little. Adding each step to it means every step starts by undoing part of the last one, and the arm creeps instead of moving a fixed amount per keystroke.
     exercise:
-      task: >-
-        Find the setting that decides how long the base waits before
-        braking, and the value it has.
-      hint: Look in `src/threevn_bringup/config/base_controllers.yaml`.
-      answer: >-
-        `cmd_vel_timeout: 0.5` — half a second. Longer feels smoother over a
-        flaky link; shorter stops sooner when something dies. It is a safety
-        trade-off, not a tuning detail.
+      task: Find the jog step sizes and how long each jog's trajectory lasts, and work out the speed one step asks for at the largest size. Then find the joints' velocity limit in the running description, and compare.
+      hint: '`JOG_STEPS` and `_send_arm` in `src/threevn_control/threevn_control/teleop.py`; the limits with `make urdf 2>/dev/null | grep "<limit"`.'
+      answer: "The largest step is 0.2 rad over 0.35 s: about 0.57 rad/s. The description's limit is `velocity=\"1.7434\"` on every joint, the servo's 4.71 rad/s no-load speed derated to 37%, so one step is well inside it. Holding the key is different: key repeat sends steps faster than they finish, the target runs ahead of the arm, and each new trajectory asks for more speed. Something has to say no, and it should not be the teleop. Tier 5 is about where that refusal lives."
     read:
       - learning-path.md
-      - mobile-base.md
-
+      - so101.md
   - id: topics-services-actions
     title: Topics, services and actions
     tags: [ros2, architecture]
     builds_on: [drive-it]
     minutes: 40
-    flavors:
-      so101:
-        note: >-
-          Start it with `make so101` where the lesson says `make play`. The
-          SO-101 has no mobile base, so the base's velocity topic in the
-          table above does not exist on it.
-        steps:
-          - do: With `make so101` running, open a shell and list what is running.
-            run: |
-              make shell
-              ros2 node list
-              ros2 topic list -t
-          - do: Read one joint state message, then measure the rate.
-            run: |
-              ros2 topic echo /joint_states --once
-              ros2 topic hz /joint_states
-            expect: >-
-              Names, positions and velocities for `shoulder_pan` through
-              `wrist_roll` and the `gripper`; then a rate well below the
-              configured 50 Hz, roughly 50 times the real-time factor,
-              because the controllers run on simulated time. Ctrl-C to stop.
-          - do: List the long-running interfaces.
-            run: ros2 action list -t
-            expect: The arm's trajectory action and the gripper's command action.
     objective: Choose the right ROS 2 communication primitive, and inspect each on a live robot.
     body: |
       You know message buses, RPC and job queues. ROS 2 gives you three
@@ -379,22 +343,24 @@ lessons:
       | `/controller_manager/switch_controller` | service | short, needs success or failure |
       | `/arm_controller/follow_joint_trajectory` | action | takes seconds, needs feedback, must be cancellable |
       | `/gripper_controller/gripper_cmd` | action | same |
-      | `/base_controller/cmd_vel` | topic | a stream of velocity commands, latest wins |
+      | `/arm_controller/joint_trajectory` | topic | fire-and-forget targets, the latest wins: what the teleop uses |
 
       Motion is the only thing here that takes time and can be interrupted,
       so it is the only thing that is an action. That is the whole heuristic.
+      The trajectory topic is the exception that proves it: the teleop wants
+      to fire a target and move on, not wait for a result.
 
       Every one of these came free from `ros2_control`. None was designed by
       hand, and there is no private API anywhere.
 
       Two gotchas are worth an hour each. **Types must match exactly**: a
       publisher and a subscriber on the same topic name with different
-      message types never connect, and nothing logs an error. The base once
-      sat motionless because a config parameter meant to choose the stamped
-      type did not exist on this ROS version — it was accepted and silently
-      ignored. And **`ros2 topic pub` stamps messages with time zero**, which
-      TF treats as ancient, so a transform you published by hand appears not
-      to exist.
+      message types never connect, and nothing logs an error. A mobile base
+      on this project's first robot once sat motionless because a config
+      parameter meant to choose the right type did not exist on this ROS
+      version — it was accepted and silently ignored. And **`ros2 topic pub`
+      stamps messages with time zero**, which TF treats as ancient, so a
+      transform you published by hand appears not to exist.
     steps:
       - do: With `make play` running, open a shell and list what is running.
         run: |
@@ -406,15 +372,13 @@ lessons:
           ros2 topic echo /joint_states --once
           ros2 topic hz /joint_states
         expect: >-
-          Names, positions and velocities; then a rate well below the
-          configured 50 Hz — roughly 50 times the real-time factor, because
-          the controllers run on simulated time. Ctrl-C to stop.
+          Names, positions and velocities for `shoulder_pan` through
+          `wrist_roll` and the `gripper`; then a rate well below the
+          configured 50 Hz, roughly 50 times the real-time factor,
+          because the controllers run on simulated time. Ctrl-C to stop.
       - do: List the long-running interfaces.
         run: ros2 action list -t
         expect: The arm's trajectory action and the gripper's command action.
-      - do: Check who listens on the base's velocity topic, and with what type.
-        run: ros2 topic info /base_controller/cmd_vel
-        expect: '`geometry_msgs/msg/TwistStamped`, one subscriber. This is the fastest way to diagnose a silent type mismatch.'
     checkpoint: >-
       For each of the robot's public interfaces, you can name its primitive
       and say why it is that one.
@@ -478,20 +442,6 @@ lessons:
     tags: [simulation, ros2]
     builds_on: [headless-by-default]
     minutes: 30
-    flavors:
-      so101:
-        steps:
-          - do: With `make so101` running, sample the real-time factor five times.
-            run: |
-              make shell
-              gz topic -e -t /world/empty_bench/stats -n 5 | grep real_time_factor
-            expect: >-
-              Five numbers. The SO-101 runs in the same `empty_bench` world
-              as the 3VN arm on its own.
-          - do: Read the docstring that records the bug, and the polling loop that fixed it.
-            run: grep -n -A28 "def step" src/threevn_control/threevn_control/scenarios/base.py
-          - do: Find the client's simulated-time wait.
-            run: grep -n -A25 "def _wait" src/threevn_control/threevn_control/robot_client.py
     objective: Keep simulation time and wall time apart, and measure the real-time factor honestly.
     body: |
       A simulator keeps its own clock. When physics is fast, simulated time
@@ -500,26 +450,34 @@ lessons:
       from `/clock`, which is why `/clock` is the one bridge between Gazebo
       and ROS that is never optional.
 
-      The whole robot on a CPU runs at **roughly a third of real time**. Do
-      not read precision into that. Five consecutive samples of one
-      unchanged run measured:
+      The SO-101 on a CPU runs at **roughly real time**, when the machine is
+      otherwise quiet. Do not read precision into that. Five consecutive
+      samples of one unchanged run, with RViz drawing it, measured:
 
       ```
-      0.373   0.269   0.428   0.284   0.410
+      0.674   0.485   0.789   0.999   1.175
       ```
 
-      A spread of ±20% from background load alone. An earlier version of
-      this course published a headless figure and a GUI figure side by side,
-      as though the difference had been measured. It had not — each was a
-      single reading — and both were removed. One sample cannot tell you
-      whether a change helped.
+      More than a factor of two between the lowest and the highest, from
+      background load alone. An earlier version of this course published a
+      headless figure and a GUI figure side by side, as though the difference
+      had been measured. It had not — each was a single reading — and both
+      were removed. One sample cannot tell you whether a change helped.
 
-      Now the bug. A test scenario commanded the arm, slept **0.3 seconds of
-      wall time**, and checked the position once. At a real-time factor of
-      0.27, that is about **0.08 seconds of robot time** — nowhere near
-      enough for the arm to move. The arm reached its target exactly,
+      It used to be much slower, and the reason is worth knowing. Upstream's
+      collision shapes are its full visual meshes, tens of thousands of
+      triangles each, and with them the arm ran at about an eighth of real
+      time. This project's overlay swaps each one for its bounding box, for
+      the physics only; what you see is still upstream's mesh.
+
+      Now the bug. On this project's first robot, which ran at about a
+      quarter of real time, a test scenario commanded the arm, slept **0.3
+      seconds of wall time**, and checked the position once. At a real-time
+      factor of 0.27, that is about **0.08 seconds of robot time** — nowhere
+      near enough for the arm to move. The arm reached its target exactly,
       measured error **0.0000 rad**, and the test failed anyway, because it
-      looked too early.
+      looked too early. On the SO-101 at real time the same sleep is still
+      far shorter than a two-second motion.
 
       The fix is to stop asking "has enough time passed?" and ask "has the
       thing happened?" — **poll the post-condition until it holds**, with a
@@ -530,13 +488,8 @@ lessons:
       forever.
     steps:
       - do: With `make play` running, sample the real-time factor five times.
-        run: |
-          make shell
-          gz topic -e -t /world/empty_bench/stats -n 5 | grep real_time_factor
-        expect: >-
-          Five numbers, all different. One verification run of this lesson
-          got 0.34, 0.65, 0.21, 0.58 and 0.50 — and the arm on its own, in the
-          same world, ranged from 0.02 to 1.09.
+        run: "make shell\ngz topic -e -t /world/empty_bench/stats -n 5 | grep real_time_factor\n"
+        expect: Five numbers, probably between about 0.5 and 1.2, and not one of them the same as the last.
       - do: Read the docstring that records the bug, and the polling loop that fixed it.
         run: grep -n -A28 "def step" src/threevn_control/threevn_control/scenarios/base.py
       - do: Find the client's simulated-time wait.
@@ -554,30 +507,18 @@ lessons:
         fix: Check the real-time factor before tuning anything.
     concepts:
       - term: Simulation time
-        meaning: >-
-          The simulator's own clock, published on `/clock`. Nodes use it
-          when `use_sim_time` is set.
+        meaning: The simulator's own clock, published on `/clock`. Nodes use it when `use_sim_time` is set.
       - term: Real-time factor (RTF)
-        meaning: >-
-          Simulated seconds per wall-clock second. About 0.3 for this robot
-          on a CPU, and noisy.
+        meaning: Simulated seconds per wall-clock second. Around 1 for the SO-101 on a quiet CPU, and noisy.
       - term: Polling a post-condition
-        meaning: >-
-          Repeatedly checking whether the expected state has been reached,
-          until it has or a timeout expires — instead of waiting a fixed
-          time and checking once.
+        meaning: Repeatedly checking whether the expected state has been reached, until it has or a timeout expires — instead of waiting a fixed time and checking once.
     quiz:
       - q: A step sleeps 0.3 s of wall time and checks once. The real-time factor is 0.27. How much robot time has passed?
         a: About 0.08 seconds — far too little for a motion lasting a second or two.
       - q: Polling makes correct tests take longer to fail. Why is that an acceptable trade?
-        a: >-
-          A correct pass is fast at any speed; only a genuine failure waits
-          out the timeout. Slow-to-fail is a cost you pay rarely; a
-          wrong result is a cost you pay every time.
+        a: A correct pass is fast at any speed; only a genuine failure waits out the timeout. Slow-to-fail is a cost you pay rarely; a wrong result is a cost you pay every time.
       - q: Why can one real-time-factor reading not tell you whether a change helped?
-        a: >-
-          Back-to-back samples of an unchanged run vary by about ±20%. A
-          single before-and-after pair is inside the noise.
+        a: Back-to-back samples of an unchanged run here varied by more than a factor of two. A single before-and-after pair is inside the noise.
     exercise:
       task: >-
         Take five samples with RViz running and five with `make play RVIZ=0`.
@@ -607,59 +548,51 @@ lessons:
       the interface contract — the action exists, the joint names are right,
       the controllers accept and complete the goal — with no physics at all,
       in seconds. Success in **Gazebo** adds gravity, inertia, contact and
-      controller tuning. Neither proves the real robot works. But when
-      hardware arrives it is a third implementation behind the same
+      controller tuning. Neither proves the real arm works. But when the
+      servos arrive they are a third implementation behind the same
       interface, and this exact command is the first thing you run against
-      it.
+      them. Tier 5 runs it against a simulated servo bus first.
 
-      The claim has since been tested harder than swapping backends. An arm
-      from a different project — five joints, nobody here designed it — was
-      spawned under these controllers and driven unchanged. Joint discovery,
-      state, limits, trajectories and the gripper all worked. One hardcoded
-      constant needed changing. Tier 6 tells that story.
+      The SO-101 is itself the strongest test of the claim. Nobody here
+      designed it: it is somebody else's arm, with five joints, a revolute
+      jaw and nothing of this project in its description. It was spawned
+      under these controllers and driven unchanged. Joint discovery, state,
+      limits, trajectories and the gripper all worked. One hardcoded
+      constant, the named poses, had to move into the robot's profile.
 
-      The arm alone is used here, rather than `make play`, for a reason you
-      will hit sooner or later: when the arm is mounted on the base, its
-      joints are renamed with an `arm_` prefix. Send this goal to the
-      composed robot and it is **rejected**, because the names do not match.
-      The fix is not to hardcode the other names — it is to ask the
-      controller which joints it drives.
+      Two habits come out of that, and both are in the steps. **Ask, do not
+      assume**: code that needs the arm's joints asks the controller which
+      joints it drives, rather than carrying a list that is right for one
+      robot. And **read joints by name, never by position**: `/joint_states`
+      lists them in its own order, which is not the controller's.
     steps:
       - do: Start the arm on the mock backend.
         run: make mock
       - do: In a second terminal, send a trajectory goal.
-        run: |
-          make shell
-          ros2 action send_goal /arm_controller/follow_joint_trajectory \
-            control_msgs/action/FollowJointTrajectory \
-            "{trajectory: {joint_names: [shoulder_pan_joint, shoulder_lift_joint, elbow_joint, wrist_joint], points: [{positions: [0.4, 0.3, -0.2, 0.1], time_from_start: {sec: 2}}]}}"
+        run: "make shell\nros2 action send_goal /arm_controller/follow_joint_trajectory \\\n  control_msgs/action/FollowJointTrajectory \\\n  \"{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [0.4, -0.3, 0.5, 0.2, 0.0], time_from_start: {sec: 2}}]}}\"\n"
         expect: '`Goal finished with status: SUCCEEDED`.'
-      - do: Stop the mock and start Gazebo with the same arm.
-        run: |
-          make stop
-          make sim
-      - do: Send exactly the same goal again.
-        expect: '`SUCCEEDED` again — same bytes, different physics.'
+      - do: Read where the joints ended up.
+        run: ros2 topic echo /joint_states --once --field position
+        expect: '`0.5, 0.0, -0.3, 0.4, 0.2, 0.0`. The numbers you sent, in a different order: `/joint_states` is ordered `elbow_flex, gripper, shoulder_lift, shoulder_pan, wrist_flex, wrist_roll`, and the mock reports each command straight back.'
+      - do: Stop the mock and start Gazebo with the same arm. Exit the shell first.
+        run: "make stop\nmake sim\n"
+      - do: Send exactly the same goal again, from a new `make shell`, and read the positions.
+        expect: '`SUCCEEDED` again — same bytes, different physics. The positions match to about nine decimal places: `0.49999999…`, with gravity and a controller in between.'
       - do: Ask the controller which joints it drives. This is how code should find out, rather than assuming.
         run: ros2 param get /arm_controller joints
+        expect: "`['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll']`, in the order the controller wants them."
     checkpoint: >-
       Both backends report `SUCCEEDED` for byte-identical goals.
     pitfalls:
       - symptom: The goal is rejected immediately.
-        cause: >-
-          The joint names do not match the controller's — usually because the
-          composed robot from `make play` prefixes them with `arm_`.
-        fix: >-
-          `ros2 param get /arm_controller joints` and use those names. In
-          code, ask the controller rather than hardcoding a list.
+        cause: "The joint names do not match the controller's: a typo, or a goal written for a different robot."
+        fix: '`ros2 param get /arm_controller joints` and use those names. In code, ask the controller rather than hardcoding a list.'
+      - symptom: You read `/joint_states` by index and got the wrong joint.
+        cause: "`/joint_states` lists joints in its own order, which is not the controller's or the URDF's."
+        fix: Match on `name`, always. The robot client builds a name-to-position map for exactly this reason.
       - symptom: '`make sim` fails with a pluginlib error saying `mock_components/GenericSystem` is not a Gazebo plugin.'
-        cause: >-
-          A `robot_state_publisher` left over from `make mock` published the
-          mock robot, and something took the description from that topic.
-        fix: >-
-          `make stop` first — every run target does it for you. The launch
-          file also spawns from the same substitution rather than the topic,
-          which closes the hole.
+        cause: A `robot_state_publisher` left over from `make mock` published the mock robot, and something took the description from that topic.
+        fix: '`make stop` first — every run target does it for you. The launch file also spawns from the same substitution rather than the topic, which closes the hole.'
     concepts:
       - term: Mock hardware
         meaning: >-
@@ -673,25 +606,12 @@ lessons:
           whether the robot ended up somewhere useful.
     quiz:
       - q: The mock reports every command back as the measured state. So what does SUCCEEDED on the mock actually prove?
-        a: >-
-          That the interface contract holds: the action exists, the names and
-          types are right, the controllers accept, execute and complete the
-          goal. Nothing about physics.
-      - q: Why use the arm alone here rather than the whole robot?
-        a: >-
-          The composed robot prefixes the arm's joints with `arm_`, so a goal
-          naming `shoulder_pan_joint` is rejected there.
+        a: 'That the interface contract holds: the action exists, the names and types are right, the controllers accept, execute and complete the goal. Nothing about physics.'
+      - q: Why should code ask the controller for its joints instead of carrying a list?
+        a: A list is right for one robot. The SO-101's joints are not the names this project's first robot used, and a hardcoded list would have stopped every scenario on it. The controller's own parameter is, by definition, the list it will act on.
     exercise:
-      task: >-
-        Send a goal with `shoulder_pan_joint` at `3.0` rad — far beyond its
-        90° limit — to the mock, then read `/joint_states`. Where did the
-        joint end up, and what status did the goal report? Hold on to the
-        answer; Tier 5 is built on it.
-      answer: >-
-        The joint stops at about 1.5708 rad, its limit, because the
-        controller manager clamps commands — and the goal still reports
-        `SUCCEEDED`. A clamped motion is a "successful" motion to somewhere
-        you did not ask for.
+      task: Send a goal with `shoulder_pan` at `3.0` rad — far beyond its 110° limit — to the mock, then read `/joint_states`. Where did the joint end up, and what status did the goal report? Hold on to the answer; Tier 5 is built on it.
+      answer: The joint stops at 1.9199 rad, its limit, because the controller manager clamps commands — and the goal still reports `SUCCEEDED`. A clamped motion is a "successful" motion to somewhere you did not ask for.
     read:
       - architecture.md
       - decisions/0003-hardware-seam.md
@@ -701,44 +621,13 @@ lessons:
     tags: [testing, simulation]
     builds_on: [one-goal-two-backends]
     minutes: 35
-    flavors:
-      so101:
-        steps:
-          - do: List the scenarios.
-            run: |
-              make shell
-              ros2 run threevn_control run_scenario --list
-          - do: Start the SO-101 on mock hardware, then run every scenario against it from another terminal.
-            run: |
-              make mock PROFILE=so101_follower
-              make scenario NAME=all
-            expect: A report per scenario, each step with a time, each ending `PASS`.
-          - do: Stop it, start the SO-101 in Gazebo, and run the same set.
-            run: |
-              make stop
-              make so101
-              make scenario NAME=all
-          - do: >-
-              Read the gripper scenario. It was written on the 3VN arm's two
-              fingers; notice that it names no joint and no width, which is
-              why it passes on the SO-101's single jaw.
-            run: grep -n -A50 "class Gripper" src/threevn_control/threevn_control/scenarios/arm.py
-        # The 3VN arm's other pitfall is its mimic finger; the jaw has none.
-        pitfalls:
-          - symptom: 'A step fails with "post-condition not met within 15s".'
-            cause: >-
-              Either the step is genuinely wrong, or the simulator is running so
-              slowly that the motion has not finished.
-            fix: >-
-              Check the real-time factor first. If it is reasonable, the step is
-              telling you the truth.
     objective: Run scenarios that serve as tests and demos at once, against either backend.
     body: |
       A **scenario** is a named sequence of steps. Each step does something
       to the robot and then asserts what should be true afterwards — polling
       until it is, as the clocks lesson showed. Scenarios are written against
       one robot client and nothing else, so the same scenario runs against
-      the mock, against Gazebo and, one day, against the physical arm.
+      the mock, against Gazebo and, with Tier 5, against the servos.
 
       They are tests and demos at once, on purpose. `make test-sim` runs them
       and fails the build; `make scenario` runs them for you to watch. Writing
@@ -747,7 +636,9 @@ lessons:
       and the test suite checks something else.
 
       Six exist: `home`, `move_joint`, `move_to_position`, `gripper`,
-      `safety_limit` and `pick_and_place`.
+      `safety_limit` and `pick_and_place`. None of them names a joint, a
+      pose's numbers or a gripper width. They ask the robot client, which
+      reads the profile, so they run unchanged on any arm with a profile.
 
       **A scenario must pass on both backends.** One that passes in Gazebo
       and fails on the mock means the abstraction has quietly become
@@ -756,29 +647,31 @@ lessons:
       on the mock, with identical robot software. Gazebo had only clamped
       because its physics joint has a hard stop. Tier 5 follows that thread.
 
-      And one honest note about `pick_and_place`. It moves through named
-      poses and opens and closes the gripper — and its "close the gripper"
-      step has no post-condition. Nothing ever checked that anything was
-      held. It is choreography, not verification, and it was honest about
-      being a sequencing demo. But it means **this robot has never picked
-      anything up**. Tier 6 takes that on, and is honest about how far it
-      gets. A step with no check asserts nothing.
+      And it works the other way too. On the SO-101, `move_joint` passed on
+      the mock and, in Gazebo, drove the gripper into the bench: its jogs
+      added up, which the mock, with no bench and no gravity, could not show.
+      Each joint now returns before the next one moves.
+
+      One honest note about `pick_and_place`. It moves through named poses
+      and opens and closes the gripper — and its "close the gripper" step has
+      no post-condition, on purpose: with an object in the jaw, the jaw is
+      *meant* to stop short of closed, and the scenario does not know whether
+      there is one. Its release step does have a check, and that check found
+      a real bug: in Gazebo, closing with the gripper pointing down ran the
+      jaw onto its hard stop, where it stuck, and the old scenario passed on
+      a gripper that would never open again. But it means **this arm has
+      never been proven to pick anything up**. Tier 6 takes that on. A step
+      with no check asserts nothing.
     steps:
       - do: List the scenarios.
-        run: |
-          make shell
-          ros2 run threevn_control run_scenario --list
-      - do: Start the mock, then run every scenario against it from another terminal.
-        run: |
-          make mock
-          make scenario NAME=all
-        expect: A report per scenario, each step with a time, each ending `PASS`.
-      - do: Stop it, start Gazebo, and run the same set.
-        run: |
-          make stop
-          make sim
-          make scenario NAME=all
-      - do: Read the gripper scenario, and notice where it reads the second finger's position from.
+        run: "make shell\nros2 run threevn_control run_scenario --list\n"
+      - do: Start the SO-101 on mock hardware, then run every scenario against it from another terminal.
+        run: "make mock\nmake scenario NAME=all\n"
+        expect: A report per scenario, each step with a time, each ending `PASS`, then `6/6 scenarios passed`.
+      - do: Stop it, start the SO-101 in Gazebo, and run the same set.
+        run: "make stop\nmake sim\nmake scenario NAME=all\n"
+        expect: '`6/6 scenarios passed` again, more slowly.'
+      - do: "Read the gripper scenario. Notice that it names no joint and no width: it asks the robot client for the jaw's travel, which comes from the profile."
         run: grep -n -A50 "class Gripper" src/threevn_control/threevn_control/scenarios/arm.py
     checkpoint: >-
       Every scenario passes against the mock and against Gazebo, with no
@@ -791,11 +684,6 @@ lessons:
         fix: >-
           Check the real-time factor first. If it is reasonable, the step is
           telling you the truth.
-      - symptom: The gripper scenario says the right finger never moved.
-        cause: >-
-          The right finger is a mimic joint, so it never appears in
-          `/joint_states`.
-        fix: Read it from TF. That is what the scenario does now — its first version made exactly this mistake.
     concepts:
       - term: Scenario
         meaning: >-
@@ -832,34 +720,24 @@ project:
   title: Write a scenario that runs on both backends
   minutes: 90
   brief: |
-    Add a scenario called `wave` to the robot's scenario library: pan the
-    arm left and right three times, then return home. Every step must
-    assert a post-condition, and it must pass against the mock **and**
-    Gazebo with no change between them.
+    Add a scenario called `wave` to the robot's scenario library: swing
+    the arm's first joint left and right three times, then return home.
+    Every step must assert a post-condition, and it must pass against the
+    mock **and** Gazebo with no change between them.
 
     This is the smallest complete contribution to the project: real code,
     behind the real interface, verified on two backends, held to the
-    project's own lint rules.
+    project's own lint rules. Like the scenarios already there, it should
+    name no joint: ask the robot client.
   tasks:
     - do: Read how the existing scenarios are built.
       run: sed -n 1,80p src/threevn_control/threevn_control/scenarios/arm.py
-    - do: >-
-        Add a `Wave` class to `arm.py`, registered with `@register`, with
-        `name = 'wave'`. Use `self.robot.move_joint(...)` for the action and
-        `self.robot.get_joint_state()` in the check.
+    - do: Add a `Wave` class to `arm.py`, registered with `@register`, with `name = 'wave'`. Get the joint from `self.robot.arm_joints()`, use `self.robot.move_joint(...)` for the action and `self.robot.get_joint_state()` in the check.
     - do: Run it against the mock.
-      run: |
-        make mock
-        make scenario NAME=wave
+      run: "make mock\nmake scenario NAME=wave\n"
     - do: Run it against Gazebo.
-      run: |
-        make stop
-        make sim
-        make scenario NAME=wave
-    - do: >-
-        Break your check on purpose — compare against the wrong angle — and
-        confirm the step fails after its timeout rather than immediately.
-        Then fix it.
+      run: "make stop\nmake sim\nmake scenario NAME=wave\n"
+    - do: Break your check on purpose — compare against the wrong angle — and confirm the step fails after its timeout rather than immediately. Then fix it.
     - do: Hold it to the project's style rules.
       run: make lint
   done_when:
@@ -869,36 +747,8 @@ project:
     - '`make lint` exits 0.'
   hints:
     - title: A starting point
-      body: |
-        ```python
-        @register
-        class Wave(Scenario):
-            """Pan left and right, then home."""
-
-            name = 'wave'
-            description = 'Pan the arm left and right three times.'
-
-            def run(self):
-                """Wave, checking every swing."""
-                self.step('home first', lambda: self.robot.home(),
-                          lambda: self.robot.at_pose(self.robot.pose('home')))
-                for i in range(3):
-                    for target in (0.6, -0.6):
-                        self.step(
-                            f'swing {i + 1} to {target:+.1f}',
-                            lambda t=target: self.robot.move_joint(
-                                'shoulder_pan_joint', t),
-                            lambda t=target: abs(
-                                self.robot.get_joint_state()['shoulder_pan_joint']
-                                - t) < 0.02)
-        ```
-
-        Note the `t=target` default arguments. Without them, every lambda
-        captures the same loop variable and checks the last value.
+      body: "```python\n@register\nclass Wave(Scenario):\n    \"\"\"Swing the first joint left and right, then home.\"\"\"\n\n    name = 'wave'\n    description = 'Swing the arm left and right three times.'\n\n    def run(self):\n        \"\"\"Wave, checking every swing.\"\"\"\n        joint = self.robot.arm_joints()[0]\n        self.step('home first', lambda: self.robot.home(),\n                  lambda: self.robot.at_pose(self.robot.pose('home')))\n        for i in range(3):\n            for target in (0.6, -0.6):\n                self.step(\n                    f'swing {i + 1} to {target:+.1f}',\n                    lambda t=target: self.robot.move_joint(joint, t),\n                    lambda t=target: abs(\n                        self.robot.get_joint_state()[joint] - t) < 0.02)\n```\n\nNote the `t=target` default arguments. Without them, every lambda\ncaptures the same loop variable and checks the last value.\n"
     - title: The style rules that usually bite
-      body: >-
-        Single quotes for strings; the docstring summary on the line after
-        the opening quotes; lines under 99 characters. `make lint` names the
-        rule and the line.
+      body: Single quotes for strings; the docstring summary on the line after the opening quotes; lines under 99 characters. `make lint` names the rule and the line.
   read:
     - testing.md

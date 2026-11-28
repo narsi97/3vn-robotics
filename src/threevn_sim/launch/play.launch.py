@@ -18,8 +18,14 @@ The whole robot, headless, with something to watch.
     make play          # this
     make drive         # teleop, in a second terminal
 
-This is `mm_sim.launch.py` plus RViz. It exists because the two halves
-were previously only ever run apart: the simulator had no viewer that
+This is a simulator launch plus RViz. Which simulator launch is an
+argument: `sim:=sim.launch.py` plays an arm on its own -- the SO-101,
+the course's robot, which is what `make play` passes by default --
+and the default, `mm_sim.launch.py`, plays the 3VN mobile manipulator.
+
+The rest of this note was written for the mobile manipulator, and is
+true of both. It exists because the two halves
+were previously only ever run apart. The simulator had no viewer that
 understood a robot which drives, and the only RViz config was fixed to
 `base_footprint`, which pins the robot to the centre of the screen and
 makes the world slide underneath it. Watching odometry -- the single most
@@ -62,14 +68,14 @@ SIM_PKG = 'threevn_sim'
 
 
 def generate_launch_description():
-    """Launch the mobile manipulator headless, with RViz attached."""
+    """Launch a robot headless in Gazebo, with RViz attached."""
     profile = LaunchConfiguration('profile')
     world = LaunchConfiguration('world')
 
     sim = IncludeLaunchDescription(
         PythonLaunchDescriptionSource([
             PathJoinSubstitution(
-                [FindPackageShare(SIM_PKG), 'launch', 'mm_sim.launch.py']),
+                [FindPackageShare(SIM_PKG), 'launch', LaunchConfiguration('sim')]),
         ]),
         launch_arguments={
             'profile': profile,
@@ -85,7 +91,8 @@ def generate_launch_description():
         arguments=[
             '-d',
             PathJoinSubstitution(
-                [FindPackageShare(DESCRIPTION_PKG), 'rviz', 'view_mm.rviz']),
+                [FindPackageShare(DESCRIPTION_PKG), 'rviz',
+                 LaunchConfiguration('rviz_config')]),
         ],
         # Without this RViz timestamps its TF lookups from the wall clock
         # while everything else runs on /clock at 0.43x. Every transform
@@ -122,6 +129,14 @@ def generate_launch_description():
             'world', default_value='bench_with_target',
             description='World to spawn into. bench_with_target carries '
                         'the green cube the perception phase looks for.'),
+        DeclareLaunchArgument(
+            'sim', default_value='mm_sim.launch.py',
+            description='The simulator launch file in threevn_sim to wrap. '
+                        'sim.launch.py for an arm on its own.'),
+        DeclareLaunchArgument(
+            'rviz_config', default_value='view_mm.rviz',
+            description='RViz config in threevn_robot_description/rviz. '
+                        'watch.rviz for an arm on its own.'),
         DeclareLaunchArgument(
             'rviz', default_value='true',
             description='Run RViz on the container display. false when '
