@@ -58,72 +58,71 @@ curriculum never replaces the one already being served. The checker was
 mutation-tested when it was written: four planted faults, four named
 errors.
 
-## One course, two robots
+## One site, one course, one robot
 
-The course is taken on one of two arms: the 3VN Arm 1 and the SO-101.
-Other robots wait until there is a clear plan for them, and recordings
-for each. A student picks the robot they learn on, and the site is
-built once per robot, under `site/<robot>/`, topic pages included. The front page compares them; a
-dropdown at the top of every course page switches robot and lands on
-the same lesson where that robot has it. It is a `<details>`, so it
-needs no JavaScript.
+The site is **3VN Robotics**. Its front page, `site/index.html`, lists
+the courses it offers: one for now, *Robotics Software Engineering*,
+taught on the SO-101. The course lives in its own folder,
+`site/robotics-software-engineering/`, topic pages included, so a
+second course would be a second folder rather than a rewrite. The
+project's documentation sits at the top level beside the front page,
+as the reference both link into.
 
-The robots are data too, one file each in `course/robots/`: name,
-price, what it `has` (`arm`, `gripper`, `wheels`, `legs`, `camera`,
-`lidar`), what only it teaches, and where it stands. Exactly one is
-`reference: true`, the 3VN Arm 1, and every lesson's default text is
-that robot's version. The Arm 1 has the optional mobile base, so the
-lessons that need `wheels` are not on the SO-101.
+The course and its robot are data, in `course/course.yaml`: the course's
+id (its folder), title, tagline and summary, and a `robot:` block with
+the price, what the robot teaches and where it stands. It is not a
+stage, so the builder reads it apart from the numbered files.
 
-The idea is shared and the steps are not. A lesson is one of three
-kinds:
-
-| in the lesson's YAML | means | on another robot |
-|---|---|---|
-| `scope: any` | robot-agnostic: Docker, CI, releases | the same page |
-| `needs: [arm]` | only robots that have it | left out, and listed as "not on this robot" with the reason |
-| neither | written for the reference robot | its own version if it has one, otherwise **planned** |
-
-A robot's own version goes under the lesson:
+Every lesson is written for the SO-101. A lesson whose steps cannot be
+written yet, because the code under them does not exist, carries
+`planned:`, a sentence saying what it waits for:
 
 ```yaml
-  - id: links-and-joints
-    ...
-    flavors:
-      so101:
-        steps: [...]      # required: without steps it stays planned
-        checkpoint: ...
-        pitfalls: [...]
-        note: ...         # shown as "On the SO-101: ..."
-        concepts: [...]   # added to the lesson's terms, not swapped
+  - id: solve-the-arm
+    title: Solve the kinematics, and find out what the arm cannot do
+    objective: ...
+    body: |          # the idea is shown in full
+      ...
+    planned: >-      # and so is what it is waiting for
+      Needs a numerical solver. ...
 ```
 
-Only steps, checkpoint, pitfalls, quiz, exercise, read, note, minutes
-and concepts can differ by robot. Projects work the same way, with
-`tasks` required. A lesson only one robot gets uses
-`only: [so101]`.
+A planned lesson needs its objective, reasoning and tags, and may carry
+terms; its steps, checkpoint and pitfalls are neither required nor
+shown, because a half-written step is worse than none. Its page says it
+is planned and why; the map greys it out; the stage ladder marks it.
 
-A planned page shows the shared objective, reasoning and terms, says
-plainly that its steps are not written, and links to the same lesson
-on the reference robot in simulation. Its steps, checks and pitfalls
-are not shown: they are the reference robot's, and would mislead on
-another one.
+**Coverage is counted, never claimed.** `make course-check` prints how
+many lessons are written and how many planned, and the robot's page has
+the same count per stage.
 
-**Coverage is counted, never claimed.** `make course-check` prints
-how many lessons are ready on each robot, and each robot's page has the
-same count per stage. A robot's version is held to exactly the checks a
-lesson is, so an SO-101 step that runs a Make target that does not exist
-fails the build like any other. The checker was mutation-tested when it
-was first written, for five robots: nine planted faults, nine named
-errors.
+### It used to be several robots
 
-The course used to live at the top level, and its topic pages under
-`tags/`. Those addresses now redirect to the reference robot's copy
-with a meta refresh, which the CSP allows.
+Until 2026-11-27 the course was taken on one of two arms, the 3VN Arm 1
+or the SO-101, with a copy of the site per robot and a version of each
+lesson per robot under `flavors:`. With one robot that machinery was
+dead weight, and worse, a place for another robot's text to hide. So
+validation now **refuses** `flavors`, `scope`, `needs` and `only` with
+a message saying why, rather than ignoring them.
+
+Nothing was lost. The 3VN Arm 1's version of every lesson, and the
+builder that rendered it, are in git at commit `2f71290`;
+`course/archive/` keeps its robot card and the *Make your own robot*
+side track; and the robot itself is still in the tree and still tested,
+one argument away: `make sim PROFILE=threevn_arm_v1`. See
+`course/archive/README.md`.
+
+Old addresses keep working, with a meta refresh, which the CSP allows:
+`site/so101/...` and `site/3vn-arm1/...` land on the same page in the
+course folder, as do the top-level course pages from before that.
+Lessons that were removed, the mobile-base lessons and the side track,
+land on the course's front page.
 
 The project's documentation is still rendered, underneath, as reference
 that lessons link into. The course is the front page and the docs are
-the appendix, rather than the other way round.
+the appendix, rather than the other way round. Docs about the 3VN Arm 1
+are grouped at the end of the reference under their own heading, so
+they stay findable without reading as part of the course.
 
 ## Finding your way around
 
@@ -131,18 +130,15 @@ The site is two things, and the header names them: **Course**, which
 you follow in order, and **Reference**, which you look things up in.
 Every page sits in a frame of three columns:
 
-- **A map down the left.** On a course page it is that robot's course:
-  every stage folds, the stage this page belongs to is open, and this
-  page is marked. Lessons not yet written for the robot are greyed (a
-  screen reader hears "planned"). Under the stages: topics, glossary,
-  the robot, and the reference. On a reference page the map is the
-  reference itself, in the reading order of `CURRICULUM` in
-  `scripts/build_site.py`, then any doc it does not name, then the
-  decisions, with links back to each robot's course. On the front
-  page, before a robot is chosen, the map is the course's, its top box
-  a choice of robot instead of the robot. A lesson needs a robot to
-  open on; until one is chosen it is the reference robot, the Arm 1,
-  and the map says so.
+- **A map down the left.** On a course page it is the course: every
+  stage folds, the stage this page belongs to is open, and this page is
+  marked. Planned lessons are greyed (a screen reader hears "planned").
+  Under the stages: topics, glossary, the robot, and the reference. On
+  a reference page the map is the reference itself, in the reading
+  order of `CURRICULUM` in `scripts/build_site.py`, then any doc it does
+  not name, then the decisions, with a link back to the course. The
+  front page has no map: it is the site's, not the course's, and reads
+  at reading width.
 - **The page.** Reference pages now carry what lessons always had: a
   breadcrumb above (`Reference / The system`) and previous/next below,
   in the map's order. `reference.html` is the reference's own index;
@@ -158,11 +154,9 @@ checkbox and its label, so that is what the button is: the checkbox is
 visually hidden but focusable, and the label shows its focus ring.
 
 **The header never moves.** It is the same width on every page, and
-every control in it (tabs, robot, theme, Menu) is `--control` tall, so
-moving between pages that have a robot picker and pages that do not
-changes nothing above the page. Below 900 px it is two fixed rows,
-brand, theme and Menu, then tabs and robot; a page without one leaves
-its cell empty. To fit the theme switch, the `preview` badge goes below
+every control in it (tabs, theme, Menu) is `--control` tall, so moving
+between pages changes nothing above the page. Below 900 px it is two
+fixed rows: brand, theme and Menu, then the tabs. To fit the theme switch, the `preview` badge goes below
 460 px and Menu becomes its icon alone below 400 px.
 
 **The theme switch.** Auto, Light and Dark, at the right of the header.
@@ -218,7 +212,7 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   pick one with the switch (above). Blueprint's colours are written
   once (`DARK`) and used for both. The accents are the three strokes of the
   3VN mark. Headings use the system's serif and code its monospace, so
-  no font is downloaded. Each robot's drawing (`ROBOT_ART`) is inline SVG
+  no font is downloaded. The robot's drawing (`ROBOT_ART`) is inline SVG
   coloured by the stylesheet, so it follows the theme; a robot without
   one gets no picture.
 - **noindex everywhere**, plus `robots.txt` with `Disallow: /`, plus an

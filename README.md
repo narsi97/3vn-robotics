@@ -1,18 +1,28 @@
 # 3VN Robotics
 
-A software-engineering-first robotics platform. One robot system that
-evolves — from a simulated 4-DOF arm, through CI, containers, deployment
-and observability, to a physical mobile manipulator with perception and
-machine learning.
+The code behind **Robotics Software Engineering**, a hands-on course
+taught on one robot: TheRobotStudio's **SO-101**, an open five-joint arm
+with bus servos. The arm is built up the way a software system is — a
+description you can test, a simulator that runs in CI, a hardware seam
+that lets the same code drive Gazebo or six real servos, then
+deployment, observability, kinematics, a camera and models.
 
 The premise: an experienced software engineer already knows Git, Docker,
 testing, CI/CD, Linux and observability. Robotics is not a separate
 discipline to learn from scratch — it is a domain those skills transfer
-into. This repository is built to make that transfer concrete.
+into. This repository is built to make that transfer concrete. The
+course itself is `course/*.yaml`, rendered into a site by `make site`;
+see [`docs/course-site.md`](docs/course-site.md).
 
 **You do not need a robot to start.** Simulation-first is a hard
-requirement, not a convenience: most of the course runs entirely in
-Gazebo, and physical hardware is simply another execution target.
+requirement, not a convenience: the first four stages run entirely in
+simulation, and the physical arm is simply another execution target.
+
+> **The 3VN Arm 1**, the arm this project was first built on, is still
+> here and still tested — its description, CAD, ESP32 firmware and
+> mobile base — but it is no longer taught. Everything below that
+> mentions it is reachable with `PROFILE=threevn_arm_v1`; see
+> [`course/archive/README.md`](course/archive/README.md).
 
 ---
 
@@ -23,9 +33,10 @@ git clone https://github.com/narsi97/3vn-robotics.git
 cd 3vn-robotics
 make doctor      # checks Docker, RAM, disk, ports -- with exact fixes
 make setup       # builds the image and the ROS workspace
-make test        # the description test suite (target: under 60s)
-make play        # the whole robot + RViz -> http://localhost:8106/vnc.html
-make drive       # SECOND terminal: drive it with w/a/s/d
+make so101-fetch # the SO-101's upstream description, pinned and checksummed
+make test        # the fast test suite (target: under 60s)
+make play        # the SO-101 in Gazebo + RViz -> http://localhost:8106/vnc.html
+make drive       # SECOND terminal: jog its joints from the keyboard
 ```
 
 Everything runs in a container. You need **Docker and nothing else** — no

@@ -28,6 +28,7 @@ and `make test-ros PROFILE=so101_follower` cannot run without the file
 at all.
 """
 import math
+import re
 import xml.etree.ElementTree as ET
 
 from conftest import CONFIG_DIR
@@ -60,6 +61,23 @@ def test_it_declares_itself_a_vendor_arm():
     assert CFG['meta']['kind'] in describing.VENDOR_KINDS
     assert CFG['meta']['model'] == PROFILE.stem
     assert CFG['meta']['dof'] == len(CFG['arm']['joints'])
+
+
+def test_its_model_name_is_ros_legal():
+    """
+    REP-144, the rule test_config_schema holds our own profiles to.
+
+    The model becomes a node, topic or namespace token, so it is
+    lowercase letters, digits and underscores, starting with a letter.
+    `so-101_follower`, spelled like the product, parses as YAML and
+    fails later inside DDS with an error that does not mention it.
+    """
+    model = CFG['meta']['model']
+    assert re.fullmatch(r'[a-z][a-z0-9_]*', model), (
+        f'model {model!r} is not a legal ROS identifier -- it must start '
+        f'with a letter and contain only lowercase letters, digits and '
+        f'underscores (REP-144). Put the human-readable name in '
+        f'meta.display_name instead.')
 
 
 def test_it_restates_no_kinematics():

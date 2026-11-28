@@ -1,5 +1,12 @@
 # The SO-101 base: plan
 
+> **2026-11-27: the course is now taught on the SO-101 alone.** The 3VN
+> Arm 1 is archived from the course (`course/archive/README.md`), the
+> SO-101 is the default `PROFILE`, and every lesson's text is the
+> SO-101's: 33 of 46 written, 13 planned, each saying what it waits for.
+> The tables below are the plan as it stood on 2026-11-15; `make
+> course-check` has the current count.
+
 A working note, not a lesson. It lives in `course/` because the site
 builder renders every file in `docs/` and only `*.yaml` from here.
 

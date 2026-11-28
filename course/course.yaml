@@ -1,0 +1,54 @@
+# The course this site offers, and the robot it is taught on. One of
+# each, for now: the front page of the site lists the course, and every
+# lesson is written for this robot. Not a stage, so the site builder
+# reads it apart from the numbered files beside it.
+#
+# The 3VN Arm 1 used to be a second robot here, with its own version of
+# every lesson. It is archived, not deleted: see archive/README.md.
+
+# The course's folder on the site, site/<id>/, and so its URL.
+id: robotics-software-engineering
+title: Robotics Software Engineering
+tagline: Build a robot the way you build software
+summary: >-
+  One robot arm, built up the way a software system is: a description
+  you can test, a simulator that runs in CI, a hardware seam that lets
+  the same code drive Gazebo or six real servos, then deployment,
+  health checks and observability, and finally kinematics, a camera and
+  models. You already know Git, Docker, testing and CI; this points
+  them at a machine that moves.
+
+robot:
+  id: so101
+  name: SO-101
+  price: "about US$130–140"
+  price_note: >-
+    One follower arm: six Feetech STS3215 bus servos, a servo driver
+    board and printed parts, plus a USB webcam for the camera lessons.
+    The designers' own bill of materials is US$121.94 for the follower;
+    with screws and filament it comes to about **US$130–140**, or about
+    **C$185–200** at Canadian prices before shipping. The first four
+    stages need none of it: they run in simulation. The SO-101 is the successor to
+    the SO-100, from the same designers.
+  kind: Five-joint arm with a jaw
+  summary: >-
+    TheRobotStudio's open arm, Apache-2.0, and the one the LeRobot
+    community learns imitation on. Its bus servos report their position,
+    load and temperature, so a stalled joint stops looking healthy, and
+    its description runs here under this project's own controllers,
+    tests and hardware interface.
+  status: >-
+    It runs in simulation as a robot profile, under our own controllers:
+    `make sim`. Its Feetech servo interface has been rehearsed against a
+    simulated servo bus (`make fake-bus`), but no real servo has
+    answered it yet; the first sessions on the physical arm will be
+    recorded. Lessons that need code not yet built for it are marked
+    planned.
+  teaches:
+    - Servos that talk back, so a stalled joint stops looking healthy
+    - Somebody else's protocol, tested on your laptop before a servo arrives
+    - A five-joint arm with a wrist roll, solved numerically
+    - The arm most learning-from-demonstration work is published on
+  read:
+    - so101.md
+    - so101-spike.md

@@ -19,7 +19,11 @@ GITENV     := THREEVN_GIT_COMMIT=$(GIT_COMMIT) THREEVN_GIT_DIRTY=$(GIT_DIRTY)
 RUN     := $(COMPOSE) exec -T $(SVC) bash -lc
 RUN_TTY := $(COMPOSE) exec    $(SVC) bash -lc
 SHARE   := /ws/install/threevn_robot_description/share/threevn_robot_description
-PROFILE ?= threevn_arm_v1
+# The robot. The course is taught on the SO-101 (run `make so101-fetch`
+# once: its description is upstream's, fetched rather than committed).
+# The 3VN Arm 1 is still here and still tested, one argument away:
+# PROFILE=threevn_arm_v1, or PROFILE=threevn_mm_v1 for it on its base.
+PROFILE ?= so101_follower
 BASE_PROFILE ?= threevn_base_v1
 MM_PROFILE ?= threevn_mm_v1
 # The world to spawn into. bench_with_target carries the green cube
@@ -65,7 +69,7 @@ help:
 	@echo "  make urdf      Expand the xacro and print the URDF"
 	@echo "  make workspace Where the gripper can reach (PITCH=90 for side-on)"
 	@echo "  make grasp     Grasp the cube and prove it (needs WORLD=grasp_bench)"
-	@echo "  make so101     The SO-101 in Gazebo (= make sim PROFILE=so101_follower)"
+	@echo "  make so101-fetch  Fetch the SO-101's upstream description (once)"
 	@echo "  make site      Render the docs into a static course site"
 	@echo "  make course-check  Validate course/*.yaml without rendering"
 	@echo "  make terms-check   Every glossary term has a keep-or-translate decision"
@@ -77,9 +81,8 @@ help:
 	@echo "  make foxglove  How to attach Foxglove   -> $(FOXURL)"
 	@echo "  make mock      Run the stack: no simulator, no hardware"
 	@echo "  make sim       Run the stack in Gazebo (GUI=1 for pixels)"
-	@echo "  make base-sim  Run the MOBILE BASE in Gazebo (GUI=1 for pixels)"
-	@echo "  make robot     Run against real hardware        (Phase 5)"
-	@echo "  make fake-bus  A simulated SO-101 servo bus (then: make robot PROFILE=so101_follower BUS=fake)"
+	@echo "  make robot     Run against real hardware (the SO-101's servo bus)"
+	@echo "  make fake-bus  A simulated SO-101 servo bus (then: make robot BUS=fake)"
 	@echo ""
 	@echo "  make dash      Live dashboard             -> $(DASH)"
 	@echo "  make scenario  Run a scenario (NAME=home, or NAME=all)"
@@ -93,7 +96,8 @@ help:
 	@echo "  make nuke      clean + drop the image and volumes"
 	@echo ""
 	@echo "  Vars: PROFILE=$(PROFILE)  TARGET=$(TARGET)  GUI=$(GUI)"
-	@echo "  Robots: PROFILE=threevn_arm_v1 (default) | so101_follower (make so101-fetch first)"
+	@echo "  Robots: PROFILE=so101_follower (default; make so101-fetch first)"
+	@echo "          PROFILE=threevn_arm_v1 | threevn_mm_v1   the 3VN Arm 1, kept but not taught"
 	@echo ""
 
 doctor:
@@ -309,7 +313,7 @@ HW_LAUNCH := $(if $(TRANSPORT),transport:=$(TRANSPORT),) $(if $(ENDPOINT),endpoi
 fake-bus: build
 	@echo ""
 	@echo "  Simulated servo bus on 127.0.0.1:$(BUS_PORT) (inside the container)."
-	@echo "  In a SECOND terminal:  make robot PROFILE=so101_follower BUS=fake"
+	@echo "  In a SECOND terminal:  make robot BUS=fake"
 	@echo ""
 	$(RUN_TTY) "ros2 run threevn_hardware fake_feetech_bus --port $(BUS_PORT)"
 # The mobile base, standalone. Phase 11 composes it with the arm; until
@@ -323,14 +327,22 @@ base-drive: build
 	@echo '  measuring against a running: make base-sim'
 	$(RUN) "python3 /ws/scripts/verify_base_drive.py"
 
-# The composed robot: arm on base, one controller_manager hosting both.
+# The robot in Gazebo with RViz on it: one command, something to watch.
+# For the SO-101 (the default) that is the arm on its own, through
+# sim.launch.py. For the 3VN profiles it is the mobile manipulator, arm
+# on base on one controller_manager, as it always was.
+ifneq ($(filter so101_%,$(PROFILE)),)
+PLAY_ARGS := profile:=$(PROFILE) sim:=sim.launch.py rviz_config:=watch.rviz
+else
+PLAY_ARGS := profile:=$(MM_PROFILE)
+endif
 play: build stop
 	@echo ""
-	@echo "  Whole robot, headless Gazebo + RViz -> $(NOVNC)"
+	@echo "  The robot in headless Gazebo, with RViz -> $(NOVNC)"
 	@echo "  Then, in a SECOND terminal:  make drive"
 	@echo ""
 	$(RUN_TTY) "ros2 launch threevn_sim play.launch.py \
-	            profile:=$(MM_PROFILE) world:=$(WORLD) \
+	            $(PLAY_ARGS) world:=$(WORLD) \
 	            rviz:=$(if $(filter 0,$(RVIZ)),false,true)"
 
 # RViz, attached to whatever robot is already running.
@@ -385,7 +397,7 @@ foxglove: up
 # prerequisite would kill the simulator this is meant to drive.
 drive: build
 	@echo ""
-	@echo "  needs a running: make play   (or make mm-sim / make mock)"
+	@echo "  needs a running: make play   (or make sim / make mock)"
 	@echo ""
 	$(RUN_TTY) "ros2 run threevn_control teleop"
 

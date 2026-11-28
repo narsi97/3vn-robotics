@@ -11,7 +11,7 @@ summary: >-
 outcomes:
   - Build and run a ROS 2 and Gazebo toolchain from one Dockerfile, with nothing installed on your machine but Docker.
   - Say, for any file in the project, whether changing it needs a rebuild — and why.
-  - Run about nine hundred checks against a robot that does not exist yet, in under a minute.
+  - Run about nine hundred and seventy checks against a robot that is not on your desk, in under a minute.
   - Explain the hardware seam, and prove it with two commands rather than a diagram.
   - Recognise the environment failures that disguise themselves as robotics bugs.
 
@@ -21,7 +21,6 @@ prerequisites:
 
 lessons:
   - id: docker-and-nothing-else
-    scope: any
     title: Docker, and nothing else
     tags: [devops, security]
     minutes: 40
@@ -79,9 +78,19 @@ lessons:
         expect: >-
           `arm64` on Apple Silicon, `amd64` on most other machines. No
           platform is pinned anywhere, so neither is emulated.
+      - do: >-
+          Fetch the robot. The SO-101's description is TheRobotStudio's,
+          Apache-2.0, and it is not committed here: it is downloaded at
+          one pinned upstream commit, checksummed, into `vendor/`, which
+          git ignores. Everything that draws or simulates the arm needs it.
+        run: make so101-fetch
+        expect: >-
+          A line per file fetched, the URDF and thirteen meshes, then
+          `13 meshes in .../vendor/so101/assets` and `ok`.
     checkpoint: >-
       `make doctor` prints no `FAIL` line and ends with `Environment looks
-      good`, and `make setup` finishes with a built workspace.
+      good`, `make setup` finishes with a built workspace, and
+      `make so101-fetch` ends with `ok`.
     pitfalls:
       - symptom: '`make setup` fails partway with "no space left on device".'
         cause: >-
@@ -140,7 +149,6 @@ lessons:
       - docker.md
 
   - id: inside-the-container
-    scope: any
     title: Living inside the container
     tags: [devops, ros2]
     builds_on: [docker-and-nothing-else]
@@ -274,7 +282,6 @@ lessons:
       - docker.md
 
   - id: fast-tests-or-no-tests
-    scope: any
     title: A test suite people actually run
     tags: [testing, ros2]
     builds_on: [inside-the-container]
@@ -305,52 +312,60 @@ lessons:
       - **architecture** — a hardware build contains no simulator, and the
         package that runs on the robot cannot depend on one
 
-      Plus C++ tests for the wire protocol and the firmware's safety logic,
+      Plus C++ tests for the servo bus protocol and the hardware interface,
       which you will meet in Tier 5, and the linters, which the summary
       counts too. Robotics has far more that can be checked cheaply than
       its reputation suggests.
 
-      Every test also runs against **every** robot profile and every
-      hardware target. Add a profile and the matrix widens by itself.
+      Every test also runs against every hardware target, and against
+      every robot profile in the repository: the SO-101's, and the
+      profiles of the 3VN Arm 1, the arm this project was first built
+      on, which the suite still checks. Add a profile and the matrix
+      widens by itself.
     steps:
       - do: Run the suite, and time it.
         run: time make test
         expect: >-
-          A final `Summary:` line with about nine hundred tests,
-          `0 errors, 0 failures`, and a few dozen skipped, in under a
+          A final `Summary:` line with about 970 tests,
+          `0 errors, 0 failures`, and about twenty skipped, in under a
           minute once the workspace is built. The skipped ones are
           `cppcheck`, which ROS will not run in the version this image
-          has, and the tests for a robot description you have not fetched
-          yet.
+          has. If the SO-101's description has not been fetched, its
+          tests skip too, each saying `make so101-fetch`.
       - do: Read the one test that is the architecture. It is short.
         run: less src/threevn_robot_description/test/test_ros2_control_targets.py
       - do: >-
           Now break something on purpose. In
-          `src/threevn_robot_description/config/threevn_arm_v1.yaml`, change
-          `model: threevn_arm_v1` to `model: 3vn_arm_v1`, and run the suite
-          again.
+          `src/threevn_robot_description/config/so101_follower.yaml`, change
+          `model: so101_follower` to `model: so-101_follower`, spelled the
+          way the product is, and run the suite again.
         run: make test
         expect: >-
-          A failure in `test_model_name_is_ros_legal`, with a message saying
-          why. The summary counts the one fault as `2 failures`: the test
-          itself, and the CTest entry that ran it.
+          `test_its_model_name_is_ros_legal` fails with a message saying
+          why. So do four others, and that is the second lesson: the
+          profile-name check, and three description builds whose robot is
+          now called `so-101_follower`. The bad name has already spread
+          into the generated URDF. The summary says `6 failures`: five
+          tests, and the CTest entry that ran them.
       - do: >-
-          Read why the rule exists. A ROS name must start with a letter,
-          because names become C++ namespaces, Python modules and CMake
-          targets. YAML accepts `3vn_arm_v1` without complaint. The failure
-          would come later, deep in the middleware, in an error that does
-          not mention the name. The test moves that failure here, to the
-          line that caused it. It is also why every package in this
-          project is called `threevn_…` and never `3vn_…`. The arm keeps a
+          Read why the rule exists. A ROS name is lowercase letters,
+          digits and underscores, and starts with a letter, because names
+          become C++ namespaces, Python modules and CMake targets. YAML
+          accepts `so-101_follower` without complaint. The failure would
+          come later, deep in the middleware, in an error that does not
+          mention the name. The test moves that failure here, to the line
+          that caused it. It is also why every package in this project is
+          called `threevn_…` and never `3vn_…`. The profile keeps a
           separate `display_name` for people.
-        run: grep -n -E "model:|display_name:" src/threevn_robot_description/config/threevn_arm_v1.yaml
+        run: grep -n -E "model:|display_name:" src/threevn_robot_description/config/so101_follower.yaml
         expect: >-
-          `model: 3vn_arm_v1`, your planted fault, and `display_name: "3VN
-          Arm v1"`. The display name may start with a digit and contain
-          spaces, because nothing derives a ROS name from it.
+          `model: so-101_follower`, your planted fault, and
+          `display_name: "SO-101 follower"`. The display name may contain
+          a hyphen and a space, because nothing derives a ROS name from
+          it.
       - do: Put it back, and confirm green.
         run: |
-          git checkout src/threevn_robot_description/config/threevn_arm_v1.yaml
+          git checkout src/threevn_robot_description/config/so101_follower.yaml
           make test
     checkpoint: >-
       The suite is green in under a minute, and you have watched it catch a
@@ -425,66 +440,6 @@ lessons:
     title: The decision everything else rests on
     tags: [architecture, ros2, simulation]
     minutes: 30
-    flavors:
-      so101:
-        note: >-
-          the right-hand box in the diagram is `FeetechSystemInterface`,
-          talking to six bus servos, and its target is `feetech` rather than
-          `esp32`. Because the SO-101's description is somebody else's URDF
-          plus an overlay, the choice is made in Python, in `describe.py`,
-          not in a xacro file. Everything else is the same: three targets,
-          one argument, and only one of them may mention the simulator.
-        steps:
-          - do: Expand the SO-101's description for Gazebo and count the simulator plugin.
-            run: make urdf PROFILE=so101_follower TARGET=gz 2>/dev/null | grep -c GazeboSimSystem
-            expect: >-
-              `1`. If this prints `0`, run it again without `2>/dev/null`
-              and read what it hid. A description that has not been fetched
-              yet is an error, and an error also counts as zero.
-          - do: Expand it for the mock and count any reference to the Gazebo bridge.
-            run: make urdf PROFILE=so101_follower TARGET=mock 2>/dev/null | grep -c gz_ros2_control
-            expect: >-
-              `0`. As on the 3VN arm, the mock build cannot reach the
-              simulator.
-          - do: Do the same for the real-hardware target, and find its plugin.
-            run: |
-              make urdf PROFILE=so101_follower TARGET=feetech 2>/dev/null | grep -c "<gazebo"
-              make urdf PROFILE=so101_follower TARGET=feetech 2>/dev/null | grep -c FeetechSystemInterface
-            expect: '`0`, then `1`.'
-          - do: >-
-              Find where the choice is made. Two plugins are fixed in code;
-              the third is named by the robot's profile.
-            run: |
-              grep -n -A3 "^VENDOR_PLUGINS" src/threevn_robot_description/threevn_robot_description/describe.py
-              grep -n -A1 "^  feetech:" src/threevn_robot_description/config/so101_follower.yaml
-            expect: >-
-              `mock` and `gz` in the code, then `plugin:
-              threevn_hardware/FeetechSystemInterface` in the profile.
-              Swapping in a community driver would be a one-line change to
-              the profile, and no code would change.
-          - do: Ask for a target this robot does not have.
-            run: make urdf PROFILE=so101_follower TARGET=esp32
-            expect: >-
-              A refusal naming the targets that do exist: `gz`, `mock` and
-              `feetech`. A mistyped target stops here rather than becoming a
-              robot with no hardware behind it.
-          - do: Read the boundary test. The package rule is the same for every robot.
-            run: less src/threevn_bringup/test/test_package_dependencies.py
-        checkpoint: >-
-          The Gazebo count is `1`, the mock and `feetech` counts of Gazebo
-          are `0`, and you can say where the SO-101's plugin is named and
-          why it is named there rather than in code.
-        pitfalls:
-          - symptom: '`make urdf PROFILE=so101_follower` fails, saying `so101.urdf` is missing.'
-            cause: >-
-              The SO-101's description is Apache-2.0 upstream and is not
-              committed to this repository. It is fetched, pinned to one
-              upstream commit and checksummed.
-            fix: Run `make so101-fetch` once. The error message names the same command.
-        read:
-          - architecture.md
-          - decisions/0003-hardware-seam.md
-          - so101.md
     objective: Understand — and prove — why the same code can drive a simulator, a mock or a motor.
     body: |
       The application does not know what it is driving. A physics
@@ -499,7 +454,8 @@ lessons:
                         hardware_interface plugin
                ┌───────────────────┼────────────────────┐
          mock_components     gz_ros2_control      threevn_hardware
-          (no physics)       (Gazebo physics)      (an ESP32 + servos)
+          (no physics)       (Gazebo physics)    (six bus servos, via
+                                                 FeetechSystemInterface)
       ```
 
       You have made this decision before, every time you put a repository
@@ -512,53 +468,69 @@ lessons:
 
       Two of the three implementations ship with ROS. That is why this
       project could prove the architecture before a single servo was
-      bought.
+      bought. The third is this project's own: `FeetechSystemInterface`,
+      which talks to the SO-101's six servos over their bus. Which plugin
+      a robot uses for real hardware is a fact about the robot, so it is
+      named in the robot's profile, and the choice is made in one place,
+      `describe.py`, which builds the description every launch file and
+      test reads.
 
       The decoupling is enforced twice, by tests rather than by a README. A
-      build for the mock or the ESP32 must contain no trace of the
+      build for the mock or the servos must contain no trace of the
       simulator. And the package that runs on the robot must never declare
       a dependency on Gazebo — because if it did, installing it on a robot
       would pull in the whole simulator, and the claim would be quietly
       false.
 
-      Everything later in this course — Gazebo, the ESP32, a robot somebody
-      else designed — plugs into this seam. Get it now and the rest is
+      Everything later in this course — Gazebo, a simulated servo bus,
+      the real arm — plugs into this seam. Get it now and the rest is
       substitution.
     steps:
-      - do: Expand the robot description for Gazebo and count the simulator plugin.
+      - do: Expand the SO-101's description for Gazebo and count the simulator plugin.
         run: make urdf TARGET=gz 2>/dev/null | grep -c GazeboSimSystem
         expect: >-
-          `1`. `make urdf` checks the workspace first and sends that build
-          log to stderr; `2>/dev/null` drops it, so the count is all you
-          see. If this prints `0`, run it without `2>/dev/null` and read
-          what it hid: an error also counts as zero.
+          `1`. If this prints `0`, run it again without `2>/dev/null`
+          and read what it hid. A description that has not been fetched
+          yet is an error, and an error also counts as zero.
       - do: Expand it for the mock and count any reference to the Gazebo bridge.
         run: make urdf TARGET=mock 2>/dev/null | grep -c gz_ros2_control
         expect: >-
-          `0`. The hardware build does not merely avoid the simulator; it
-          cannot reach it.
+          `0`. The mock build cannot reach the simulator.
       - do: Do the same for the real-hardware target, and find its plugin.
         run: |
-          make urdf TARGET=esp32 2>/dev/null | grep -c "<gazebo"
-          make urdf TARGET=esp32 2>/dev/null | grep -c Esp32SystemInterface
+          make urdf TARGET=feetech 2>/dev/null | grep -c "<gazebo"
+          make urdf TARGET=feetech 2>/dev/null | grep -c FeetechSystemInterface
         expect: '`0`, then `1`.'
-      - do: Find where the choice is made. There are three branches and no others.
-        run: grep -n "xacro:if.*target" src/threevn_robot_description/urdf/ros2_control/arm.ros2_control.xacro
-        expect: Three lines, one each for `mock`, `gz` and `esp32`.
-      - do: Read the boundary test — the package that runs on the robot may never depend on Gazebo.
+      - do: >-
+          Find where the choice is made. Two plugins are fixed in code;
+          the third is named by the robot's profile.
+        run: |
+          grep -n -A3 "^VENDOR_PLUGINS" src/threevn_robot_description/threevn_robot_description/describe.py
+          grep -n -A1 "^  feetech:" src/threevn_robot_description/config/so101_follower.yaml
+        expect: >-
+          `mock` and `gz` in the code, then `plugin:
+          threevn_hardware/FeetechSystemInterface` in the profile.
+          Swapping in a community driver would be a one-line change to
+          the profile, and no code would change.
+      - do: Ask for a target this robot does not have.
+        run: make urdf TARGET=esp32
+        expect: >-
+          A refusal naming the targets that do exist: `gz`, `mock` and
+          `feetech`. A mistyped target stops here rather than becoming a
+          robot with no hardware behind it.
+      - do: Read the boundary test. The package rule is the same for every robot.
         run: less src/threevn_bringup/test/test_package_dependencies.py
     checkpoint: >-
-      The first count is `1` and the mock count is `0`, and you can explain
-      why the zero is the interesting number.
+      The Gazebo count is `1`, the mock and `feetech` counts of Gazebo
+      are `0`, and you can say where the hardware plugin is named and
+      why it is named there rather than in code.
     pitfalls:
-      - symptom: '`make urdf` fails with a Python `NameError`.'
+      - symptom: '`make urdf` fails, saying `so101.urdf` is missing.'
         cause: >-
-          A xacro conditional written as `${target == 'mock'}` substitutes a
-          bare token, which Python then tries to resolve as a variable.
-        fix: >-
-          Quote the substitution: `${'$(arg target)' == 'mock'}`. A test
-          expands all three targets, so this fails in CI rather than at
-          runtime.
+          The SO-101's description is Apache-2.0 upstream and is not
+          committed to this repository. It is fetched, pinned to one
+          upstream commit and checksummed.
+        fix: Run `make so101-fetch` once. The error message names the same command.
     concepts:
       - term: Hardware seam
         meaning: >-
@@ -568,7 +540,7 @@ lessons:
       - term: Execution target
         meaning: >-
           Which implementation sits behind the seam: `mock`, `gz` (Gazebo)
-          or `esp32` (real servos). Chosen by one launch argument.
+          or `feetech` (the real servos). Chosen by one launch argument.
     quiz:
       - q: '"The mock build avoids the simulator" and "the mock build cannot reach the simulator" — which does the zero prove, and why does the difference matter?'
         a: >-
@@ -596,9 +568,9 @@ lessons:
     read:
       - architecture.md
       - decisions/0003-hardware-seam.md
+      - so101.md
 
   - id: symptoms-that-lie
-    scope: any
     title: Symptoms that lie
     tags: [devops, simulation]
     builds_on: [docker-and-nothing-else]
@@ -694,7 +666,6 @@ lessons:
       - troubleshooting.md
 
 project:
-  scope: any
   title: Prove your environment, then break it on purpose
   minutes: 60
   brief: |
@@ -713,16 +684,17 @@ project:
         time make test
     - do: >-
         **Fault 1 — an illegal name.** Set `model:` in
-        `config/threevn_arm_v1.yaml` to `3vn_arm_v1`. Run `make test`, note
-        the failing test, revert.
+        `config/so101_follower.yaml` to `so-101_follower`. Run `make test`,
+        note the test that names the problem, revert.
     - do: >-
         **Fault 2 — a broken boundary.** Give `threevn_bringup` a dependency
         on `ros_gz_sim` in its `package.xml`. Run `make test`, note the
         failing test, revert.
     - do: >-
-        **Fault 3 — a weightless link.** Set the `mass` of `forearm_link` to
-        `0.0`. Run `make test`. How many tests fail, and which one names the
-        actual problem most directly? Revert.
+        **Fault 3 — two servos, one id.** In the same file's `joints:`
+        block, give `elbow_flex` the bus id `2`, which `shoulder_lift`
+        already has. Run `make test`. Which test catches it, and what
+        would two servos with one id do on a real bus? Revert.
     - do: >-
         Write two sentences: which of the three messages was the most useful,
         and what would you change about the least useful one?
@@ -735,12 +707,15 @@ project:
       body: >-
         `git checkout -- <file>` restores a single file. `git status` before
         and after each fault tells you whether you left anything behind.
-    - title: Fault 3 failed more than once
+    - title: Fault 1 failed five tests, fault 3 only one
       body: >-
-        It should: one bad number in the arm's profile fails the same test
-        for two profiles — the arm, and the mobile manipulator that is built
-        from it. That is the test matrix doing its job, and a hint about how
-        far a mistake in a shared component travels.
+        A model name flows into everything built from the profile, so
+        three description builds fail beside the test that names the
+        rule. A bus id is read only when the servos are addressed, so
+        one test sees it. Its message is two lists of numbers, which is
+        a good candidate for the message you would improve: a servo on a
+        real bus answering for another servo is a collision, and the
+        message could say so, and name both joints.
   read:
     - getting-started.md
     - testing.md

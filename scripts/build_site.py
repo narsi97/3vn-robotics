@@ -41,33 +41,28 @@ one passage that touches it. The topic page links straight to that
 passage with a URL text fragment, and validation fails if the quote is
 no longer in the lesson.
 
-ONE COURSE, SEVERAL ROBOTS. A student picks the machine they will learn
-on (course/robots/*.yaml), and every robot gets its own copy of the
-course under site/<robot>/. A lesson's objective, reasoning and terms
-are the course and are shared; a robot's version replaces only what has
-to change -- the steps, the checkpoint, what goes wrong. A lesson is one
-of three kinds:
+ONE COURSE, ONE ROBOT. The site is 3VN Robotics: a front page that
+lists the courses, one for now, and each course in its own folder,
+site/<course id>/. The course and the robot it is taught on are
+course/course.yaml; every lesson is written for that robot.
 
-  * `scope: any`  -- robot-agnostic (Docker, CI, releases); the same page
-                     on every robot.
-  * `needs: [..]` -- only on robots that have those capabilities; a
-                     robot without wheels gets no driving lesson.
-  * otherwise     -- written for the reference robot, and for each other
-                     robot either given its own version under
-                     `flavors: {robot: {steps: ...}}`, or shown as
-                     PLANNED: the shared idea, and a link to the same
-                     lesson on the reference robot in simulation.
-
-So a robot's coverage is counted, never claimed, the same way stage
+A lesson whose steps are not written yet carries `planned:`, a sentence
+saying what it is waiting for. It still needs its objective and its
+reasoning, which are shown; its steps, checks and pitfalls are not
+required and not shown, because a half-written step is worse than none.
+So the course's coverage is counted, never claimed, the same way stage
 durations are summed rather than typed.
 
-A SIDE TRACK is a course file with `kind: track`: unnumbered, filed
-after every stage, shown on its own below the course, and left out of a
-robot's count. Make your own robot is one: the design story of the 3VN
-Arm 1, which every robot's student can take.
+It used to be one course on several robots, with a version of each
+lesson per robot. That machinery is gone: `flavors`, `scope`, `needs`
+and `only` are refused by validation, so a lesson cannot quietly keep a
+second robot's text. The 3VN Arm 1's version of the course is in git
+(see course/archive/README.md), and the old per-robot folders redirect.
 
-Each robot's copy carries its own topic pages, so a topic lists the
-lessons that robot's student will actually meet.
+A SIDE TRACK is a course file with `kind: track`: unnumbered, filed
+after every stage, shown on its own below the course, and left out of
+the count. There are none at the moment; Make your own robot is
+archived with the 3VN Arm 1.
 
 Three constraints come from where this is served -- behind the shared
 3VNSYSTEMS Caddy, on an unlisted path:
@@ -108,6 +103,7 @@ import yaml
 CURRICULUM = [
     ('Start here', [
         ('getting-started.md', 'Getting started'),
+        ('so101.md', 'The SO-101'),
         ('learning-path.md', 'Learning it without a robot'),
         ('viewing.md', 'Three ways to watch'),
     ]),
@@ -116,11 +112,8 @@ CURRICULUM = [
         ('ros2.md', 'ROS 2'),
         ('simulation.md', 'Simulation'),
         ('gazebo.md', 'Gazebo'),
-        ('manipulation.md', 'Manipulation: what the arm cannot do'),
-        ('mobile-base.md', 'Mobile base'),
-        ('mobile-manipulator.md', 'Mobile manipulator'),
+        ('manipulation.md', 'Manipulation: what an arm cannot do'),
         ('perception.md', 'Perception'),
-        ('navigation.md', 'Navigation'),
     ]),
     ('Engineering practice', [
         ('development.md', 'Development'),
@@ -139,13 +132,19 @@ CURRICULUM = [
         ('mlops.md', 'MLOps'),
     ]),
     ('Hardware', [
-        ('cad.md', 'CAD'),
-        ('bom-hardware.md', 'Bill of materials'),
-        ('hardware.md', 'Hardware'),
-        ('firmware.md', 'Firmware'),
         ('safety.md', 'Safety'),
-        ('so101-spike.md', 'Spike: a robot we did not design'),
-        ('so101.md', 'The SO-101, as a second robot'),
+        ('so101-spike.md', 'Spike: the SO-101 under our stack'),
+    ]),
+    # The robot the project was first built on. Still in the tree and
+    # still tested, but not taught: course/archive/README.md.
+    ('The 3VN Arm 1, kept but not taught', [
+        ('hardware.md', 'Hardware'),
+        ('bom-hardware.md', 'Bill of materials'),
+        ('cad.md', 'CAD'),
+        ('firmware.md', 'Firmware'),
+        ('mobile-base.md', 'Mobile base'),
+        ('mobile-manipulator.md', 'Mobile manipulator'),
+        ('navigation.md', 'Navigation'),
     ]),
 ]
 
@@ -169,21 +168,34 @@ TAGS_FILE = 'tags.yaml'
 #: after every lesson its own lessons build on.
 RELATED_PICKS = 4
 
-#: What a robot -- one flavour of the course -- must carry.
-ROBOT_FIELDS = ('id', 'name', 'order', 'price', 'price_note', 'kind', 'has',
-                'summary', 'status', 'teaches')
-#: What a robot can have, and so what a lesson can need -- with how a
-#: page says it. `wheels`, not "mobile": a walking duck is mobile, and
-#: the lessons that need wheels are about wheel odometry.
-CAPABILITIES = {'arm': 'an arm', 'gripper': 'a gripper', 'wheels': 'wheels',
-                'legs': 'legs', 'camera': 'a camera', 'lidar': 'a lidar'}
-#: What a robot's version may replace. The objective, the reasoning and
-#: the terms ARE the course; the steps are the robot. Concepts given in
-#: a robot's version are added to the shared ones, not swapped for them.
-LESSON_OVERRIDES = ('steps', 'checkpoint', 'pitfalls', 'quiz', 'exercise',
-                    'read', 'note', 'minutes', 'concepts')
-PROJECT_OVERRIDES = ('brief', 'tasks', 'done_when', 'hints', 'read', 'note',
-                     'minutes')
+#: The course and its robot, in course/ beside the stages but not one.
+COURSE_FILE = 'course.yaml'
+COURSE_FIELDS = ('id', 'title', 'tagline', 'summary', 'robot')
+#: What the course's robot must carry, for its own page.
+ROBOT_FIELDS = ('id', 'name', 'price', 'price_note', 'kind', 'summary',
+                'status', 'teaches')
+#: What a lesson whose steps are not written yet must still carry: the
+#: idea is the course, and is shown.
+PLANNED_FIELDS = ('id', 'title', 'tags', 'minutes', 'objective', 'body')
+#: Keys from when the course had a version per robot. Refused, so a
+#: lesson cannot keep another robot's text without anyone noticing.
+RETIRED_KEYS = ('flavors', 'scope', 'needs', 'only')
+#: Where the course used to be served: a folder per robot, and before
+#: that the site root. Each old address redirects into the course.
+OLD_FOLDERS = ('so101', '3vn-arm1')
+#: Old pages with no successor of the same name, and where they go now.
+RETIRED_PAGES = {
+    'lesson-esp32-is-a-driver.html': 'lesson-the-servo-is-the-driver.html',
+    'lesson-it-drives.html': 'index.html',
+    'lesson-two-wrong-answers.html': 'index.html',
+    'lesson-composing-robots.html': 'index.html',
+    'lesson-somebody-elses-robot.html': 'index.html',
+    'lesson-one-file-three-targets.html': 'index.html',
+    'lesson-cad-from-the-same-yaml.html': 'index.html',
+    'lesson-decide-with-numbers.html': 'index.html',
+    'stage-make-your-own-robot.html': 'index.html',
+    'project-make-your-own-robot.html': 'index.html',
+}
 
 #: Blueprint, the dark theme's colours. Written out twice in STYLE: once
 #: for a reader whose system is dark and who has not picked Light, once
@@ -777,7 +789,7 @@ ROBOT_ART = {
     'so101': (
         '<svg viewBox="0 0 240 170" role="img" aria-label="Line drawing of the '
         'SO-101 arm clamped to the edge of a desk">'
-        '<text class="lb" x="8" y="16">FIG. 2</text>'
+        '<text class="lb" x="8" y="16">FIG. 1</text>'
         f'<path class="hatch" d="{_hatch(20, 128, 146)}"/>'
         '<path class="ln" d="M8,132 H132 V146 H8"/>'
         '<path class="ln" style="fill:none" d="M112,126 H142 V154 H122"/>'
@@ -823,7 +835,7 @@ PAGE = """<!DOCTYPE html>
 {toggle}<header class="site"><div class="wrap wide">
   <div class="brand"><a href="{home}">{mark}3VN Robotics</a><span class="badge">preview</span></div>
   <nav class="tabs" aria-label="Site">{tabs}</nav>
-  {picker}{theme}{menu}
+  {theme}{menu}
 </div></header>
 <div class="wrap{wide}">
 {body}
@@ -955,7 +967,7 @@ def load_course(root):
     if not course.is_dir():
         return []
     stages = [yaml.safe_load(f.read_text()) for f in sorted(course.glob('*.yaml'))
-              if f.name != TAGS_FILE]
+              if f.name not in (TAGS_FILE, COURSE_FILE)]
     number = 0
     for stage in stages:
         lessons = stage.get('lessons') or []
@@ -988,86 +1000,42 @@ def load_tags(root):
     return data.get('tags') or []
 
 
-def load_robots(root):
+def load_meta(root):
     """
-    Load the robots the course can be taken on, from course/robots/*.yaml,
-    in their declared order.
+    Load course/course.yaml: the course this site offers, and its robot.
 
-    A subdirectory rather than course/*.yaml, because every top-level YAML
-    file there is a stage.
+    Returns None when the file is missing, which validation reports.
     """
-    folder = root / 'course' / 'robots'
-    if not folder.is_dir():
-        return []
-    robots = [yaml.safe_load(f.read_text()) for f in sorted(folder.glob('*.yaml'))]
-    return sorted(robots, key=lambda r: (r.get('order', 99), str(r.get('id'))))
+    path = root / 'course' / COURSE_FILE
+    if not path.exists():
+        return None
+    data = yaml.safe_load(path.read_text())
+    return data if isinstance(data, dict) else {}
 
 
-def reference_of(robots):
-    """The robot the default lesson text is written for."""
-    return next(r for r in robots if r.get('reference'))
-
-
-def resolve(base, robot, ref_id, overrides):
+def course_view(stages, meta):
     """
-    One lesson or project as THIS robot's student sees it.
-
-    Ready when it is robot-agnostic, written for this robot alone, the
-    reference robot's own, or given a version for this robot. Planned
-    otherwise: the shared idea is real, the steps do not exist yet.
+    The course as a student sees it: every lesson and project marked
+    ready, or planned when its steps are not written yet.
     """
-    item = dict(base)
-    rid = robot['id']
-    variant = (base.get('flavors') or {}).get(rid)
-    if rid == ref_id or base.get('scope') == 'any' or base.get('only'):
-        item['status'] = 'ready'
-    elif variant:
-        for key in overrides:
-            if key not in variant:
-                continue
-            if key == 'concepts':
-                item[key] = list(base.get('concepts') or []) + list(variant[key])
-            else:
-                item[key] = variant[key]
-        item['status'] = 'ready'
-    else:
-        item['status'] = 'planned'
-    return item
-
-
-def flavor_view(stages, robot, ref):
-    """
-    The whole course for one robot: lessons it cannot do are set aside
-    with the reason, the rest are resolved and renumbered.
-    """
-    has = set(robot.get('has') or [])
-    view, number = [], 0
+    robot = meta['robot']
+    view = []
     for stage in stages:
-        st = dict(stage, robot=robot, ref=ref)
-        lessons, skipped = [], []
+        st = dict(stage, robot=robot)
+        lessons = []
         for base in stage.get('lessons') or []:
-            if base.get('only') and robot['id'] not in base['only']:
-                continue
-            missing = set(base.get('needs') or []) - has
-            if missing:
-                skipped.append((base, sorted(missing)))
-                continue
-            lessons.append(resolve(base, robot, ref['id'], LESSON_OVERRIDES))
-        for position, lesson in enumerate(lessons, 1):
-            number += 1
-            lesson.update(index=number, position=position, stage=st)
-        project = resolve(stage['project'], robot, ref['id'], PROJECT_OVERRIDES)
-        project['stage'] = st
-        st.update(lessons=lessons, skipped=skipped, project=project)
-        st['minutes'] = (sum(int(le.get('minutes') or 0) for le in lessons)
-                         + int(project.get('minutes') or 0))
+            lessons.append(dict(base, stage=st,
+                                status='planned' if base.get('planned') else 'ready'))
+        project = dict(stage['project'], stage=st,
+                       status='planned' if stage['project'].get('planned') else 'ready')
+        st.update(lessons=lessons, project=project)
         view.append(st)
     return view
 
 
 def coverage(view):
     """
-    (ready, total) lessons on one robot's numbered course. Counted, never
+    (ready, total) lessons on the numbered course. Counted, never
     claimed. A side track is off that path, so it is not in the count.
     """
     lessons = [le for st in view if not is_track(st) for le in st['lessons']]
@@ -1143,15 +1111,15 @@ def lesson_text(lesson):
 
 # ------------------------------------------------------------- validation
 
-def validate(stages, root, tags=None, robots=None):
+def validate(stages, root, tags=None, meta=None):
     """
     Return every problem with the curriculum, as a list of strings.
 
     Empty means valid. Checks the shape of each stage, lesson and project,
     and -- more usefully -- that what a lesson points at exists: Make
     targets, docs, topic tags, the lessons it builds on, and the
-    uniqueness of ids and glossary terms. A robot's version of a lesson
-    is held to exactly the same checks as the lesson.
+    uniqueness of ids and glossary terms. A planned lesson is held to
+    the same checks for everything it does carry.
     """
     errors = []
     docs = root / 'docs'
@@ -1162,12 +1130,6 @@ def validate(stages, root, tags=None, robots=None):
     seen_ids, seen_terms = {}, {}
     order = {le.get('id'): le.get('index')
              for st in stages for le in (st.get('lessons') or [])}
-    robots = robots or []
-    robot_ids = {r.get('id') for r in robots}
-    refs = [r for r in robots if r.get('reference')]
-    ref_id = refs[0].get('id') if len(refs) == 1 else None
-    variant_terms = []      # (where, robot, term), checked once every base term is known
-    needed = set()          # capabilities some lesson for everyone needs
 
     def need(where, data, fields):
         for name in fields:
@@ -1195,7 +1157,7 @@ def validate(stages, root, tags=None, robots=None):
             check_doc(where, name)
 
     def check_lesson_content(lwhere, lesson):
-        """Everything a lesson points at -- for a lesson or a robot's version of one."""
+        """Everything a lesson points at."""
         for i, step in enumerate(lesson.get('steps') or [], 1):
             if not isinstance(step, dict) or not step.get('do'):
                 errors.append(f'{lwhere}: step {i} has no `do`')
@@ -1243,49 +1205,16 @@ def validate(stages, root, tags=None, robots=None):
         for name in project.get('read') or []:
             check_doc(pwhere, name)
 
-    def check_flavors(where, item, required, overrides, content):
-        """The robot-specific parts of a lesson or project."""
-        scope = item.get('scope')
-        if scope not in (None, 'any'):
-            errors.append(f'{where}: scope {scope!r} is not "any"')
-        if scope == 'any' and (item.get('flavors') or item.get('needs')
-                               or item.get('only')):
-            errors.append(f'{where}: `scope: any` means the same on every robot, '
-                          f'so it cannot also have `flavors`, `needs` or `only`')
-        for cap in item.get('needs') or []:
-            if cap not in CAPABILITIES:
-                errors.append(f'{where}: needs {cap!r}, which is not one of '
-                              f'{", ".join(CAPABILITIES)}')
-        for rid in item.get('only') or []:
-            if rid not in robot_ids:
-                errors.append(f'{where}: `only` names robot {rid!r}, '
-                              f'which course/robots/ does not define')
-        if not item.get('only'):
-            needed.update(item.get('needs') or [])
-        for rid, variant in (item.get('flavors') or {}).items():
-            vwhere = f'{where} on {rid}'
-            if rid not in robot_ids:
-                errors.append(f'{vwhere}: no such robot in course/robots/')
-                continue
-            if rid == ref_id:
-                errors.append(f'{vwhere}: the reference robot\'s version is the '
-                              f'lesson itself; edit that instead')
-                continue
-            if not isinstance(variant, dict) or not variant.get(required):
-                errors.append(f'{vwhere}: a robot\'s version must give its own '
-                              f'`{required}`; leave it out to show it as planned')
-                continue
-            for key in variant:
-                if key not in overrides:
-                    errors.append(f'{vwhere}: `{key}` cannot differ by robot '
-                                  f'(only {", ".join(overrides)} can)')
-            content(vwhere, variant)
-            for concept in variant.get('concepts') or []:
-                term = str(concept.get('term', '')).strip()
-                if not term or not concept.get('meaning'):
-                    errors.append(f'{vwhere}: a concept needs `term` and `meaning`')
-                    continue
-                variant_terms.append((vwhere, rid, term))
+    def check_retired(where, item):
+        for key in RETIRED_KEYS:
+            if key in item:
+                errors.append(f'{where}: `{key}` is from when the course had a '
+                              f'version per robot; it has one robot now, so write '
+                              f'the lesson for it and remove `{key}`')
+        planned = item.get('planned')
+        if planned is not None and not (isinstance(planned, str) and planned.strip()):
+            errors.append(f'{where}: `planned` says what the lesson is waiting '
+                          f'for, as a sentence')
 
     if not stages:
         return ['course/: no stages found']
@@ -1307,31 +1236,31 @@ def validate(stages, root, tags=None, robots=None):
             errors.append(f'{twhere}: listed twice in course/{TAGS_FILE}')
         known[name] = tag
 
-    # ---- the robots
-    if not robots:
-        errors.append('course/robots/: no robots found')
-    elif len(refs) != 1:
-        errors.append(f'course/robots/: exactly one robot must be '
-                      f'`reference: true`, found {len(refs)}')
-    seen_robots = set()
-    for robot in robots:
-        rwhere = f'robot {robot.get("id", "?")}'
-        need(rwhere, robot, ROBOT_FIELDS)
-        rid = str(robot.get('id', ''))
-        if rid in seen_robots:
-            errors.append(f'{rwhere}: id used by another robot')
-        seen_robots.add(rid)
-        if rid and not re.fullmatch(r'[a-z0-9][a-z0-9-]*', rid):
-            errors.append(f'{rwhere}: id must be lowercase letters, digits and '
-                          f'dashes -- it becomes a directory and a URL')
-        for cap in robot.get('has') or []:
-            if cap not in CAPABILITIES:
-                errors.append(f'{rwhere}: has {cap!r}, which is not one of '
-                              f'{", ".join(CAPABILITIES)}')
-        for field in ('summary', 'status', 'price_note'):
-            check_markdown(rwhere, robot.get(field, ''))
-        for name in robot.get('read') or []:
-            check_doc(rwhere, name)
+    # ---- the course and its robot
+    if meta is None:
+        errors.append(f'course/{COURSE_FILE}: missing -- it names the course and '
+                      f'its robot')
+    else:
+        need(f'course/{COURSE_FILE}', meta, COURSE_FIELDS)
+        cid = str(meta.get('id', ''))
+        if cid and not re.fullmatch(r'[a-z0-9][a-z0-9-]*', cid):
+            errors.append(f'course/{COURSE_FILE}: id must be lowercase letters, '
+                          f'digits and dashes -- it becomes a directory and a URL')
+        if cid in OLD_FOLDERS:
+            errors.append(f'course/{COURSE_FILE}: id {cid!r} is an old folder that '
+                          f'now redirects; pick another')
+        check_markdown(f'course/{COURSE_FILE}', meta.get('summary', ''))
+        robot = meta.get('robot')
+        if isinstance(robot, dict):
+            rwhere = f'course/{COURSE_FILE} robot'
+            need(rwhere, robot, ROBOT_FIELDS)
+            for field in ('summary', 'status', 'price_note'):
+                check_markdown(rwhere, robot.get(field, ''))
+            for name in robot.get('read') or []:
+                check_doc(rwhere, name)
+        elif robot is not None:
+            errors.append(f'course/{COURSE_FILE}: `robot` is a mapping, not '
+                          f'{type(robot).__name__}')
 
     # ---- the course
     expected, seen_track = 0, None
@@ -1366,7 +1295,9 @@ def validate(stages, root, tags=None, robots=None):
         for lesson in stage.get('lessons') or []:
             lid = lesson.get('id', '?')
             lwhere = f'lesson {lid}'
-            need(lwhere, lesson, LESSON_FIELDS)
+            need(lwhere, lesson,
+                 PLANNED_FIELDS if lesson.get('planned') else LESSON_FIELDS)
+            check_retired(lwhere, lesson)
             if lid in seen_ids:
                 errors.append(f'{lwhere}: id also used in {seen_ids[lid]}')
             seen_ids[lid] = stage.get('id')
@@ -1419,8 +1350,6 @@ def validate(stages, root, tags=None, robots=None):
                     errors.append(f'{mwhere}: quote {quote!r} is not in the lesson')
 
             check_lesson_content(lwhere, lesson)
-            check_flavors(lwhere, lesson, 'steps', LESSON_OVERRIDES,
-                          check_lesson_content)
 
             for concept in lesson.get('concepts') or []:
                 term = str(concept.get('term', '')).strip()
@@ -1436,35 +1365,16 @@ def validate(stages, root, tags=None, robots=None):
         project = stage.get('project')
         if isinstance(project, dict):
             pwhere = f'{where} project'
-            need(pwhere, project, PROJECT_FIELDS)
+            need(pwhere, project,
+                 ('title', 'minutes', 'brief') if project.get('planned')
+                 else PROJECT_FIELDS)
+            check_retired(pwhere, project)
             check_project_content(pwhere, project)
-            if project.get('needs') or project.get('only'):
-                errors.append(f'{pwhere}: every robot gets every project, so a '
-                              f'project cannot have `needs` or `only`')
-            check_flavors(pwhere, project, 'tasks', PROJECT_OVERRIDES,
-                          check_project_content)
 
     for name in known:
         if name not in used:
             errors.append(f'tag {name}: in course/{TAGS_FILE}, but no lesson carries it')
 
-    # ---- across both
-    per_robot = {}
-    for vwhere, rid, term in variant_terms:
-        key = term.lower()
-        mine = per_robot.setdefault(rid, {})
-        if key in seen_terms:
-            errors.append(f'{vwhere}: glossary term {term!r} is already defined '
-                          f'by lesson {seen_terms[key]}')
-        elif key in mine:
-            errors.append(f'{vwhere}: glossary term {term!r} is already defined '
-                          f'for this robot in {mine[key]}')
-        mine[key] = vwhere
-    if ref_id:
-        missing = needed - set(refs[0].get('has') or [])
-        if missing:
-            errors.append(f'robot {ref_id}: the reference robot must be able to '
-                          f'take every lesson, but lacks {", ".join(sorted(missing))}')
     return errors
 
 
@@ -1661,54 +1571,25 @@ def pager(sequence, position):
 
 
 def soon(item):
-    """The pill on a lesson or project not yet written for this robot."""
+    """The pill on a lesson or project whose steps are not written yet."""
     return '<span class="soon">planned</span>' if item.get('status') == 'planned' else ''
 
 
-def robot_notes(item, page):
+def notes(item):
     """
-    What a lesson or project says about THIS robot: its own note, or --
-    when its version does not exist yet -- that, and where to take the
-    lesson meanwhile.
+    A lesson's or project's callouts: its `note`, if it has one, and --
+    when its steps are not written yet -- that, and what it waits for.
     """
-    stage = item['stage']
-    robot, ref = stage.get('robot'), stage.get('ref')
     out = []
-    if robot and item.get('note'):
-        out.append(f'<div class="note"><strong>On the {esc(robot["name"])}:</strong> '
-                   f'{inline(item["note"])}</div>')
-    if robot and item.get('status') == 'planned':
+    if item.get('note'):
+        out.append(f'<div class="note">{inline(item["note"])}</div>')
+    if item.get('status') == 'planned':
+        robot = item['stage']['robot']
         out.append(
-            f'<div class="note"><strong>Not written for the {esc(robot["name"])} '
-            f'yet.</strong> The idea above is the same on every robot, though '
-            f'it is told through the {esc(ref["name"])}; the steps are not. '
-            f'Until they exist, take it on the '
-            f'<a href="../{ref["id"]}/{page}">{esc(ref["name"])}</a> in '
-            f'simulation, which needs no hardware.</div>')
+            f'<div class="note"><strong>Planned: the steps on the '
+            f'{esc(robot["name"])} are not written yet.</strong> '
+            f'{inline(item["planned"])}</div>')
     return out
-
-
-def picker_html(robot, robots, pages, counts, name):
-    """
-    The robot chooser at the top of every course page.
-
-    No script needed: a <details> that opens into links, each to
-    THIS page on the other robot where it exists there, and to that
-    robot's front page where it does not (a vacuum has no grasp lesson).
-    """
-    items = []
-    for other in robots:
-        if other['id'] == robot['id']:
-            continue
-        target = name if name in pages[other['id']] else 'index.html'
-        ready, total = counts[other['id']]
-        items.append(f'<li><a href="../{other["id"]}/{target}">{esc(other["name"])}'
-                     f'<span>{esc(other["price"])} &middot; {ready} of {total} '
-                     f'lessons ready</span></a></li>')
-    items.append('<li><a href="../index.html">Compare the robots</a></li>')
-    return (f'<details class="picker"><summary><i>Robot: </i><b>{esc(robot["name"])}</b>'
-            f'<span>{esc(robot["price"])}</span></summary>'
-            f'<ul>{"".join(items)}</ul></details>')
 
 
 def crumbs(stage):
@@ -1936,9 +1817,8 @@ def fold(label, items, here, number=''):
 
 def stages_nav(view, current):
     """
-    Every stage of one robot's course, folding; the one holding `current`
-    is open with that page marked. Lessons not yet written for the robot
-    are greyed.
+    Every stage of the course, folding; the one holding `current` is
+    open with that page marked. Lessons not written yet are greyed.
     """
     parts = ['<p class="map-title">Stages</p>']
     for stage in view:
@@ -1962,26 +1842,28 @@ def stages_nav(view, current):
     return ''.join(parts)
 
 
-def course_nav(robot, view, current, ready_total):
+def course_nav(meta, view, current, ready_total):
     """
-    The course map down the side of every page of one robot's course.
+    The course map down the side of every course page.
 
     Every stage folds; the one this page belongs to is open, with this
     page marked, so a reader always sees where they are and what is
-    either side. Lessons not yet written for this robot say so.
+    either side. Lessons not written yet say so.
     """
+    robot = meta['robot']
     ready, total = ready_total
     home = ' aria-current="page"' if current == 'index.html' else ''
-    parts = [f'<a class="home" href="index.html"{home}>The course on the '
-             f'{esc(robot["name"])}</a>']
+    parts = [f'<a class="home" href="index.html"{home}>{esc(meta["title"])}</a>']
     if ready < total:
-        parts.append(f'<p class="sub">{ready} of {total} lessons written for it</p>'
+        parts.append(f'<p class="sub">On the {esc(robot["name"])} &middot; {ready} of '
+                     f'{total} lessons written</p>'
                      f'<div class="meter" aria-hidden="true"><span style="width:'
                      f'{round(100 * ready / total)}%"></span></div>'
                      f'<p class="sub">Greyed: planned, not written yet</p>')
     else:
         path = sum(not is_track(st) for st in view)
-        parts.append(f'<p class="sub">{path} stages &middot; {total} lessons</p>')
+        parts.append(f'<p class="sub">On the {esc(robot["name"])} &middot; {path} '
+                     f'stages &middot; {total} lessons</p>')
 
     parts.append(stages_nav(view, current))
 
@@ -1994,34 +1876,6 @@ def course_nav(robot, view, current, ready_total):
             link = link.replace('<a ', '<a aria-current="true" ', 1)
         parts.append(f'<li>{link}</li>')
     parts.append('</ul>')
-    return ''.join(parts)
-
-
-def chooser_nav(robots, counts, ref, ref_view):
-    """
-    The map on the front page, before a robot is chosen: the same map as
-    inside a course, its top box a choice of robot instead of the robot.
-
-    A lesson needs a robot to open on. Until one is chosen it is the
-    reference robot, whose text every lesson's is by default -- and the
-    map says so, so nobody lands on the Arm 1 by surprise.
-    """
-    parts = ['<a class="home" href="index.html" aria-current="page">Choose your robot</a>',
-             '<p class="sub">The same course on either arm</p><ul class="pick">']
-    for robot in robots:
-        ready, total = counts[robot['id']]
-        parts.append(
-            f'<li><a href="{robot["id"]}/index.html"><b>{esc(robot["name"])}</b>'
-            f'<span>{ready} of {total} lessons &middot; {esc(robot["price"])}</span>'
-            f'<span class="meter" aria-hidden="true"><span style="width:'
-            f'{round(100 * ready / total) if total else 0}%"></span></span></a></li>')
-    parts.append(f'</ul><p class="sub">Until you choose, lessons open on the '
-                 f'{esc(ref["name"])}.</p>')
-    parts.append(rebase(stages_nav(ref_view, ''), f'{ref["id"]}/'))
-    parts.append('<p class="map-title">Look things up</p><ul class="flat">'
-                 f'<li><a href="{ref["id"]}/tags/index.html">Topics</a></li>'
-                 f'<li><a href="{ref["id"]}/glossary.html">Glossary</a></li>'
-                 '<li><a href="reference.html">Reference docs</a></li></ul>')
     return ''.join(parts)
 
 
@@ -2041,8 +1895,8 @@ def reference_groups(docs, written):
     return [(heading, items) for heading, items in groups if items]
 
 
-def reference_nav(groups, robots, current):
-    """The map down the side of a reference page, and the way back to a course."""
+def reference_nav(groups, meta, current):
+    """The map down the side of a reference page, and the way back to the course."""
     home = ' aria-current="page"' if current == 'reference.html' else ''
     parts = [f'<a class="home" href="reference.html"{home}>Reference</a>',
              '<p class="sub">The project\'s own documentation</p>',
@@ -2052,10 +1906,9 @@ def reference_nav(groups, robots, current):
                         for n, label in items)
         here = current in {doc_page(n) for n, _ in items}
         parts.append(fold(esc(heading), f'<ul>{links}</ul>', here))
-    parts.append('<p class="map-title">The course</p><ul class="flat">')
-    parts.extend(f'<li><a href="{r["id"]}/index.html">On the {esc(r["name"])}</a></li>'
-                 for r in robots)
-    parts.append('<li><a href="index.html">Compare the robots</a></li></ul>')
+    parts.append('<p class="map-title">The course</p><ul class="flat">'
+                 f'<li><a href="{meta["id"]}/index.html">{esc(meta["title"])}</a></li>'
+                 '<li><a href="index.html">3VN Robotics</a></li></ul>')
     return ''.join(parts)
 
 
@@ -2146,7 +1999,6 @@ def lesson_page(lesson, sequence, position, vocab, by_id):
         f'<p class="objective"><b>You will:</b> {inline(lesson["objective"])}</p>',
         tag_chips(lesson['tags'], vocab),
     ]
-    # A lesson built on may not exist on this robot (it needs wheels).
     deps = [by_id[dep] for dep in lesson.get('builds_on') or [] if dep in by_id]
     if deps:
         parts.append('<p class="builds">Builds on '
@@ -2160,11 +2012,11 @@ def lesson_page(lesson, sequence, position, vocab, by_id):
                      + said(f'<a href="{tag_href(t)}">{esc(vocab[t]["label"])}</a>'
                             for t in touched) + '.</p>')
     parts.append(rewrite_links(render(lesson.get('body', ''))))
-    parts.extend(robot_notes(lesson, f'lesson-{lesson["id"]}.html'))
+    parts.extend(notes(lesson))
 
     if lesson.get('status') == 'planned':
-        # The idea is shared and real; the steps, checks and pitfalls
-        # are the reference robot's, and would mislead on this one.
+        # The idea is real and shown; the steps, checks and pitfalls do
+        # not exist yet, and a half-written step is worse than none.
         if lesson.get('concepts'):
             parts.append('<h2>Terms</h2><dl class="terms">')
             parts.extend(f'<dt id="{slug(c["term"])}">{esc(c["term"])}</dt>'
@@ -2239,7 +2091,7 @@ def project_page(stage, sequence, position):
         f'<h1>Project: {esc(project["title"])}</h1>',
         rewrite_links(render(project['brief'])),
     ]
-    parts.extend(robot_notes(project, f'project-{stage["id"]}.html'))
+    parts.extend(notes(project))
     if project.get('status') == 'planned':
         parts.append(pager(sequence, position))
         return '\n'.join(parts)
@@ -2302,18 +2154,6 @@ def stage_page(stage, sequence, vocab):
         f'{esc(project["title"])}</a>{soon(project)}</td>'
         f'<td class="m">{project["minutes"]} min</td></tr>')
     parts.append('</table>')
-
-    robot, ref = stage.get('robot'), stage.get('ref')
-    if robot and stage.get('skipped'):
-        parts.append(f'<h2>Not on the {esc(robot["name"])}</h2><ul>')
-        for lesson, missing in stage['skipped']:
-            parts.append(
-                f'<li>{esc(lesson["title"])}<span class="obj">needs '
-                f'{" and ".join(CAPABILITIES[c] for c in missing)}, which this '
-                f'robot does not have. '
-                f'<a href="../{ref["id"]}/lesson-{lesson["id"]}.html">Read it on the '
-                f'{esc(ref["name"])}</a></span></li>')
-        parts.append('</ul>')
 
     first = (f'lesson-{lessons[0]["id"]}.html' if lessons
              else f'project-{stage["id"]}.html')
@@ -2451,8 +2291,6 @@ def ladder_html(stages):
         project = stage['project']
         items += (f'<li class="proj"><a href="project-{stage["id"]}.html">Project: '
                   f'{esc(project["title"])}</a>{soon(project)}</li>')
-        skipped = (f' &middot; {len(stage["skipped"])} not on this robot'
-                   if stage.get('skipped') else '')
         out.append(
             f'<section class="stage">'
             f'<div class="num" aria-hidden="true">{stage_mark(stage, 2)}</div>'
@@ -2462,7 +2300,7 @@ def ladder_html(stages):
             f'{price_badge(stage)}</header>'
             f'<p class="blurb">{inline(stage["summary"])}</p>'
             f'<div class="facts">{len(stage["lessons"])} lessons &middot; '
-            f'project &middot; {hours(stage["minutes"])}{skipped}</div>'
+            f'project &middot; {hours(stage["minutes"])}</div>'
             f'<ol>{items}</ol></div></section>')
     return '<div class="ladder">' + '\n'.join(out) + '</div>'
 
@@ -2496,8 +2334,9 @@ def how_it_works():
             f'<ol class="anatomy">{tiles}</ol>{render(HOW_IT_WORKS)}')
 
 
-def index_html(stages, robot, ref, counts, vocab):
-    """Render one robot's front page: its course, and how far it has got."""
+def index_html(stages, meta, counts, vocab):
+    """Render the course's front page: what it is, and how far it has got."""
+    robot = meta['robot']
     tracks = [st for st in stages if is_track(st)]
     stages = [st for st in stages if not is_track(st)]
     lessons = [le for st in stages for le in st['lessons']]
@@ -2505,21 +2344,18 @@ def index_html(stages, robot, ref, counts, vocab):
     free = [st for st in stages if st.get('price') == 'free']
     paid = [st for st in stages if st.get('price') != 'free']
     cost = (f"${sum(int(st['price'].strip('$')) for st in paid)}" if paid else '$0')
-    ready, total = counts[robot['id']]
-    is_ref = robot['id'] == ref['id']
+    ready, total = counts
 
     parts = [f'<section class="hero split">{robot_art(robot, "robot.html")}'
-             f'<div class="eyebrow">The course on the {esc(robot["name"])}</div>'
-             f'<h1>Build a robot the way you build software</h1>'
-             f'<p class="lede">One system that grows, from a simulated robot to one '
-             f'that sees and learns. You already know Git, Docker, testing, CI and '
-             f'observability. This is those skills, pointed at a machine that '
-             f'moves.</p></section>',
+             f'<div class="eyebrow">{esc(meta["title"])} &middot; on the '
+             f'{esc(robot["name"])}</div>'
+             f'<h1>{esc(meta["tagline"])}</h1>'
+             f'<p class="lede">{inline(meta["summary"])}</p></section>',
              f'<p>{inline(robot["summary"])} <a href="robot.html">About the '
              f'{esc(robot["name"])} &rarr;</a></p>']
 
     stats = [
-        f'<div class="stat"><b>{len(lessons)}</b><span>lessons on this robot</span></div>',
+        f'<div class="stat"><b>{len(lessons)}</b><span>lessons</span></div>',
         f'<div class="stat"><b>{len(stages)}</b><span>stages, each ending in a project</span></div>',
         f'<div class="stat"><b>~{round(total_minutes / 60)} h</b><span>of hands-on work</span></div>',
         (f'<div class="stat"><b>{len(free)} free</b><span>then '
@@ -2527,24 +2363,20 @@ def index_html(stages, robot, ref, counts, vocab):
          f'<div class="stat"><b>Free</b><span>all {len(stages)} stages, '
          f'for now</span></div>'),
     ]
-    if not is_ref:
+    if ready < total:
         stats.insert(1, f'<div class="stat"><b>{ready} of {total}</b>'
-                        f'<span>written for this robot</span></div>')
+                        f'<span>written so far</span></div>')
     parts.append('<div class="stats">' + ''.join(stats) + '</div>')
 
-    if is_ref:
-        parts.append(
-            '<div class="note"><strong>This is a live preview of an '
-            'unfinished course.</strong> It is generated from the project as '
-            'it actually stands, including what does not work yet. Where '
-            'something is unproven or failing, the lesson says so.</div>')
-    else:
-        parts.append(
-            f'<div class="note"><strong>The {esc(robot["name"])} version is being '
-            f'written: {ready} of {total} lessons are ready.</strong> The rest '
-            f'show what they will teach, marked planned, and link to the same '
-            f'lesson on the {esc(ref["name"])} in simulation, which needs no '
-            f'hardware.</div>')
+    note = ('<div class="note"><strong>This is a live preview of an unfinished '
+            'course.</strong> It is generated from the project as it actually '
+            'stands, including what does not work yet. Where something is '
+            'unproven or failing, the lesson says so.')
+    if ready < total:
+        note += (f' {total - ready} lessons are marked <em>planned</em>: what '
+                 f'they teach is here, their steps on the {esc(robot["name"])} '
+                 f'are not written yet.')
+    parts.append(note + '</div>')
 
     parts.append(how_it_works())
     parts.append('<h2>The course</h2>')
@@ -2575,9 +2407,10 @@ def index_html(stages, robot, ref, counts, vocab):
     return '\n'.join(parts)
 
 
-def robot_page(robot, stages, ref, counts):
-    """One robot: what it costs, what only it teaches, and how far its course is."""
-    ready, total = counts[robot['id']]
+def robot_page(meta, stages, counts):
+    """The course's robot: what it costs, what it teaches, and where it stands."""
+    robot = meta['robot']
+    ready, total = counts
     parts = ['<div class="crumbs"><a href="index.html">The course</a></div>',
              f'<section class="hero split">{robot_art(robot)}'
              f'<div class="eyebrow">{esc(robot["kind"])}</div>',
@@ -2585,30 +2418,23 @@ def robot_page(robot, stages, ref, counts):
              f'</section>',
              rewrite_links(render(robot['summary'])),
              '<h2>What it costs</h2>', rewrite_links(render(robot['price_note'])),
-             '<h2>What it teaches that the others do not</h2><ul>']
+             '<h2>What it teaches</h2><ul>']
     parts.extend(f'<li>{inline(t)}</li>' for t in robot['teaches'])
     parts.append('</ul>')
-    if robot.get('exclusive'):
-        parts.append('<h2>Lessons only this robot gets</h2>'
-                     '<p class="expect">Planned, not written yet.</p><ul>')
-        parts.extend(f'<li>{inline(t)}</li>' for t in robot['exclusive'])
-        parts.append('</ul>')
     parts.append('<h2>Where it stands</h2>' + rewrite_links(render(robot['status'])))
 
-    parts.append('<h2>The course on this robot</h2><table class="syllabus"><tr>'
-                 '<th>Stage</th><th>Ready</th><th>Planned</th><th>Not on this robot</th></tr>')
+    parts.append('<h2>The course on it</h2><table class="syllabus"><tr>'
+                 '<th>Stage</th><th>Ready</th><th>Planned</th></tr>')
+
     def row(st):
         done = sum(le['status'] == 'ready' for le in st['lessons'])
         return (f'<tr><td><a href="stage-{st["id"]}.html">{stage_name(st)}: '
                 f'{esc(st["title"])}</a></td><td class="m">{done}</td>'
-                f'<td class="m">{len(st["lessons"]) - done}</td>'
-                f'<td class="m">{len(st.get("skipped") or [])}</td></tr>')
+                f'<td class="m">{len(st["lessons"]) - done}</td></tr>')
 
     path = [st for st in stages if not is_track(st)]
     parts.extend(row(st) for st in path)
-    parts.append(f'<tr><th>All</th><th>{ready}</th><th>{total - ready}</th>'
-                 f'<th>{sum(len(st.get("skipped") or []) for st in path)}</th></tr>')
-    # Side tracks after the total, which they are not part of.
+    parts.append(f'<tr><th>All</th><th>{ready}</th><th>{total - ready}</th></tr>')
     parts.extend(row(st) for st in stages if is_track(st))
     parts.append('</table>')
     if robot.get('read'):
@@ -2646,53 +2472,61 @@ def reference_page(groups):
         reference_list(groups)])
 
 
-def chooser_html(robots, counts, docs, groups):
+def home_html(meta, view, counts):
     """
-    The front page: one course, and the robots it can be taken on.
+    The site's front page: 3VN Robotics, and the courses it offers.
 
-    Each card says what the robot costs, what only it teaches, and how
-    much of the course is actually written for it -- counted, not claimed.
+    One course for now. The card says what it costs to take, what it is
+    taught on, and how much of it is written -- counted, not claimed.
     """
-    parts = ['<section class="hero">'
-             '<div class="eyebrow">A hands-on course in robot software</div>'
-             '<h1>One course. Pick your robot.</h1>'
-             '<p class="lede">The same engineering — tests, CI, deployment, safety, '
-             'perception — taught on two inexpensive arms: the 3VN Arm 1, which you '
-             'print and wire yourself, and the SO-101, an open arm whose servos '
-             'report back. Every lesson\'s idea is shared; its steps are written for '
-             'your robot. Start free on either: simulation needs no hardware.</p>'
-             '</section>', '<div class="robots">']
-
-    for robot in robots:
-        ready, total = counts[robot['id']]
-        teach = ''.join(f'<li>{inline(t)}</li>' for t in robot['teaches'])
-        course = f'{robot["id"]}/index.html'
-        parts.append(
-            f'<article class="robot">{robot_art(robot, course)}<div class="body">'
-            f'<div class="eyebrow">{esc(robot["kind"])}</div>'
-            f'<h2><a href="{course}">{esc(robot["name"])}</a></h2>'
-            f'<span class="price">{esc(robot["price"])}</span>'
-            f'<p>{inline(robot["summary"])}</p>'
-            f'<div class="meter" title="{ready} of {total} lessons">'
-            f'<span style="width:{round(100 * ready / total) if total else 0}%"></span></div>'
-            f'<div class="stage-facts expect">{ready} of {total} lessons written for it</div>'
-            f'<ul class="teach">{teach}</ul>'
-            f'<p class="go"><a class="button" href="{course}">Start on the '
-            f'{esc(robot["name"])} &rarr;</a>'
-            f'<a href="{robot["id"]}/robot.html">About it</a></p></div></article>')
-    parts.append('</div>')
-
-    parts.append(how_it_works())
-
-    table = phase_table(docs)
-    if table:
-        parts.append('<h2>The real project, honestly</h2>')
-        parts.append(render(
-            'The course is written against a project that is genuinely '
-            'being built, not a finished example. This is where it is:'))
-        parts.append(render(table))
-
-    parts.append(reference_html(groups))
+    robot = meta['robot']
+    ready, total = counts
+    path = [st for st in view if not is_track(st)]
+    minutes = sum(st['minutes'] for st in path)
+    course = f'{meta["id"]}/index.html'
+    paid = [st for st in path if st.get('price') != 'free']
+    price = ('Free for now' if not paid else
+             f'{sum(st.get("price") == "free" for st in path)} stages free, '
+             f'then {paid[0]["price"]} a tier')
+    teach = ''.join(f'<li>{inline(t)}</li>' for t in robot['teaches'])
+    written = (f'<div class="meter" title="{ready} of {total} lessons">'
+               f'<span style="width:{round(100 * ready / total) if total else 0}%">'
+               f'</span></div><div class="stage-facts expect">{ready} of {total} '
+               f'lessons written so far</div>' if ready < total else '')
+    stage_list = ''.join(
+        f'<li><a href="{meta["id"]}/stage-{st["id"]}.html">{stage_name(st)}: '
+        f'{esc(st["title"])}</a></li>' for st in path)
+    parts = [
+        '<section class="hero">'
+        '<div class="eyebrow">3VN Robotics</div>'
+        '<h1>Robot software, taught the way software is built</h1>'
+        '<p class="lede">Hands-on courses for software engineers who want to '
+        'work on robots. You already know Git, Docker, testing, CI and '
+        'observability; each course points those skills at a machine that '
+        'moves, and starts in simulation, so you need no hardware to begin.</p>'
+        '</section>',
+        '<h2>Courses</h2><div class="robots">',
+        f'<article class="robot">{robot_art(robot, course)}<div class="body">'
+        f'<div class="eyebrow">On the {esc(robot["name"])} &middot; '
+        f'{esc(robot["kind"])}</div>'
+        f'<h2><a href="{course}">{esc(meta["title"])}</a></h2>'
+        f'<span class="price">{esc(price)}</span>'
+        f'<p>{inline(meta["summary"])}</p>'
+        f'<div class="stage-facts expect">{total} lessons in {len(path)} stages, '
+        f'{hours(minutes)}. The arm itself is {esc(robot["price"])}, and the '
+        f'first four stages need none of it.</div>{written}'
+        f'<ul class="teach">{teach}</ul>'
+        f'<p class="go"><a class="button" href="{course}">Start the course '
+        f'&rarr;</a><a href="{meta["id"]}/robot.html">About the '
+        f'{esc(robot["name"])}</a></p></div></article>',
+        '</div>',
+        f'<h2>What is in it</h2><ol>{stage_list}</ol>',
+        how_it_works(),
+        '<h2>Reference</h2>',
+        render('The project the course is taught on is real and still being '
+               'built. Its own documentation is published alongside the course, '
+               'and the lessons link into it: [the reference](reference.html).'),
+    ]
     return '\n'.join(parts)
 
 
@@ -2721,7 +2555,7 @@ def relink_docs(html, doc_pages):
     return re.sub(r'href="([^"/:#]+\.html)(#[^"]*)?"', fix, html)
 
 
-def build(root, out, stages, robots, tags):
+def build(root, out, stages, meta, tags):
     """Render the whole site into `out`. Returns the page count."""
     docs = root / 'docs'
     out.mkdir(parents=True, exist_ok=True)
@@ -2730,10 +2564,9 @@ def build(root, out, stages, robots, tags):
     # git is absent inside the build image, so the commit is passed in.
     commit = (run(['git', 'rev-parse', '--short', 'HEAD'], root)
               or os.environ.get('THREEVN_GIT_COMMIT', '')[:7])
-    meta = f'v{version} · {commit or "no commit"} · built {datetime.date.today().isoformat()}'
+    stamp = f'v{version} · {commit or "no commit"} · built {datetime.date.today().isoformat()}'
 
-    def page(title, body, home='index.html', picker='', tabs='', side='', label='',
-             toc=''):
+    def page(title, body, home='index.html', tabs='', side='', label='', toc=''):
         # A page with a side map is framed: map, page, and -- when the page
         # is long enough to have one -- its outline. Without one (the front
         # page) it is the page alone, at reading width.
@@ -2753,8 +2586,8 @@ def build(root, out, stages, robots, tags):
         # `home` names.
         script = home[:-len('index.html')] + 'nav.js'
         theme_js = home[:-len('index.html')] + 'theme.js'
-        return PAGE.format(title=esc(title), style=STYLE, meta=meta, body=body,
-                           home=home, picker=picker, mark=MARK, tabs=tabs,
+        return PAGE.format(title=esc(title), style=STYLE, meta=stamp, body=body,
+                           home=home, mark=MARK, tabs=tabs,
                            toggle=toggle, menu=menu, wide=wide, script=script,
                            theme_js=theme_js, theme=THEME_SWITCH)
 
@@ -2763,12 +2596,16 @@ def build(root, out, stages, robots, tags):
     order = [(name, label, heading) for heading, items in groups for name, label in items]
 
     def shared(name, title, body, side=None, active='reference', label='Reference'):
-        # The pages every robot shares, at the top level: the reference and
-        # the front page. A reference page's map is the reference's.
+        # The pages at the top level: the reference and the front page.
+        # side=None is a reference page, with the reference's map; side=''
+        # is no map at all (the front page), at reading width.
         body, toc = outline(body)
+        if side is None:
+            side = reference_nav(groups, meta, name)
         (out / name).write_text(page(
-            title, body, tabs=tabs_html(active, 'index.html', 'reference.html'),
-            side=side or reference_nav(groups, robots, name), label=label, toc=toc))
+            title, body, tabs=tabs_html(active, meta['id'] + '/index.html',
+                                        'reference.html'),
+            side=side, label=label, toc=toc))
 
     for position, (name, label, _) in enumerate(order):
         html = rewrite_links(render((docs / name).read_text()))
@@ -2776,85 +2613,80 @@ def build(root, out, stages, robots, tags):
     shared('reference.html', 'Reference', reference_page(groups))
     doc_pages = {p.name for p in out.glob('*.html')}
 
-    ref = reference_of(robots)
-    views = {r['id']: flavor_view(stages, r, ref) for r in robots}
-    counts = {rid: coverage(view) for rid, view in views.items()}
+    view = course_view(stages, meta)
+    counts = coverage(view)
     vocab = {tag['slug']: tag for tag in tags}
+    folder = out / meta['id']
+    folder.mkdir(exist_ok=True)
+    by_id = {le['id']: le for st in view for le in st['lessons']}
 
-    def sequence_of(view):
-        sequence = []
-        for stage in view:
-            sequence.extend(('lesson', le) for le in stage['lessons'])
-            sequence.append(('project', stage['project']))
-        return sequence
+    sequence = []
+    for stage in view:
+        sequence.extend(('lesson', le) for le in stage['lessons'])
+        sequence.append(('project', stage['project']))
 
-    pages = {}
-    for rid, view in views.items():
-        names = {'index.html', 'robot.html', 'glossary.html', 'tags/index.html'}
-        for stage in view:
-            names.add(f'stage-{stage["id"]}.html')
-            names.add(f'project-{stage["id"]}.html')
-            names.update(f'lesson-{le["id"]}.html' for le in stage['lessons'])
-        names.update(tag_href(tag['slug']) for tag in tags)
-        pages[rid] = names
+    names = {'index.html', 'robot.html', 'glossary.html', 'tags/index.html'}
+    for stage in view:
+        names.add(f'stage-{stage["id"]}.html')
+        names.add(f'project-{stage["id"]}.html')
+        names.update(f'lesson-{le["id"]}.html' for le in stage['lessons'])
+    names.update(tag_href(tag['slug']) for tag in tags)
 
-    for robot in robots:
-        view = views[robot['id']]
-        folder = out / robot['id']
-        folder.mkdir(exist_ok=True)
-        by_id = {le['id']: le for st in view for le in st['lessons']}
-
-        def fwrite(name, title, body, robot=robot, folder=folder, view=view):
-            # Topic pages sit in tags/<slug>/ inside the robot's folder. Doc
-            # links are pointed up at the shared docs first, then the whole
-            # page is re-rooted for its depth.
-            prefix = '../' * name.count('/')
-            body, toc = outline(body)
-            html = page(f'{title} · {robot["name"]}',
-                        rebase(relink_docs(body, doc_pages), prefix),
-                        home=prefix + '../index.html',
-                        picker=rebase(picker_html(robot, robots, pages, counts, name),
-                                      prefix),
-                        tabs=rebase(tabs_html('course', 'index.html', '../reference.html'),
-                                    prefix),
-                        side=rebase(course_nav(robot, view, name, counts[robot['id']]),
-                                    prefix),
-                        label='Course map', toc=toc)
-            path = folder / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(html)
-
-        sequence = sequence_of(view)
-        for position, (kind, obj) in enumerate(sequence):
-            if kind == 'lesson':
-                fwrite(f'lesson-{obj["id"]}.html', obj['title'],
-                       lesson_page(obj, sequence, position, vocab, by_id))
-            else:
-                fwrite(f'project-{obj["stage"]["id"]}.html', f'Project: {obj["title"]}',
-                       project_page(obj['stage'], sequence, position))
-        for stage in view:
-            fwrite(f'stage-{stage["id"]}.html', stage['title'],
-                   stage_page(stage, sequence, vocab))
-        for tag in tags:
-            fwrite(tag_href(tag['slug']), f'Topic: {tag["label"]}',
-                   tag_page(tag, view, vocab))
-        fwrite('tags/index.html', 'Topics', tags_index(view, vocab))
-        fwrite('glossary.html', 'Glossary', glossary_page(view))
-        fwrite('robot.html', robot['name'], robot_page(robot, view, ref, counts))
-        fwrite('index.html', 'The course', index_html(view, robot, ref, counts, vocab))
-
-    # The course used to live at the top level, its topic pages under
-    # tags/. Keep those addresses working: a refresh needs no script, so
-    # the CSP allows it.
-    for name in sorted(pages[ref['id']] - {'index.html', 'robot.html'} - doc_pages):
-        path = out / name
+    def fwrite(name, title, body):
+        # Topic pages sit in tags/<slug>/ inside the course's folder. Doc
+        # links are pointed up at the shared docs first, then the whole
+        # page is re-rooted for its depth.
+        prefix = '../' * name.count('/')
+        body, toc = outline(body)
+        html = page(f'{title} · {meta["title"]}',
+                    rebase(relink_docs(body, doc_pages), prefix),
+                    home=prefix + '../index.html',
+                    tabs=rebase(tabs_html('course', 'index.html', '../reference.html'),
+                                prefix),
+                    side=rebase(course_nav(meta, view, name, counts), prefix),
+                    label='Course map', toc=toc)
+        path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        up = '../' * name.count('/')
-        path.write_text(REDIRECT.format(target=f'{up}{ref["id"]}/{name}'))
+        path.write_text(html)
 
-    shared('index.html', 'Pick your robot', chooser_html(robots, counts, docs, groups),
-           side=chooser_nav(robots, counts, ref, views[ref['id']]),
-           active='course', label='Course map')
+    for position, (kind, obj) in enumerate(sequence):
+        if kind == 'lesson':
+            fwrite(f'lesson-{obj["id"]}.html', obj['title'],
+                   lesson_page(obj, sequence, position, vocab, by_id))
+        else:
+            fwrite(f'project-{obj["stage"]["id"]}.html', f'Project: {obj["title"]}',
+                   project_page(obj['stage'], sequence, position))
+    for stage in view:
+        fwrite(f'stage-{stage["id"]}.html', stage['title'],
+               stage_page(stage, sequence, vocab))
+    for tag in tags:
+        fwrite(tag_href(tag['slug']), f'Topic: {tag["label"]}',
+               tag_page(tag, view, vocab))
+    fwrite('tags/index.html', 'Topics', tags_index(view, vocab))
+    fwrite('glossary.html', 'Glossary', glossary_page(view))
+    fwrite('robot.html', meta['robot']['name'], robot_page(meta, view, counts))
+    fwrite('index.html', 'The course', index_html(view, meta, counts, vocab))
+
+    # Old addresses keep working. The course was once one copy per robot
+    # under site/<robot>/, and before that at the top level. A refresh
+    # needs no script, so the CSP allows it.
+    def redirect(path, target):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(REDIRECT.format(target=target))
+
+    moved = {name: name for name in names} | RETIRED_PAGES
+    for old in OLD_FOLDERS:
+        for name, target in sorted(moved.items()):
+            up = '../' * (name.count('/') + 1)
+            redirect(out / old / name, f'{up}{meta["id"]}/{target}')
+    for name, target in sorted(moved.items()):
+        if name == 'index.html' or name in doc_pages:
+            continue
+        up = '../' * name.count('/')
+        redirect(out / name, f'{up}{meta["id"]}/{target}')
+
+    shared('index.html', '3VN Robotics', home_html(meta, view, counts),
+           side='', active='course')
     (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
     (out / 'nav.js').write_text(NAV_JS)
     (out / 'theme.js').write_text(THEME_JS)
@@ -2875,8 +2707,8 @@ def main(argv=None):
     root = pathlib.Path(args.root).resolve()
     stages = load_course(root)
     tags = load_tags(root)
-    robots = load_robots(root)
-    errors = validate(stages, root, tags, robots)
+    meta = load_meta(root)
+    errors = validate(stages, root, tags, meta)
     if errors:
         print(f'  course/ has {len(errors)} problem(s):', file=sys.stderr)
         for error in errors:
@@ -2892,17 +2724,16 @@ def main(argv=None):
     for track in tracks:
         print(f'    side track {track["id"]}: {len(track["lessons"])} lessons '
               f'and a project, {hours(track["minutes"])}')
-    ref = reference_of(robots)
-    for robot in robots:
-        ready, total = coverage(flavor_view(stages, robot, ref))
-        print(f'    {robot["id"]:<10} {ready:>2} of {total} lessons written for it')
+    ready, total = coverage(course_view(stages, meta))
+    print(f'    on the {meta["robot"]["name"]}: {ready} of {total} lessons written, '
+          f'{total - ready} planned')
     if args.check:
         return 0
 
     out = pathlib.Path(args.out).resolve()
     if args.clean and out.exists():
         shutil.rmtree(out)
-    count = build(root, out, stages, robots, tags)
+    count = build(root, out, stages, meta, tags)
     print(f'  {count} pages -> {out}')
     return 0
 

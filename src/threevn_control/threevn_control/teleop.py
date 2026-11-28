@@ -281,6 +281,14 @@ class Teleop(RobotClient):
         self._cmd_vel.publish(msg)
 
     def _on_drive(self, scales):
+        # An arm on its own -- the SO-101 -- has no base controller, and
+        # a velocity published to nobody is the silent failure this file
+        # exists to avoid. Say so instead.
+        if self._cmd_vel.get_subscription_count() == 0:
+            self._drive = (0.0, 0.0)
+            self._message = ('no base on this robot: nothing listens on '
+                             '/base_controller/cmd_vel')
+            return
         linear_scale, angular_scale = scales
         linear_max, angular_max = SPEEDS[self._speed]
         self._drive = (linear_scale * linear_max, angular_scale * angular_max)
@@ -366,8 +374,13 @@ class Teleop(RobotClient):
         target = self._current_target()
         angle = target[self._joint] if self._joint < len(target) else 0.0
         note = f'  {self._message}' if self._message else ''
+        # The jog step always; the base's speeds only on a robot with a
+        # base, because m/s on an arm on its own means nothing.
+        jog = math.degrees(JOG_STEPS[self._speed])
+        base = (f', base {linear:.2f} m/s {angular:.2f} rad/s'
+                if self._cmd_vel.get_subscription_count() else '')
         return (f'\r  speed {self._speed + 1}/{len(SPEEDS)} '
-                f'({linear:.2f} m/s {angular:.2f} rad/s)  |  '
+                f'(jog {jog:.1f} deg{base})  |  '
                 f'{name} {math.degrees(angle):+6.1f} deg'
                 f'{note}\033[K')
 
