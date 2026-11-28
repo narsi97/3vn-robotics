@@ -310,12 +310,16 @@ HW_LAUNCH := $(if $(TRANSPORT),transport:=$(TRANSPORT),) $(if $(ENDPOINT),endpoi
 
 # Six simulated STS3215s behind a TCP port. Test equipment: it is built
 # with the tests and is not in the image that ships to a robot.
+#
+# IDS chooses which servos are on the bus, 1,2,3,4,5,6 by default.
+# Leaving one out is how a missing servo is rehearsed:
+#   make fake-bus IDS=1,2,4,5,6      # no elbow_flex
 fake-bus: build
 	@echo ""
 	@echo "  Simulated servo bus on 127.0.0.1:$(BUS_PORT) (inside the container)."
 	@echo "  In a SECOND terminal:  make robot BUS=fake"
 	@echo ""
-	$(RUN_TTY) "ros2 run threevn_hardware fake_feetech_bus --port $(BUS_PORT)"
+	$(RUN_TTY) "ros2 run threevn_hardware fake_feetech_bus --port $(BUS_PORT) $(if $(IDS),--ids $(IDS),)"
 # The mobile base, standalone. Phase 11 composes it with the arm; until
 # then they are separate robots with separate controllers.
 base-sim: build stop
@@ -578,8 +582,17 @@ runtime-verify: runtime
 	@bash scripts/verify_runtime.sh
 
 
+# Asked first, then told. SIGINT lets the controller manager deactivate
+# the hardware, and the Feetech interface releases the servos when it is
+# deactivated: on the real SO-101 the arm goes limp, which is the
+# decided behaviour on stop. A bare -9 skipped that, and left all six
+# servos holding their last goal under power -- measured on the
+# simulated bus, torque_enable still 1 on every servo after `make stop`.
+# Only what is still running after a few seconds gets the -9.
 stop: up
-	-@$(RUN) "pkill -9 -f 'ros2 laun[c]h' ; pkill -9 -f '[g]z sim' ; \
+	-@$(RUN) "pkill -INT -f 'ros2 laun[c]h' ; \
+	          for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f 'ros2_control_no[d]e' >/dev/null || break; sleep 0.5; done ; \
+	          pkill -9 -f 'ros2 laun[c]h' ; pkill -9 -f '[g]z sim' ; \
 	          pkill -9 -f 'robot_state_pub[l]isher' ; pkill -9 -f '[r]viz2' ; \
 	          pkill -9 -f 'joint_state_pub[l]isher' ; pkill -9 -f 'ros2_control_no[d]e' ; \
 	          pkill -9 -f 'parameter_brid[g]e' ; \

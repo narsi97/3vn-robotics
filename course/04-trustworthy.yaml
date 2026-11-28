@@ -343,9 +343,10 @@ lessons:
       status says all is well. That is why Tier 5 adds a loud check above
       the seam as well as this silent one below it.
 
-      On the SO-101 this layer runs 14 tests, and skips one with its
-      reason printed. With `TARGET=feetech` it runs the same 14 through
-      the real hardware interface, against a simulated servo bus.
+      On the SO-101 this layer runs 14 tests, and skips two, each with
+      its reason printed. With `TARGET=feetech` it runs the same 14
+      through the real hardware interface, against a simulated servo
+      bus, in about a minute and a half.
 
       And a warning, found while writing this lesson. **Nothing runs this
       layer automatically** — not `make test`, not CI. On this project's

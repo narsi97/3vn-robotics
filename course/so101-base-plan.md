@@ -3,7 +3,7 @@
 > **2026-11-27: the course is now taught on the SO-101 alone.** The 3VN
 > Arm 1 is archived from the course (`course/archive/README.md`), the
 > SO-101 is the default `PROFILE`, and every lesson's text is the
-> SO-101's: 33 of 46 written, 13 planned, each saying what it waits for.
+> SO-101's: 36 of 46 written, 10 planned, each saying what it waits for.
 > The tables below are the plan as it stood on 2026-11-15; `make
 > course-check` has the current count.
 
@@ -383,6 +383,10 @@ R1 to R3 are "the first few". R4 and R5 follow as soon as R3 passes.
    alternative is to hold the last pose with nothing controlling it.
    Released is the default because it is the safer failure for a person
    near the arm, and the less safe one for the arm.
+   *2026-11-27:* `make stop` used `-9`, which skipped deactivation and
+   left every servo torqued; it now sends SIGINT first. A host crash
+   still leaves the arm rigid, and that case is open (Tier 5, *Decide
+   how it fails*).
 6. **Cross-checking the simulated bus against Feetech's own SDK.** It
    would be an independent reading of the protocol, before any servo
    arrives. It means installing a third-party package in the dev
