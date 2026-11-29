@@ -2685,7 +2685,8 @@ def build(root, out, stages, meta, tags):
         up = '../' * name.count('/')
         redirect(out / name, f'{up}{meta["id"]}/{target}')
 
-    shared('index.html', '3VN Robotics', home_html(meta, view, counts),
+    # PAGE already appends " — 3VN Robotics" to every title.
+    shared('index.html', 'Courses', home_html(meta, view, counts),
            side='', active='course')
     (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
     (out / 'nav.js').write_text(NAV_JS)
