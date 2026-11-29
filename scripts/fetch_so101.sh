@@ -55,15 +55,21 @@ if [ "$GOT" != "$URDF_SHA256" ]; then
   echo "  the new file and update URDF_SHA256 in $0." >&2
   exit 1
 fi
-mv "$OUT/so101.urdf.part" "$OUT/so101.urdf"
 
 # Pull exactly the meshes this URDF names, rather than guessing a list
 # that upstream can change underneath us.
-grep -o 'filename="assets/[^"]*"' "$OUT/so101.urdf" \
+grep -o 'filename="assets/[^"]*"' "$OUT/so101.urdf.part" \
   | sed 's/filename="assets\///;s/"$//' | sort -u | while read -r mesh; do
     echo "  fetching assets/$mesh"
     curl -fsSL "$REPO/$SIM/assets/$mesh" -o "$OUT/assets/$mesh"
 done
+
+# The URDF goes into place LAST. The Makefile takes vendor/so101/so101.urdf
+# as the sign that the arm has been fetched, so it must not appear before
+# every mesh it names has: a run cut off half-way through the meshes then
+# leaves no URDF, and the next `make site` fetches again instead of
+# building from a partial set.
+mv "$OUT/so101.urdf.part" "$OUT/so101.urdf"
 
 cat > "$OUT/NOTICE" <<NOTICE
 SO-ARM100 / SO-101 robot description and meshes

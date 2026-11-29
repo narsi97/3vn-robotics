@@ -81,6 +81,21 @@ lessons:
       - so101.md
       - architecture.md
       - decisions/0003-hardware-seam.md
+    lab:
+      brief: >-
+        The bytes this lesson counts, live. The inspector's **servo bus**
+        view builds the packet `FeetechSystemInterface` writes every cycle,
+        from the same profile.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**. Count the write. It is 26 bytes, for six servos.
+          check: {view: bus}
+        - do: Home the arm with `h` or the **home** button, and read the goals. Every joint at zero is the profile's `zero_count`, 2048.
+          check: {view: bus, did: home, pose: home}
+        - do: Jog only `wrist_flex`. Press `4`, then `.` a few times, and watch which bytes change.
+          hint: Two bytes are its goal, low byte first. One more byte changes every time.
+          check: {view: bus, joint: wrist_flex, above: 0.1}
+        - do: Take `shoulder_pan` to its upper limit and read its count.
+          check: {view: bus, joint: shoulder_pan, at: upper}
     steps:
       - do: Read what the interface is responsible for. It is the only code that is different when the arm is real.
         run: sed -n 16,45p src/threevn_hardware/include/threevn_hardware/feetech_system_interface.hpp

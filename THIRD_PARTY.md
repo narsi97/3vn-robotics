@@ -184,6 +184,13 @@ an overlay applied in memory at launch
 edits. Not committed here because the description needs 13 STL meshes
 and this repository carries no binary blobs.
 
+**The course site's lab serves them too**, repacked: `make site` turns
+each STL into a smaller indexed mesh (`scripts/build_lab.py`) so a
+browser can draw the arm. That is a change to the files, so `lab/meshes/`
+gets its own NOTICE, which quotes upstream's and states the change
+(vertices indexed, positions quantised to 16 bits, no geometry added or
+removed), and a copy of the Apache License 2.0 beside it.
+
 ---
 
 ## Referenced, not depended on
@@ -216,6 +223,7 @@ redistributable, which is what makes the Docker image shippable.
 | Xvfb, Mesa (llvmpipe) | MIT / MIT | Virtual display, software OpenGL |
 | supervisor | BSD-derived | Process supervision in the dev container |
 | fluxbox | MIT | Window manager for the virtual display |
+| three.js r170 | MIT | The course site's browser lab: WebGL rendering and orbit controls. Fetched at build time by `scripts/fetch_lab.sh`, pinned and checksummed, and served beside the pages with its own MIT `LICENSE` (the permission notice, which neither JavaScript file carries in full) and a NOTICE; never committed |
 
 **On the GPL/LGPL entries:** `x11vnc` (GPL-2.0) and `websockify`
 (LGPL-3.0) appear only in the **`dev`** image stage, as unmodified

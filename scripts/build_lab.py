@@ -1,0 +1,950 @@
+"""
+The browser lab: the SO-101 in a page, driven like the real one.
+
+Imported by build_site.py. This module knows how to turn three things
+the repository already has into what a browser can draw and drive:
+
+  * the upstream URDF in vendor/so101/ -- links, joints, origins, axes
+    and position limits, unmodified
+  * the robot's profile, so101_follower.yaml -- which joints are the arm,
+    the named poses, the jaw's open and closed, the servos' ids and
+    calibration, and the datasheet the effort and speed limits are
+    derived from
+  * the teleop, threevn_control/teleop.py -- its jog steps, so the lab's
+    keys move the arm exactly as far as `make drive` does
+
+and nothing else. The lab names no joint, no limit and no pose of its
+own: the same rule as the teleop, which asks the running robot for its
+joints rather than keeping a list. If upstream moves a limit or the
+profile adds a pose, the lab follows on the next `make site`.
+
+What it is NOT is a simulator. There is no gravity, no inertia, no
+contact force: joints move at their derated speed limit towards the last
+target they were given, which is what a position-controlled servo does
+when nothing is in its way. It is the kinematic half of `make play`,
+and the lab page says so. Gazebo, on your own machine, is the other half.
+
+Lessons ask for it with a `lab:` block -- a short brief and a list of
+tasks, each with a `check` the page evaluates as the arm moves. Checks
+are validated here against the profile, so a task naming a joint or a
+pose the robot does not have fails `make course-check`, the same as a
+step naming a Make target that does not exist.
+"""
+
+import ast
+import json
+import math
+import numbers
+import pathlib
+import shutil
+import struct
+import xml.etree.ElementTree as ET
+
+import yaml
+
+#: Where the three inputs live, relative to the repository root.
+PROFILE = 'src/threevn_robot_description/config/so101_follower.yaml'
+VENDOR = 'vendor'
+TELEOP = 'src/threevn_control/threevn_control/teleop.py'
+THREE = 'vendor/three'
+#: The page's own script: a real file, not a string in this module,
+#: because it is a program rather than a sprinkle.
+LAB_JS = 'scripts/lab/lab.js'
+THREE_FILES = ('three.module.min.js', 'OrbitControls.js')
+#: three.js's MIT licence, fetched and pinned with it. MIT's one condition
+#: is that the permission notice travels with every copy, and neither
+#: served file carries it in full, so it is served beside them.
+THREE_LICENSE = 'LICENSE'
+#: The Apache License 2.0 text, which the repacked meshes are under. The
+#: project's own LICENSE is that text, so it is the copy that ships.
+APACHE_LICENSE = 'LICENSE'
+
+#: How a teleop jog and a home are timed. In teleop.py these are the
+#: defaults of `_send_arm(seconds=0.35)` and the 2.0 in `_on_home`,
+#: arguments rather than constants, so they are restated here.
+JOG_SECONDS = 0.35
+HOME_SECONDS = 2.0
+
+#: What a `check` may say. Every key in a check must hold at the same
+#: moment for the task to be done; once done it stays done.
+CHECK_KEYS = {
+    'joint': 'a joint the robot has; with one of at, above, below',
+    'at': 'upper or lower: the joint is on that limit',
+    'above': 'radians: the joint is past this, upwards',
+    'below': 'radians: the joint is past this, downwards',
+    'pose': 'a named pose from the profile: the arm is in it and still',
+    'tool': 'x_above, x_below, y_above, y_below, z_above, z_below: metres, '
+            'the tool frame in the base frame',
+    'contact': 'true: some part of the arm is into the bench',
+    'step': '1 to the number of jog steps: the teleop step size selected',
+    'view': 'frames, states, tf or bus: that view is open',
+    'did': 'home, jog, no-base, record or replay: it happened',
+}
+VIEWS = ('frames', 'states', 'tf', 'bus')
+EVENTS = ('home', 'jog', 'no-base', 'record', 'replay')
+TOOL_KEYS = ('x_above', 'x_below', 'y_above', 'y_below', 'z_above', 'z_below')
+
+
+# ------------------------------------------------------------------ inputs
+
+def load_profile(root):
+    """The robot's profile, or None if this checkout does not have it."""
+    path = pathlib.Path(root) / PROFILE
+    if not path.exists():
+        return None
+    return yaml.safe_load(path.read_text())
+
+
+def jog_steps(root):
+    """
+    The teleop's JOG_STEPS, read out of its source without importing it.
+
+    teleop.py imports rclpy, which the site build does not have, so the
+    tuple is parsed rather than imported. A missing or renamed constant
+    is an error, not a default: a default here would be a second copy of
+    the teleop's decision that silently stops matching it.
+    """
+    source = (pathlib.Path(root) / TELEOP).read_text()
+    for node in ast.parse(source).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and getattr(node.targets[0], 'id', None) == 'JOG_STEPS'):
+            return [float(v) for v in ast.literal_eval(node.value)]
+    raise ValueError(f'{TELEOP} no longer defines JOG_STEPS')
+
+
+def derived_limits(profile, joint):
+    """
+    (effort, velocity) for a joint, from its servo's datasheet.
+
+    The same arithmetic as describe.joint_limits_for(), which the site
+    build cannot import (it needs ament and xacro). If the two ever
+    disagree, the lab moves the arm at a speed the robot does not.
+    """
+    spec = (profile.get('joints') or {}).get(joint)
+    if not spec:
+        return None
+    servo = profile['servos'][spec['servo']]
+    derate = profile['limit_derate']
+    return (round(servo['stall_torque_nm'] * derate['effort'], 4),
+            round(servo['no_load_speed_rads'] * derate['velocity'], 4))
+
+
+def _floats(text, count=3):
+    values = [float(v) for v in (text or '').split()]
+    return values if len(values) == count else [0.0] * count
+
+
+def parse_urdf(text):
+    """Links with their visuals, and joints, from a URDF as written."""
+    root = ET.fromstring(text)
+    colours = {}
+    for material in root.findall('material'):
+        colour = material.find('color')
+        if colour is not None:
+            colours[material.get('name')] = _floats(colour.get('rgba'), 4)
+    links = {}
+    for link in root.findall('link'):
+        visuals = []
+        for visual in link.findall('visual'):
+            mesh = visual.find('geometry/mesh')
+            if mesh is None:
+                continue
+            origin = visual.find('origin')
+            material = visual.find('material')
+            rgba = [0.6, 0.6, 0.6, 1.0]
+            if material is not None:
+                inline_colour = material.find('color')
+                rgba = (_floats(inline_colour.get('rgba'), 4) if inline_colour is not None
+                        else colours.get(material.get('name'), rgba))
+            scale = _floats(mesh.get('scale'), 3) if mesh.get('scale') else [1.0, 1.0, 1.0]
+            visuals.append({
+                'mesh': pathlib.PurePosixPath(mesh.get('filename')).stem,
+                'file': mesh.get('filename'),
+                'xyz': _floats(origin.get('xyz')) if origin is not None else [0.0] * 3,
+                'rpy': _floats(origin.get('rpy')) if origin is not None else [0.0] * 3,
+                'scale': scale,
+                'rgba': rgba,
+                'material': material.get('name') if material is not None else '',
+            })
+        links[link.get('name')] = {'visuals': visuals}
+    joints = []
+    for joint in root.findall('joint'):
+        origin = joint.find('origin')
+        axis = joint.find('axis')
+        limit = joint.find('limit')
+        entry = {
+            'name': joint.get('name'),
+            'type': joint.get('type'),
+            'parent': joint.find('parent').get('link'),
+            'child': joint.find('child').get('link'),
+            'xyz': _floats(origin.get('xyz')) if origin is not None else [0.0] * 3,
+            'rpy': _floats(origin.get('rpy')) if origin is not None else [0.0] * 3,
+            'axis': _floats(axis.get('xyz')) if axis is not None else [1.0, 0.0, 0.0],
+        }
+        if limit is not None:
+            for key in ('lower', 'upper', 'effort', 'velocity'):
+                if limit.get(key) is not None:
+                    entry[key] = float(limit.get(key))
+        joints.append(entry)
+    return links, joints
+
+
+def robot_model(root, profile):
+    """
+    Everything the page needs to draw and drive the robot, as one dict.
+
+    Joint limits are upstream's positions with effort and velocity
+    replaced from the datasheet, which is what describe.py does to the
+    description that runs; the world anchor is the profile's bench clamp.
+    """
+    description = profile['description']
+    urdf = pathlib.Path(root) / VENDOR / description['urdf']
+    links, joints = parse_urdf(urdf.read_text())
+    for joint in joints:
+        derived = derived_limits(profile, joint['name'])
+        if derived and joint['type'] in ('revolute', 'prismatic'):
+            joint['effort'], joint['velocity'] = derived
+    anchor = description.get('anchor')
+    if anchor:
+        links.setdefault(anchor['parent'], {'visuals': []})
+        joints.insert(0, {
+            'name': f'{anchor["parent"]}_to_{anchor["child"]}', 'type': 'fixed',
+            'parent': anchor['parent'], 'child': anchor['child'],
+            'xyz': [float(v) for v in anchor.get('xyz', [0, 0, 0])],
+            'rpy': [float(v) for v in anchor.get('rpy', [0, 0, 0])],
+            'axis': [0.0, 0.0, 0.0]})
+    children = {j['child'] for j in joints}
+    roots = [name for name in links if name not in children]
+    servo_name = next(iter(profile['servos']))
+    return {
+        'name': profile['meta']['display_name'],
+        'profile': profile['meta']['model'],
+        'source': description.get('source', ''),
+        'licence': description.get('licence', ''),
+        'root': roots[0] if roots else 'world',
+        'links': links,
+        'joints': joints,
+        'arm': {key: profile['arm'][key] for key in ('joints', 'base_frame', 'tool_frame')},
+        'gripper': {'joint': profile['gripper']['joint'],
+                    'open': float(profile['gripper']['open']),
+                    'closed': float(profile['gripper']['closed'])},
+        'poses': {name: [float(v) for v in pose] for name, pose in profile['poses'].items()},
+        'servos': {name: {key: spec[key] for key in ('id', 'zero_count', 'direction')}
+                   for name, spec in profile['joints'].items()},
+        'counts_per_turn': int(profile['servos'][servo_name]['resolution_counts']),
+        'servo': servo_name.upper(),
+    }
+
+
+# ------------------------------------------------------------------ meshes
+
+#: A compact mesh: indexed, positions quantised to 16 bits over the
+#: mesh's own bounding box. Upstream's binary STLs repeat every vertex
+#: about six times and spend 50 bytes a triangle; this is about 9.
+#:
+#:   b'3VNM'  u32 version  u32 vertices  u32 indices
+#:   f32[3] minimum  f32[3] step          (position = minimum + q * step)
+#:   u16[vertices * 3] q,  padded to 4 bytes
+#:   u16 or u32 [indices]                 (u32 once vertices > 65535)
+#:
+#: 16 bits across a part 12 cm long is 2 micrometres: far below what a
+#: printer, or a screen, can show.
+MESH_MAGIC = b'3VNM'
+MESH_VERSION = 1
+
+
+def pack_stl(data):
+    """Return (packed bytes, triangles) for a binary STL's bytes."""
+    if data[:5].lower() == b'solid' and b'facet' in data[:512]:
+        raise ValueError('ASCII STL: only binary STLs are packed')
+    if len(data) < 84:
+        raise ValueError('shorter than an STL header: the download was cut off')
+    count = struct.unpack_from('<I', data, 80)[0]
+    if count == 0 or len(data) < 84 + 50 * count:
+        raise ValueError(f'says {count} triangles but holds {(len(data) - 84) // 50}: '
+                         f'the download was cut off')
+    body = memoryview(data)[84:84 + 50 * count]
+    corners = []
+    for record in struct.iter_unpack('<12fH', body):
+        corners.append(record[3:6])
+        corners.append(record[6:9])
+        corners.append(record[9:12])
+    low = [min(c[i] for c in corners) for i in range(3)]
+    high = [max(c[i] for c in corners) for i in range(3)]
+    step = [(high[i] - low[i]) / 65535 or 1e-9 for i in range(3)]
+    index_of, quantised, indices = {}, [], []
+    for x, y, z in corners:
+        key = (round((x - low[0]) / step[0]), round((y - low[1]) / step[1]),
+               round((z - low[2]) / step[2]))
+        found = index_of.get(key)
+        if found is None:
+            found = index_of[key] = len(index_of)
+            quantised.extend(key)
+        indices.append(found)
+    vertices = len(index_of)
+    out = bytearray(MESH_MAGIC)
+    out += struct.pack('<III', MESH_VERSION, vertices, len(indices))
+    out += struct.pack('<6f', *low, *step)
+    out += struct.pack(f'<{len(quantised)}H', *quantised)
+    if len(out) % 4:
+        out += b'\0' * (4 - len(out) % 4)
+    wide = vertices > 65535
+    out += struct.pack(f'<{len(indices)}{"I" if wide else "H"}', *indices)
+    return bytes(out), count
+
+
+# ------------------------------------------------------------------ tasks
+
+def lab_facts(root):
+    """
+    What a check may name: the robot's joints, poses and jog steps, and,
+    when the fetched description is here, each joint's limits.
+
+    Without vendor/ (CI's course job) the limits are unknown and an
+    unreachable `above` or `below` is caught by the next full build.
+    """
+    profile = load_profile(root)
+    if profile is None:
+        return None
+    teleop = pathlib.Path(root) / TELEOP
+    joints = list(profile['arm']['joints']) + [profile['gripper']['joint']]
+    limits = {}
+    urdf = pathlib.Path(root) / VENDOR / profile['description']['urdf']
+    if urdf.exists():
+        for joint in parse_urdf(urdf.read_text())[1]:
+            if joint['name'] in joints and 'lower' in joint and 'upper' in joint:
+                limits[joint['name']] = (joint['lower'], joint['upper'])
+    return {'joints': joints, 'poses': list(profile['poses']), 'limits': limits,
+            'steps': len(jog_steps(root)) if teleop.exists() else None}
+
+
+def _number(value):
+    """A real, finite number: YAML's true is an int to Python, and .nan a float."""
+    return (isinstance(value, numbers.Real) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def validate_lab(where, lab, facts):
+    """Every problem with one lesson's `lab:` block, as strings."""
+    errors = []
+    steps = (facts or {}).get('steps')
+    if not isinstance(lab, dict):
+        return [f'{where}: `lab` must be a mapping with `brief` and `tasks`']
+    if not lab.get('brief') or not isinstance(lab.get('brief'), str):
+        errors.append(f'{where}: `lab` has no `brief`')
+    tasks = lab.get('tasks')
+    if not isinstance(tasks, list) or not tasks:
+        return errors + [f'{where}: `lab` has no `tasks`']
+    for i, task in enumerate(tasks, 1):
+        twhere = f'{where} lab task {i}'
+        if not isinstance(task, dict) or not task.get('do') or not isinstance(task['do'], str):
+            errors.append(f'{twhere}: has no `do`')
+            continue
+        if 'hint' in task and not isinstance(task['hint'], str):
+            errors.append(f'{twhere}: `hint` is a sentence')
+        check = task.get('check')
+        if not isinstance(check, dict) or not check:
+            errors.append(f'{twhere}: has no `check`, so the lab cannot tell when it is done')
+            continue
+        for key in check:
+            if key not in CHECK_KEYS:
+                errors.append(f'{twhere}: check `{key}` is not one the lab knows '
+                              f'(known: {", ".join(CHECK_KEYS)})')
+        joint = check.get('joint')
+        bounds = [k for k in ('at', 'above', 'below') if k in check]
+        if joint is not None and not isinstance(joint, str):
+            errors.append(f'{twhere}: `joint` is a joint\'s name')
+            joint = None
+        if joint is not None:
+            if facts and joint not in facts['joints']:
+                errors.append(f'{twhere}: joint {joint!r} is not one the robot has '
+                              f'(it has: {", ".join(facts["joints"])})')
+            if not bounds:
+                errors.append(f'{twhere}: joint {joint!r} needs one of `at`, `above`, `below`')
+        elif bounds:
+            errors.append(f'{twhere}: `{bounds[0]}` needs a `joint`')
+        if 'at' in check and check['at'] not in ('upper', 'lower'):
+            errors.append(f'{twhere}: `at` is {check["at"]!r}; it is `upper` or `lower`')
+        for key in ('above', 'below'):
+            if key in check and not _number(check[key]):
+                errors.append(f'{twhere}: `{key}` is radians, a number')
+        # A bound the joint cannot pass is a task nobody can finish.
+        span = (facts or {}).get('limits', {}).get(joint)
+        if span:
+            lower, upper = span
+            if _number(check.get('above')) and check['above'] >= upper:
+                errors.append(f'{twhere}: {joint} can never be above {check["above"]}: '
+                              f'its upper limit is {upper:g}')
+            if _number(check.get('below')) and check['below'] <= lower:
+                errors.append(f'{twhere}: {joint} can never be below {check["below"]}: '
+                              f'its lower limit is {lower:g}')
+        pose = check.get('pose')
+        if pose is not None and not isinstance(pose, str):
+            errors.append(f'{twhere}: `pose` is a pose\'s name')
+        elif pose is not None and facts and pose not in facts['poses']:
+            errors.append(f'{twhere}: pose {pose!r} is not in the profile '
+                          f'(it has: {", ".join(facts["poses"])})')
+        tool = check.get('tool')
+        if tool is not None:
+            if not isinstance(tool, dict) or not tool:
+                errors.append(f'{twhere}: `tool` is a mapping such as {{z_below: 0.05}}')
+            else:
+                for key, value in tool.items():
+                    if key not in TOOL_KEYS:
+                        errors.append(f'{twhere}: tool `{key}` is not one of '
+                                      f'{", ".join(TOOL_KEYS)}')
+                    elif not _number(value):
+                        errors.append(f'{twhere}: tool `{key}` is metres, a number')
+        if 'contact' in check and check['contact'] is not True:
+            errors.append(f'{twhere}: `contact` can only be `true`')
+        if 'step' in check:
+            step = check['step']
+            if not isinstance(step, int) or isinstance(step, bool) or step < 1:
+                errors.append(f'{twhere}: `step` is a jog step size, counted from 1')
+            elif steps and check['step'] > steps:
+                errors.append(f'{twhere}: `step` is 1 to {steps}, the teleop\'s jog steps')
+        if 'view' in check and (not isinstance(check['view'], str) or check['view'] not in VIEWS):
+            errors.append(f'{twhere}: view {check["view"]!r} is one of {", ".join(VIEWS)}')
+        if 'did' in check and (not isinstance(check['did'], str) or check['did'] not in EVENTS):
+            errors.append(f'{twhere}: did {check["did"]!r} is one of {", ".join(EVENTS)}')
+    return errors
+
+
+def lab_lessons(view):
+    """The lessons that carry a lab block, in course order."""
+    return [le for st in view for le in st['lessons'] if le.get('lab')]
+
+
+def tasks_json(view, render_inline, render_block):
+    """Every lesson's lab tasks, keyed by lesson id, for the page."""
+    out = {}
+    for lesson in lab_lessons(view):
+        out[lesson['id']] = {
+            'title': lesson['title'],
+            'stage': lesson['stage']['title'],
+            'href': f'lesson-{lesson["id"]}.html',
+            'brief': render_block(lesson['lab']['brief']),
+            'tasks': [{'do': render_inline(t['do']), 'check': t['check'],
+                       'hint': render_inline(t['hint']) if t.get('hint') else ''}
+                      for t in lesson['lab']['tasks']],
+        }
+    return out
+
+
+# ------------------------------------------------------------------ pages
+
+#: The lab page's own styles. Inline, like the rest: the CSP allows
+#: inline styles and not inline scripts.
+LAB_STYLE = """
+body.lab { display: flex; flex-direction: column; height: 100vh; height: 100dvh;
+           overflow: hidden; }
+body.lab header.site { margin-bottom: 0; flex: none; }
+/* width and margin: in a flex column, `margin: 0 auto` shrinks a box to
+   its content, and everything in the lab is positioned, so it would be 0. */
+body.lab > .wrap { flex: 1; min-height: 0; max-width: none; width: 100%; margin: 0;
+                   padding: 0; display: flex; flex-direction: column; }
+body.lab > .wrap > main { flex: 1; min-height: 0; display: flex; }
+body.lab footer.site { display: none; }
+.lab { position: relative; flex: 1; min-height: 0; overflow: hidden;
+       background:
+         radial-gradient(ellipse at 50% 30%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 65%),
+         var(--bg); }
+.lab-view { position: absolute; inset: 0; touch-action: none; }
+.lab-view canvas { display: block; width: 100%; height: 100%; outline: none; }
+.lab-view canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.lab-msg { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);
+           width: min(520px, calc(100% - 40px)); text-align: center; color: var(--dim);
+           font-size: 15px; z-index: 1; }
+.lab-msg .bar { height: 4px; border-radius: 4px; background: var(--sunken); overflow: hidden;
+                margin: 12px auto 0; max-width: 260px; }
+.lab-msg .bar span { display: block; height: 100%; width: 0; background: var(--thread);
+                     transition: width .2s; }
+.lab[data-state="ready"] .lab-msg { display: none; }
+.lab[data-state="error"] .lab-msg { color: var(--bad); }
+
+/* Panels float over the view: glass in either theme. */
+.lab-col { position: absolute; top: 14px; bottom: 64px; display: flex; flex-direction: column;
+           gap: 12px; z-index: 2; pointer-events: none; width: 340px; }
+.lab-col.left { left: 14px; }
+.lab-col.right { right: 14px; }
+.panel { pointer-events: auto; background: color-mix(in srgb, var(--panel) 84%, transparent);
+         backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+         border: 1px solid color-mix(in srgb, var(--line) 85%, transparent); border-radius: 14px;
+         box-shadow: 0 10px 34px rgba(0, 0, 0, .16); overflow: hidden; display: flex;
+         flex-direction: column; min-height: 0; }
+.panel[hidden] { display: none; }
+.panel > header { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 14px;
+                  border-bottom: 1px solid var(--line); flex: none; }
+.panel > header h2 { margin: 0; font: 600 11px/1.4 var(--mono); text-transform: uppercase;
+                     letter-spacing: .12em; color: var(--dim); flex: 1; }
+.panel > header .x { border: 0; background: none; color: var(--dim); cursor: pointer;
+                     font: 18px/1 var(--sans); padding: 2px 6px; border-radius: 6px; }
+.panel > header .x:hover { background: var(--sunken); color: var(--ink); }
+.panel .body { padding: 10px 14px 12px; overflow-y: auto; scrollbar-width: thin; font-size: 13.5px;
+               line-height: 1.5; }
+.panel p { margin: 0 0 8px; }
+.panel code { font-size: .86em; }
+
+/* joints */
+.joints { width: 100%; border-collapse: collapse; display: table; margin: 0; font-size: 13px; }
+.joints td, .joints th { padding: 5px 4px; border: 0; vertical-align: middle; }
+.joints th { font: 600 10px/1.4 var(--mono); }
+.joints tr.sel td:first-child { color: var(--violet); }
+.joints tr.sel td:first-child::before { content: "\\25B8 "; }
+.joints td:first-child { font: 12px/1.3 var(--mono); white-space: nowrap; cursor: pointer; }
+.joints .key { display: inline-grid; place-items: center; min-width: 17px; height: 17px;
+               border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+               font: 600 10px/1 var(--mono); color: var(--dim); margin-right: 6px;
+               background: var(--panel); }
+.joints .deg { font: 12px/1 var(--mono); text-align: right; white-space: nowrap; width: 62px; }
+.joints .deg.lim { color: var(--warn); }
+.joints .rng { font: 10.5px/1 var(--mono); color: var(--dim); white-space: nowrap; }
+.joints input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+.poses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip { border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+        border-radius: 999px; padding: 3px 11px; font: 550 12.5px/1.6 var(--sans); cursor: pointer; }
+.chip:hover { border-color: var(--accent); color: var(--accent); }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.panel .sub { color: var(--dim); font: 11px/1.5 var(--mono); margin: 8px 0 0; }
+
+/* inspector */
+.itabs { display: flex; gap: 2px; padding: 8px 10px 0; flex: none; flex-wrap: wrap; }
+.itabs button { border: 0; background: none; color: var(--dim); font: 550 12px/1 var(--mono);
+                padding: 6px 9px; border-radius: 7px 7px 0 0; cursor: pointer; }
+.itabs button[aria-pressed="true"] { color: var(--ink); background: var(--sunken); }
+.ipane { margin: 0; background: var(--term); color: var(--term-ink); font: 11.5px/1.55 var(--mono);
+         padding: 10px 12px; border-radius: 0 8px 8px 8px; white-space: pre; overflow-x: auto;
+         border-left: 0; min-height: 120px; }
+.ipane .k { color: #8ab4ff; } .ipane .n { color: #6fdcae; } .ipane .c { color: #7f8aa3; }
+.ipane .b0 { color: #7f8aa3; } .ipane .b1 { color: #b9a2ff; } .ipane .b2 { color: #4fd1c1; }
+.ipane .b3 { color: #f2b84b; } .ipane .b4 { color: #ff8f85; } .ipane .hot { background: rgba(242, 184, 75, .28); border-radius: 2px; }
+
+/* tasks */
+.tasklist { list-style: none; margin: 8px 0 0; padding: 0; counter-reset: t; }
+.tasklist li { position: relative; padding: 7px 0 7px 32px; border-top: 1px solid var(--line);
+               counter-increment: t; }
+.tasklist li::before { content: counter(t); position: absolute; left: 0; top: 7px; width: 21px;
+                       height: 21px; border-radius: 50%; border: 1.5px solid var(--line);
+                       display: grid; place-items: center; font: 600 11px/1 var(--mono);
+                       color: var(--dim); }
+.tasklist li.now::before { border-color: var(--accent); color: var(--accent); }
+.tasklist li.done::before { content: "\\2713"; background: var(--good); border-color: var(--good);
+                            color: var(--bg); }
+.tasklist li.done { color: var(--dim); }
+.tasklist li .hint { display: block; color: var(--dim); font-size: 12.5px; margin-top: 2px; }
+.taskhead { font: 600 15.5px/1.3 var(--serif); margin: 0 0 4px; }
+.taskhead a { color: var(--ink); text-decoration: none; }
+.taskhead a:hover { color: var(--accent); }
+.meter2 { height: 4px; background: var(--sunken); border-radius: 4px; overflow: hidden; margin: 8px 0 2px; }
+.meter2 span { display: block; height: 100%; background: var(--good); width: 0; transition: width .3s; }
+.done-banner { margin-top: 10px; padding: 9px 12px; border-radius: 10px;
+               background: color-mix(in srgb, var(--good) 14%, var(--panel));
+               border: 1px solid color-mix(in srgb, var(--good) 40%, var(--line)); }
+.lessons { list-style: none; margin: 0; padding: 0; }
+.lessons li { border-top: 1px solid var(--line); padding: 8px 0; }
+.lessons li:first-child { border-top: 0; }
+.lessons a { font-weight: 600; text-decoration: none; }
+.lessons span { display: block; color: var(--dim); font: 11px/1.5 var(--mono); }
+
+/* the dock and the status line */
+.lab-dock { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 3;
+            display: flex; gap: 4px; padding: 5px; border-radius: 14px;
+            background: color-mix(in srgb, var(--panel) 84%, transparent);
+            backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+            border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+            box-shadow: 0 10px 34px rgba(0, 0, 0, .16); }
+.lab-dock button { border: 0; background: none; color: var(--dim); cursor: pointer; border-radius: 10px;
+                   height: 38px; min-width: 38px; padding: 0 10px; display: inline-flex;
+                   align-items: center; gap: 7px; font: 550 12.5px/1 var(--sans); }
+.lab-dock button:hover { color: var(--ink); background: var(--sunken); }
+.lab-dock button:disabled { opacity: .38; cursor: default; background: none; }
+.lab-dock button[aria-pressed="true"] { color: var(--ink); background: var(--sunken);
+                                        box-shadow: inset 0 0 0 1px var(--line); }
+.lab-dock button.rec[aria-pressed="true"] { color: var(--bad); }
+.lab-dock svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7;
+                stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.lab-dock .sep { width: 1px; background: var(--line); margin: 6px 3px; }
+.lab-status { position: absolute; left: 50%; transform: translateX(-50%); bottom: 66px; z-index: 2;
+              width: max-content; max-width: calc(100% - 2 * 368px); text-align: center;
+              font: 11.5px/1.5 var(--mono); color: var(--dim); background: color-mix(in srgb, var(--panel) 70%, transparent);
+              border-radius: 8px; padding: 5px 10px; border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.lab-status:empty { display: none; }
+.lab-status b { color: var(--ink); font-weight: 600; }
+.lab-status .warn { color: var(--warn); }
+.lab-status .bad { color: var(--bad); }
+.panel kbd { font: 600 10.5px/1 var(--mono); border: 1px solid var(--line); border-bottom-width: 2px;
+              border-radius: 4px; padding: 1px 4px; background: var(--panel); color: var(--ink); }
+.keys { color: var(--dim); font: 11px/1.9 var(--mono); margin: 8px 0 0; }
+/* Hidden until the script has run; then each keeps its own display. */
+#lab:not(.js) .js-only { display: none; }
+
+@media (max-width: 1100px) {
+  .lab-col { width: 280px; }
+  .lab-status { max-width: calc(100% - 2 * 308px); }
+}
+@media (max-width: 899px) {
+  /* A phone or a tablet: one column, one panel at a time (lab.js), a
+     sheet over the bottom of the view. Two side columns would leave a
+     strip of arm between them. The width is where the site's header
+     folds to two rows. */
+  .lab-col { width: auto; left: 10px; right: 10px; top: auto; bottom: 62px; max-height: 52%; }
+  .lab-col.left { z-index: 3; }
+  .lab-col .panel { max-height: 100%; }
+  /* The status line moves to the top of the view, one line: the sheet
+     and the dock own the bottom. */
+  .lab-status { top: 10px; bottom: auto; left: 10px; right: 10px; transform: none; width: auto;
+                max-width: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* While loading, or after an error, the message sits above the sheet. */
+  .lab-msg { top: 22%; }
+  .lab:not([data-state="ready"]) .lab-msg { z-index: 4; }
+  .lab-dock { bottom: 10px; max-width: calc(100% - 20px); overflow-x: auto; }
+  .lab-dock button span { display: none; }
+}
+@FLOW@
+"""
+
+#: The lab as a plain page, panels one under another: for a reader without
+#: JavaScript (inside <noscript>, so it applies only then) and for a copy
+#: built without the lab (`#lab.flow`). Floating panels need the script to
+#: keep one open at a time; without it they would sit on top of each other.
+FLOW = """
+body.lab@FLOWBODY@ { height: auto; overflow: visible; }
+@SEL@ { overflow: visible; display: flex; flex-direction: column; gap: 14px;
+        padding: 18px 14px 40px; background: var(--bg); }
+@SEL@ .lab-view, @SEL@ .lab-loading { display: none; }
+@SEL@ .lab-msg, @SEL@ .lab-col { position: static; transform: none; width: min(720px, 100%);
+                                margin: 0 auto; max-height: none; pointer-events: auto; }
+@SEL@ .lab-msg { text-align: left; color: var(--ink); }
+@SEL@ .lab-col { display: flex; flex-direction: column; gap: 14px; }
+@SEL@ .panel { max-height: none; }
+"""
+LAB_STYLE = LAB_STYLE.replace('@FLOW@', FLOW.replace('@FLOWBODY@', '.lab-flow')
+                              .replace('@SEL@', '#lab.flow'))
+NOSCRIPT_STYLE = ('<noscript><style>'
+                  + FLOW.replace('@FLOWBODY@', '').replace('@SEL@', '#lab')
+                  + '</style></noscript>')
+
+#: The dock's icons: 24-unit line drawings, coloured by the stylesheet.
+ICONS = {
+    'tasks': '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>',
+    'joints': '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+    'inspect': '<path d="M4 5h16v14H4z"/><path d="M7 9l3 3-3 3M12 15h5"/>',
+    'frames': '<path d="M5 19V5M5 19h14M5 19l9-6"/>',
+    'rec': '<circle cx="12" cy="12" r="6"/>',
+    'play': '<path d="M8 5l11 7-11 7z"/>',
+    'view': '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/>',
+}
+
+
+def icon(name):
+    """One of the dock's icons as inline SVG."""
+    return f'<svg viewBox="0 0 24 24" aria-hidden="true">{ICONS[name]}</svg>'
+
+
+def _deg(radians):
+    return f'{math.degrees(radians):+.0f}&deg;'
+
+
+def lab_body(meta, model, tasks, esc, inline, built, why=''):
+    """
+    The lab page's HTML: the view, and the panels the script brings to life.
+
+    The panels are written here, not by the script, so a reader without
+    JavaScript still gets the robot's joints, their ranges and poses, and
+    the lessons that have tasks, each linking to the lesson where its
+    tasks are written out -- just nothing that moves.
+    """
+    robot = meta['robot']
+    parts = [f'<div class="lab{"" if built else " flow"}" id="lab" '
+             f'data-state="{"loading" if built else "off"}">',
+             '<div class="lab-view" id="lab-view"></div>',
+             '<div class="lab-msg" id="lab-msg">']
+    if built:
+        # The loading line shows from the first paint, while three.js
+        # downloads; NOSCRIPT_STYLE hides it from a reader without scripts.
+        parts.append('<noscript><p><b>The lab is a 3D simulation, and it needs '
+                     'JavaScript.</b> Everything else on this site works without it. '
+                     'Below are the arm\'s joints, their ranges and poses, and the '
+                     'lessons that have lab tasks: each links to its lesson, where '
+                     'the tasks are written out.</p></noscript>'
+                     f'<p class="lab-loading" id="lab-progress-text">Loading the '
+                     f'{esc(robot["name"])}&hellip;</p>'
+                     '<div class="bar lab-loading"><span id="lab-progress"></span></div>')
+    else:
+        parts.append(f'<p><b>This copy of the site was built without the lab.</b> {why} '
+                     'Run <code>make so101-fetch</code> and <code>make lab-fetch</code>, '
+                     'then <code>make site</code>.</p>')
+    parts.append('</div>')
+
+    # Left: the task, or the list of lessons that have one.
+    parts.append('<div class="lab-col left">')
+    parts.append('<section class="panel" id="p-tasks" aria-labelledby="h-tasks">'
+                 '<header><h2 id="h-tasks">Lab tasks</h2>'
+                 '<button class="x js-only" data-close="p-tasks" aria-label="Close">&times;</button>'
+                 '</header><div class="body" id="tasks-body">')
+    if tasks:
+        parts.append('<p>Each lesson below has tasks the lab checks as you go, '
+                     'one after another. Pick one, or just drive.</p><ul class="lessons">')
+        for lid, task in tasks.items():
+            # To the lesson's own list of the tasks; lab.js points it at
+            # lab.html?task=... instead, where it can check them.
+            parts.append(f'<li><a href="lesson-{esc(lid)}.html#try-it-in-the-lab" '
+                         f'data-task="{esc(lid)}">{esc(task["title"])}</a>'
+                         f'<span>{esc(task["stage"])} &middot; {len(task["tasks"])} tasks</span></li>')
+        parts.append('</ul>')
+    else:
+        parts.append('<p>No lesson has lab tasks yet.</p>')
+    parts.append('</div></section></div>')
+
+    # Right: joints and poses, then the inspector.
+    parts.append('<div class="lab-col right">')
+    parts.append('<section class="panel" id="p-joints" aria-labelledby="h-joints">'
+                 f'<header><h2 id="h-joints">Joints &middot; {esc(model["name"]) if model else ""}</h2>'
+                 '<button class="x js-only" data-close="p-joints" aria-label="Close">&times;</button>'
+                 '</header><div class="body">')
+    if model:
+        limits = {j['name']: j for j in model['joints']}
+        rows = model['arm']['joints'] + [model['gripper']['joint']]
+        parts.append('<table class="joints"><thead><tr><th>Joint</th><th></th>'
+                     '<th class="deg">Angle</th></tr></thead><tbody>')
+        for n, name in enumerate(rows, 1):
+            joint = limits[name]
+            key = (f'<span class="key" title="press {n} to select">{n}</span>'
+                   if name in model['arm']['joints'] else
+                   '<span class="key" title="[ opens, ] closes">[ ]</span>')
+            parts.append(
+                f'<tr data-joint="{esc(name)}"><td>{key}{esc(name)}</td>'
+                f'<td><input type="range" aria-label="{esc(name)}" '
+                f'min="{joint["lower"]}" max="{joint["upper"]}" step="0.001" value="0" disabled>'
+                f'<div class="rng">{_deg(joint["lower"])} &hellip; {_deg(joint["upper"])}</div></td>'
+                f'<td class="deg">+0.0&deg;</td></tr>')
+        parts.append('</tbody></table>')
+        parts.append('<div class="poses" aria-label="Named poses">')
+        for name in model['poses']:
+            parts.append(f'<button class="chip" data-pose="{esc(name)}" disabled>{esc(name)}</button>')
+        parts.append('</div>')
+        parts.append('<p class="keys js-only"><kbd>1</kbd>&ndash;'
+                     f'<kbd>{len(model["arm"]["joints"])}</kbd> joint &middot; '
+                     '<kbd>,</kbd> <kbd>.</kbd> jog &middot; <kbd>[</kbd> <kbd>]</kbd> jaw '
+                     '&middot; <kbd>-</kbd> <kbd>+</kbd> step &middot; <kbd>h</kbd> home '
+                     '&middot; <kbd>f</kbd> frames<br>the keys of <code>make drive</code></p>')
+        speed = max(j.get('velocity', 0) for j in model['joints'])
+        parts.append(f'<p class="sub">Limits from the description; speed capped at '
+                     f'{speed:g} rad/s, the servo\'s datasheet derated. Poses from '
+                     f'the profile.</p>')
+    parts.append('</div></section>')
+
+    parts.append('<section class="panel" id="p-inspect" aria-labelledby="h-inspect" hidden>'
+                 '<header><h2 id="h-inspect">Inspector</h2>'
+                 '<button class="x" data-close="p-inspect" aria-label="Close">&times;</button>'
+                 '</header><div class="itabs" role="group" aria-label="View">'
+                 '<button data-pane="states" aria-pressed="true">/joint_states</button>'
+                 '<button data-pane="tf" aria-pressed="false">tf</button>'
+                 '<button data-pane="bus" aria-pressed="false">servo bus</button>'
+                 '</div><div class="body"><pre class="ipane" id="ipane"></pre>'
+                 '<p class="sub" id="ipane-note"></p></div></section>')
+    parts.append('</div>')
+
+    if built:
+        parts.append(
+            '<nav class="lab-dock js-only" aria-label="Lab tools">'
+            # aria-label on each: on a phone the words are hidden and the
+            # icon alone is left, which has no name of its own.
+            f'<button data-toggle="p-tasks" aria-pressed="true" aria-label="Tasks">{icon("tasks")}<span>Tasks</span></button>'
+            f'<button data-toggle="p-joints" aria-pressed="true" aria-label="Joints">{icon("joints")}<span>Joints</span></button>'
+            f'<button data-toggle="p-inspect" aria-pressed="false" aria-label="Inspect">{icon("inspect")}<span>Inspect</span></button>'
+            '<i class="sep"></i>'
+            f'<button data-frames aria-pressed="false" aria-label="Frames" title="Joint frames (F)">{icon("frames")}<span>Frames</span></button>'
+            f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">{icon("view")}<span>View</span></button>'
+            '<i class="sep"></i>'
+            f'<button class="rec" data-record aria-pressed="false" aria-label="Record" title="Record the arm\'s targets">{icon("rec")}<span>Record</span></button>'
+            f'<button data-replay disabled aria-label="Replay" title="Replay the recording">{icon("play")}<span>Replay</span></button>'
+            '</nav>'
+            # The status line changes with every key, so it is not a live
+            # region; what is worth hearing goes to the one below, once.
+            '<div class="lab-status js-only" id="lab-status"></div>'
+            '<div class="vh" id="lab-announce" aria-live="polite"></div>')
+    parts.append('</div>')
+    return ''.join(parts)
+
+
+def lesson_card(lesson, inline, render):
+    """The 'try it in the lab' section on a lesson that has one."""
+    lab = lesson['lab']
+    items = ''.join(f'<li>{inline(t["do"])}</li>' for t in lab['tasks'])
+    return (
+        '<h2>Try it in the lab</h2>'
+        '<div class="labcard">'
+        '<div class="labcard-text">'
+        f'{render(lab["brief"])}'
+        f'<ol class="labtasks">{items}</ol>'
+        f'<p><a class="labgo" href="lab.html?task={lesson["id"]}">Open the lab with '
+        f'these {len(lab["tasks"])} tasks &rarr;</a></p>'
+        '<p class="labnote">In your browser, nothing to install. The lab is '
+        'kinematic: joints move at their real speed limit, but there is no '
+        'gravity, no load and no physics. That is what the steps below are for.</p>'
+        '</div></div>')
+
+
+#: Styles for the lesson card and the course pages' lab links. These go
+#: into every page's stylesheet, so they live beside build_site's STYLE.
+CARD_STYLE = """
+.labcard { position: relative; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+           border-radius: 14px; padding: 4px 20px 6px; margin: 18px 0 8px;
+           background:
+             linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 22px 22px,
+             linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 22px 22px,
+             color-mix(in srgb, var(--accent) 5%, var(--panel)); }
+.labcard::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px;
+                   border-radius: 0 3px 3px 0; background: var(--thread); }
+.labtasks { margin: 6px 0 10px; padding-left: 22px; }
+.labtasks li { margin: 3px 0; }
+a.labgo { display: inline-block; font-weight: 650; text-decoration: none; padding: 7px 14px;
+          border-radius: 999px; background: var(--accent); color: var(--bg); }
+a.labgo:hover { filter: brightness(1.08); }
+.labnote { color: var(--dim); font-size: 13.5px; }
+.lab-callout { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 22px;
+               align-items: center; border: 1px solid var(--line); border-radius: 14px;
+               padding: 16px 20px; margin: 26px 0;
+               background:
+                 linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 22px 22px,
+                 linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 22px 22px,
+                 var(--panel); }
+.lab-callout b { font: 600 19px/1.3 var(--serif); display: block; }
+.lab-callout p { margin: 4px 0 0; color: var(--dim); font-size: 15px; }
+@media (max-width: 640px) { .lab-callout { grid-template-columns: 1fr; } }
+"""
+
+
+def lab_callout(href, lessons):
+    """A short invitation to the lab, for the course's front pages."""
+    return (f'<div class="lab-callout"><div><b>Drive the SO-101 in your browser</b>'
+            f'<p>The real arm\'s meshes, joints and limits, on the keys of '
+            f'<code>make drive</code>. {lessons} lessons have tasks it checks '
+            f'as you go. Nothing to install.</p></div>'
+            f'<a class="labgo" href="{href}">Open the lab &rarr;</a></div>')
+
+
+# ------------------------------------------------------------------ build
+
+def build_lab(root, folder, view, meta, page, esc, inline, render):
+    """
+    Write the lab into the course's folder: lab.html, and lab/ beside it.
+
+    Returns a one-line summary for the build log. Without the fetched
+    inputs the page is still written, saying how to get them, so a
+    checkout that never ran the fetches builds a site that explains
+    itself rather than one with a dead link in its header.
+    """
+    root = pathlib.Path(root)
+    profile = load_profile(root)
+    tasks = tasks_json(view, inline, render)
+    missing = []
+    model = None
+    if profile is None:
+        missing.append(PROFILE)
+    else:
+        urdf = root / VENDOR / profile['description']['urdf']
+        if not urdf.exists():
+            missing.append(str(urdf.relative_to(root)))
+        else:
+            model = robot_model(root, profile)
+            # Every mesh the description names, not only the description:
+            # a fetch cut off part-way leaves the URDF and some of them.
+            urdf_dir = urdf.parent
+            for link in model['links'].values():
+                for visual in link['visuals']:
+                    source = urdf_dir / visual['file']
+                    if not source.exists():
+                        missing.append(str(source.relative_to(root)))
+    missing += [f'{THREE}/{name}' for name in THREE_FILES + (THREE_LICENSE,)
+                if not (root / THREE / name).exists()]
+    if not (root / APACHE_LICENSE).exists():
+        missing.append(APACHE_LICENSE)
+    missing = list(dict.fromkeys(missing))
+
+    def write(body, built):
+        (folder / 'lab.html').write_text(page(
+            f'Lab · {meta["title"]}', body,
+            body_class='lab' if built else 'lab lab-flow', extra_style=LAB_STYLE,
+            module=('lab/lab.js' if built else ''),
+            head_extra=(NOSCRIPT_STYLE if built else '')))
+
+    def refuse(why, summary):
+        write(lab_body(meta, model, tasks, esc, inline, built=False, why=why), False)
+        return f'lab not built: {summary}'
+
+    if missing:
+        why = ('It needs ' + ', '.join(f'<code>{esc(m)}</code>' for m in missing)
+               + '. <code>make so101-fetch</code> fetches the arm again from the start.')
+        return refuse(why, f'missing {", ".join(missing)}')
+
+    model['teleop'] = {'jog_steps': jog_steps(root), 'speed': 1,
+                       'jog_seconds': JOG_SECONDS, 'home_seconds': HOME_SECONDS}
+    lab = folder / 'lab'
+    meshes = lab / 'meshes'
+    meshes.mkdir(parents=True, exist_ok=True)
+    urdf_dir = (root / VENDOR / profile['description']['urdf']).parent
+    packed, before, after, triangles = {}, 0, 0, 0
+    for link in model['links'].values():
+        for visual in link['visuals']:
+            name = visual.pop('mesh')
+            source = urdf_dir / visual.pop('file')
+            visual['mesh'] = name
+            if name in packed:
+                continue
+            data = source.read_bytes()
+            try:
+                blob, count = pack_stl(data)
+            except (ValueError, struct.error) as error:
+                shutil.rmtree(lab, ignore_errors=True)
+                where = str(source.relative_to(root))
+                return refuse(f'<code>{esc(where)}</code> is not a whole binary STL '
+                              f'({esc(str(error))}). Run <code>make so101-fetch</code> '
+                              f'to fetch the arm again.', f'{where}: {error}')
+            (meshes / f'{name}.bin').write_bytes(blob)
+            packed[name] = f'meshes/{name}.bin'
+            before += len(data)
+            after += len(blob)
+            triangles += count
+    model['meshes'] = packed
+    model['tasks'] = tasks
+    (lab / 'lab.json').write_text(json.dumps(model, separators=(',', ':')))
+
+    vendor = lab / 'three'
+    vendor.mkdir(exist_ok=True)
+    for name in THREE_FILES:
+        text = (root / THREE / name).read_text()
+        # An import map would let `from 'three'` resolve, but it is an
+        # inline script, which the CSP refuses. So the specifier is made
+        # relative instead; three.module.min.js sits beside them.
+        text = text.replace("from 'three';", "from './three.module.min.js';")
+        (vendor / name).write_text(text)
+    notice = root / THREE / 'NOTICE'
+    if notice.exists():
+        shutil.copy(notice, vendor / 'NOTICE')
+    shutil.copy(root / THREE / THREE_LICENSE, vendor / 'LICENSE')
+    # Apache-2.0, section 4: a copy of the licence, the upstream notice, and
+    # a statement of what was changed, beside the changed files. The
+    # upstream NOTICE says the files were fetched unmodified, which was
+    # true of vendor/ and is not true here, so this one says both.
+    so101_notice = urdf_dir / 'NOTICE'
+    upstream = so101_notice.read_text().strip() if so101_notice.exists() else ''
+    (meshes / 'NOTICE').write_text(
+        'SO-ARM100 / SO-101 meshes, as served by the 3VN Robotics course lab\n\n'
+        'The upstream notice, as fetched into vendor/:\n\n'
+        + '\n'.join('    ' + line for line in upstream.splitlines()) + '\n\n'
+        'Changed by 3VN for this directory: each STL that so101.urdf names was\n'
+        'converted by scripts/build_lab.py into the .bin format beside this file.\n'
+        'Vertices are de-duplicated and indexed, and positions are quantised to\n'
+        '16 bits across each part\'s own bounding box, a few micrometres on the\n'
+        'largest part. No geometry is added or removed beyond that rounding. The\n'
+        'URDF is not served; the joints and origins the lab uses are in\n'
+        '../lab.json. The Apache License 2.0 is in LICENSE beside this file.\n')
+    shutil.copy(root / APACHE_LICENSE, meshes / 'LICENSE')
+    shutil.copy(root / LAB_JS, lab / 'lab.js')
+
+    write(lab_body(meta, model, tasks, esc, inline, built=True), True)
+    return (f'lab: {len(packed)} meshes, {triangles:,} triangles, '
+            f'{before / 1e6:.1f} MB of STL packed to {after / 1e6:.1f} MB; '
+            f'{len(tasks)} lessons with tasks')

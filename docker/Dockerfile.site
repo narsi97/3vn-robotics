@@ -10,11 +10,27 @@
 # grew a dependency for this.
 FROM python:3.12-alpine AS build
 RUN pip install --no-cache-dir markdown==3.7 pyyaml==6.0.2
+# bash and curl for the two fetches below.
+RUN apk add --no-cache bash curl
 WORKDIR /src
+# The lab's inputs, fetched first so a docs-only change reuses the layer.
+# fetch_so101.sh pins one upstream commit and checks the URDF's checksum;
+# fetch_lab.sh pins a three.js release and checks every file's. A build
+# that cannot get the pinned bytes fails here, and the site already being
+# served stays up.
+COPY scripts/fetch_so101.sh scripts/fetch_lab.sh ./scripts/
+RUN ./scripts/fetch_so101.sh && ./scripts/fetch_lab.sh
 COPY docs ./docs
 COPY VERSION ./
 COPY course ./course
-COPY scripts/build_site.py ./scripts/
+COPY scripts/build_site.py scripts/build_lab.py ./scripts/
+COPY scripts/lab ./scripts/lab
+# The lab reads the robot from its profile, and its jog steps from the
+# teleop, rather than keeping copies of either.
+COPY src/threevn_robot_description/config/so101_follower.yaml ./src/threevn_robot_description/config/
+COPY src/threevn_control/threevn_control/teleop.py ./src/threevn_control/threevn_control/
+# The Apache License 2.0 text, served beside the repacked SO-101 meshes.
+COPY LICENSE ./
 # Not to run anything: the curriculum is validated against it, so a
 # lesson naming a Make target that does not exist fails this build and
 # the course already being served stays up.
