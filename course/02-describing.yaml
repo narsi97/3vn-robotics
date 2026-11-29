@@ -69,6 +69,26 @@ lessons:
       And "tree" is a real constraint, not a metaphor. A description has
       exactly one root and no loops — which is why a parallel linkage, a
       mechanism with a closed loop in it, cannot be described directly.
+    lab:
+      brief: >-
+        The same six joints as `make view`, in this page, with nothing to
+        install. Predict before you move: every slider stops at its
+        joint's limit.
+      tasks:
+        - do: Turn on **Frames**, or press `f`. Each joint's own axes appear; its axis is the blue one, z.
+          check: {view: frames}
+        - do: Predict which way a positive `shoulder_pan` swings the arm. Then drag it to its upper limit.
+          hint: Look at where its blue axis points before you drag.
+          check: {joint: shoulder_pan, at: upper}
+        - do: Bend the elbow as far as it goes one way.
+          check: {joint: elbow_flex, at: lower}
+        - do: Now as far as it goes the other way. It bends both ways.
+          check: {joint: elbow_flex, at: upper}
+        - do: Roll the wrist to its lower limit. Its range is not symmetric.
+          check: {joint: wrist_roll, at: lower}
+        - do: Drag the jaw's slider open to its upper limit, +100°.
+          hint: 'Its keys stop sooner, at the profile''s `open`, 80°: the teleop never drives the jaw onto its hard stop.'
+          check: {joint: gripper, at: upper}
     steps:
       - do: Print the expanded description and look at its shape.
         run: make urdf 2>/dev/null | head -80
@@ -488,6 +508,21 @@ lessons:
       merges links joined by fixed joints, so a fixed frame such as the tool
       frame may not exist there at all. That does not matter, because TF
       comes from the description, not from Gazebo.
+    lab:
+      brief: >-
+        `tf2_echo base_link gripper_frame_link`, live. The inspector's
+        **tf** view prints what it would, from the same description, as
+        the arm moves.
+      tasks:
+        - do: Open **Inspect**, then its **tf** view, and home the arm with `h` or the **home** button. Read where the tool is.
+          check: {view: tf, did: home, pose: home}
+        - do: Swing `shoulder_pan` positive until the tool is 10 cm to the arm's right, y below −0.10.
+          check: {tool: {y_below: -0.10}}
+        - do: Reach out and down. Put the tool 25 cm or more in front of the base along x, and within 5 cm of the bench.
+          hint: '`shoulder_lift` leans the arm forward; `elbow_flex` and `wrist_flex` bring the tip down.'
+          check: {tool: {x_above: 0.25, z_below: 0.05}}
+        - do: Turn on **Frames** and find the tool frame's axes at the tip of the fixed jaw.
+          check: {view: frames}
     steps:
       - do: Start the viewer, and open **http://localhost:8106/vnc.html**.
         run: make view
@@ -706,6 +741,18 @@ lessons:
       whether the arm can hold *itself* up — that needs masses, lengths and
       gravity. The simulator measures that, and the arm holds every named
       pose inside its derated limit of 1.30 N·m.
+    lab:
+      brief: >-
+        The lab moves every joint no faster than the limit this lesson
+        derives, 4.712 × 0.37 = 1.7434 rad/s, so a long move takes as long
+        in the page as on the arm.
+      tasks:
+        - do: Open **Inspect**, on its **/joint_states** view.
+          check: {view: states}
+        - do: Send the arm to `rest`, the folded pose, with its button under the joints.
+          check: {pose: rest}
+        - do: Now send it `home`, and watch `velocity`. The joint with furthest to go sets the pace, and none passes 1.7434.
+          check: {pose: home, view: states}
     steps:
       - do: Read the datasheet block.
         run: grep -n -A14 "^servos:" src/threevn_robot_description/config/so101_follower.yaml

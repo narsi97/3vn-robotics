@@ -79,6 +79,11 @@ Three constraints come from where this is served -- behind the shared
     (THEME_JS) runs the header's Auto / Light / Dark switch; with it
     blocked the switch is hidden and the system setting decides.
     Styles are inline because `style-src` does allow 'unsafe-inline'.
+    The one page that does need it is the LAB (build_lab.py): a 3D view
+    of the robot cannot be drawn without a script. It is a module served
+    beside the page, with three.js fetched at build time beside it, so
+    the CSP holds; without JavaScript the lab page still lists the
+    joints, their ranges and poses, and the lessons that have tasks.
   * Every page carries noindex, and robots.txt disallows everything.
     Unlisted means unlisted; this is obscurity, not security, exactly as
     projects-for-businesses/README.md says of the client sites.
@@ -96,6 +101,8 @@ import sys
 import urllib.parse
 
 import yaml
+
+import build_lab
 
 #: The reading order for the reference section. Anything in docs/ not
 #: named here is still rendered, under "Everything else" -- so adding a
@@ -746,7 +753,7 @@ h2[id] { scroll-margin-top: 16px; }
 @media (max-width: 340px) {
   .theme label { width: 22px; }
 }
-""".replace('@DARK@', DARK)
+""".replace('@DARK@', DARK) + build_lab.CARD_STYLE
 
 # The 3VN mark: the logo's three strokes and its dot (brand/3vn-mark.svg
 # in the homepage repository), the dot recoloured to follow the theme.
@@ -829,9 +836,9 @@ PAGE = """<!DOCTYPE html>
 <title>{title} — 3VN Robotics</title>
 <style>{style}</style>
 <script src="{theme_js}"></script>
-<script src="{script}" defer></script>
+<script src="{script}" defer></script>{module}{head_extra}
 </head>
-<body>
+<body{body_class}>
 {toggle}<header class="site"><div class="wrap wide">
   <div class="brand"><a href="{home}">{mark}3VN Robotics</a><span class="badge">preview</span></div>
   <nav class="tabs" aria-label="Site">{tabs}</nav>
@@ -1127,6 +1134,9 @@ def validate(stages, root, tags=None, meta=None):
         errors.append('docs/reference.md: reference.html is the reference\'s own '
                       'index, which would overwrite it -- rename the doc')
     targets = make_targets(root)
+    # What a lab task may name: the robot's joints and poses, from its
+    # profile. A checkout without the profile skips that part of the check.
+    lab_facts = build_lab.lab_facts(root)
     seen_ids, seen_terms = {}, {}
     order = {le.get('id'): le.get('index')
              for st in stages for le in (st.get('lessons') or [])}
@@ -1298,6 +1308,20 @@ def validate(stages, root, tags=None, meta=None):
             need(lwhere, lesson,
                  PLANNED_FIELDS if lesson.get('planned') else LESSON_FIELDS)
             check_retired(lwhere, lesson)
+            lab = lesson.get('lab')
+            if lab is not None:
+                errors.extend(build_lab.validate_lab(lwhere, lab, lab_facts))
+                # Its text is lesson text: a Make target it names must
+                # exist and a doc it links must be there, like a step's.
+                texts = [lab.get('brief')] if isinstance(lab, dict) else []
+                lab_tasks = lab.get('tasks') if isinstance(lab, dict) else None
+                for task in lab_tasks if isinstance(lab_tasks, list) else []:
+                    if isinstance(task, dict):
+                        texts += [task.get('do'), task.get('hint')]
+                for text in texts:
+                    if isinstance(text, str):
+                        check_shell(f'{lwhere} lab', code_in(text))
+                        check_markdown(f'{lwhere} lab', text)
             if lid in seen_ids:
                 errors.append(f'{lwhere}: id also used in {seen_ids[lid]}')
             seen_ids[lid] = stage.get('id')
@@ -1607,18 +1631,23 @@ def crumbs(stage):
 # and a long page lists its own sections on the right. All of it is
 # links and <details>, so it needs no script.
 
-def tabs_html(active, course, reference):
+def tabs_html(active, course, reference, lab=None):
     """
-    The header's two halves of the site, the one this page is in marked.
+    The header's two halves of the site, the one this page is in marked,
+    and between them the lab: the course's robot, to drive in the page.
 
-    Each links to its half's front page. NAV_JS, where it runs, points the
-    other one at the page last read there instead.
+    Each half links to its front page. NAV_JS, where it runs, points the
+    other one at the page last read there instead. The lab has no
+    `data-tab`, so NAV_JS leaves it alone: it is one page, not a half.
     """
     out = []
-    for key, label, href in (('course', 'Course', course),
+    for key, label, href in (('course', 'Course', course), ('lab', 'Lab', lab),
                              ('reference', 'Reference', reference)):
+        if href is None:
+            continue
         here = ' aria-current="true"' if key == active else ''
-        out.append(f'<a href="{href}" data-tab="{key}"{here}>{label}</a>')
+        tab = '' if key == 'lab' else f' data-tab="{key}"'
+        out.append(f'<a href="{href}"{tab}{here}>{label}</a>')
     return ''.join(out)
 
 
@@ -1868,7 +1897,8 @@ def course_nav(meta, view, current, ready_total):
     parts.append(stages_nav(view, current))
 
     parts.append('<p class="map-title">Look things up</p><ul class="flat">')
-    for href, label in (('tags/index.html', 'Topics'), ('glossary.html', 'Glossary'),
+    for href, label in (('lab.html', f'Lab: drive the {esc(robot["name"])}'),
+                        ('tags/index.html', 'Topics'), ('glossary.html', 'Glossary'),
                         ('robot.html', f'About the {esc(robot["name"])}'),
                         ('../reference.html', 'Reference docs')):
         link = map_link(href, label, current)
@@ -2024,6 +2054,10 @@ def lesson_page(lesson, sequence, position, vocab, by_id):
             parts.append('</dl>')
         parts.append(pager(sequence, position))
         return '\n'.join(parts)
+
+    if lesson.get('lab'):
+        parts.append(build_lab.lesson_card(lesson, inline,
+                                           lambda t: rewrite_links(render(t))))
 
     parts.append('<h2>Do it</h2><ol class="steps">')
     for step in lesson['steps']:
@@ -2377,6 +2411,7 @@ def index_html(stages, meta, counts, vocab):
                  f'they teach is here, their steps on the {esc(robot["name"])} '
                  f'are not written yet.')
     parts.append(note + '</div>')
+    parts.append(build_lab.lab_callout('lab.html', len(build_lab.lab_lessons(stages))))
 
     parts.append(how_it_works())
     parts.append('<h2>The course</h2>')
@@ -2520,6 +2555,7 @@ def home_html(meta, view, counts):
         f'&rarr;</a><a href="{meta["id"]}/robot.html">About the '
         f'{esc(robot["name"])}</a></p></div></article>',
         '</div>',
+        build_lab.lab_callout(f'{meta["id"]}/lab.html', len(build_lab.lab_lessons(view))),
         f'<h2>What is in it</h2><ol>{stage_list}</ol>',
         how_it_works(),
         '<h2>Reference</h2>',
@@ -2566,7 +2602,8 @@ def build(root, out, stages, meta, tags):
               or os.environ.get('THREEVN_GIT_COMMIT', '')[:7])
     stamp = f'v{version} · {commit or "no commit"} · built {datetime.date.today().isoformat()}'
 
-    def page(title, body, home='index.html', tabs='', side='', label='', toc=''):
+    def page(title, body, home='index.html', tabs='', side='', label='', toc='',
+             body_class='', extra_style='', module='', head_extra=''):
         # A page with a side map is framed: map, page, and -- when the page
         # is long enough to have one -- its outline. Without one (the front
         # page) it is the page alone, at reading width.
@@ -2586,10 +2623,14 @@ def build(root, out, stages, meta, tags):
         # `home` names.
         script = home[:-len('index.html')] + 'nav.js'
         theme_js = home[:-len('index.html')] + 'theme.js'
-        return PAGE.format(title=esc(title), style=STYLE, meta=stamp, body=body,
-                           home=home, mark=MARK, tabs=tabs,
+        return PAGE.format(title=esc(title), style=STYLE + extra_style, meta=stamp,
+                           body=body, home=home, mark=MARK, tabs=tabs,
                            toggle=toggle, menu=menu, wide=wide, script=script,
-                           theme_js=theme_js, theme=THEME_SWITCH)
+                           theme_js=theme_js, theme=THEME_SWITCH,
+                           body_class=f' class="{body_class}"' if body_class else '',
+                           module=(f'\n<script type="module" src="{module}"></script>'
+                                   if module else ''),
+                           head_extra=f'\n{head_extra}' if head_extra else '')
 
     written = [source.name for source in sorted(docs.glob('*.md'))]
     groups = reference_groups(docs, written)
@@ -2604,7 +2645,7 @@ def build(root, out, stages, meta, tags):
             side = reference_nav(groups, meta, name)
         (out / name).write_text(page(
             title, body, tabs=tabs_html(active, meta['id'] + '/index.html',
-                                        'reference.html'),
+                                        'reference.html', meta['id'] + '/lab.html'),
             side=side, label=label, toc=toc))
 
     for position, (name, label, _) in enumerate(order):
@@ -2641,8 +2682,8 @@ def build(root, out, stages, meta, tags):
         html = page(f'{title} · {meta["title"]}',
                     rebase(relink_docs(body, doc_pages), prefix),
                     home=prefix + '../index.html',
-                    tabs=rebase(tabs_html('course', 'index.html', '../reference.html'),
-                                prefix),
+                    tabs=rebase(tabs_html('course', 'index.html', '../reference.html',
+                                          'lab.html'), prefix),
                     side=rebase(course_nav(meta, view, name, counts), prefix),
                     label='Course map', toc=toc)
         path = folder / name
@@ -2666,6 +2707,19 @@ def build(root, out, stages, meta, tags):
     fwrite('glossary.html', 'Glossary', glossary_page(view))
     fwrite('robot.html', meta['robot']['name'], robot_page(meta, view, counts))
     fwrite('index.html', 'The course', index_html(view, meta, counts, vocab))
+
+    # The lab page sits in the course's folder, like a lesson, so its doc
+    # links point up a level the same way, and so do those in the task
+    # text it writes into lab.json for the script to show.
+    def lab_page(title, body, body_class='', extra_style='', module='', head_extra=''):
+        return page(title, relink_docs(body, doc_pages), home='../index.html',
+                    tabs=tabs_html('lab', 'index.html', '../reference.html', 'lab.html'),
+                    body_class=body_class, extra_style=extra_style, module=module,
+                    head_extra=head_extra)
+    print('  ' + build_lab.build_lab(
+        root, folder, view, meta, lab_page, esc,
+        lambda t: relink_docs(inline(t), doc_pages),
+        lambda t: relink_docs(rewrite_links(render(t)), doc_pages)))
 
     # Old addresses keep working. The course was once one copy per robot
     # under site/<robot>/, and before that at the top level. A refresh

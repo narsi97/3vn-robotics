@@ -267,6 +267,24 @@ lessons:
       own. It still has drive keys, for robots with a base. On the SO-101
       they say there is no base, rather than publishing to a topic nobody
       listens to — a silent failure the next lesson shows you how to see.
+    lab:
+      brief: >-
+        The keys of `make drive`, and its rules: a jog adds to the last
+        target, stops at the limit and says so, and the jaw moves in
+        quarters. Click the 3D view first, so the keys go to it.
+      tasks:
+        - do: Press `+` until the step is the largest, 4 of 4.
+          check: {step: 4}
+        - do: Press `1` to select `shoulder_pan`, then hold `.` until it will not go further.
+          check: {joint: shoulder_pan, at: upper}
+        - do: Press `h` to home the arm.
+          check: {did: home, pose: home}
+        - do: Open the jaw with `[`, all four quarters of its travel.
+          check: {joint: gripper, above: 1.39}
+        - do: Press `w`, the drive-forward key.
+          check: {did: no-base}
+        - do: Drive the arm into the bench. The lab colours the part red; the real arm would stall against it.
+          check: {contact: true}
     steps:
       - do: Start the robot if it is not running.
         run: make play

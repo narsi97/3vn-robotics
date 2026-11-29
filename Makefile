@@ -49,7 +49,7 @@ RVIZ    ?= 1
         view mock sim robot stop scenario dash acceptance clean nuke test-ros \
         cad cad-test cad-masses play drive vnc foxglove workspace grasp \
         so101 so101-fetch site site-serve course-check fake-bus watch \
-        terms-check
+        terms-check lab-fetch
 
 help:
 	@echo ""
@@ -70,7 +70,8 @@ help:
 	@echo "  make workspace Where the gripper can reach (PITCH=90 for side-on)"
 	@echo "  make grasp     Grasp the cube and prove it (needs WORLD=grasp_bench)"
 	@echo "  make so101-fetch  Fetch the SO-101's upstream description (once)"
-	@echo "  make site      Render the docs into a static course site"
+	@echo "  make site      Render the docs into a static course site, lab included"
+	@echo "  make lab-fetch Fetch three.js for the lab, pinned (make site does it)"
 	@echo "  make course-check  Validate course/*.yaml without rendering"
 	@echo "  make terms-check   Every glossary term has a keep-or-translate decision"
 	@echo "  make view      RViz + joint sliders            -> $(NOVNC)"
@@ -210,7 +211,26 @@ urdf: up
 # dev container, which has no markdown and does not need one. The
 # curriculum is validated first, and a lesson pointing at a Make target
 # or a doc that does not exist fails the build.
-site:
+# The lab draws the SO-101 from its upstream meshes with three.js, both
+# fetched rather than committed, so the site depends on a file each fetch
+# leaves behind. A fetch runs when its file is missing, or when its script
+# is newer than the file: a pin is bumped by editing the script, so a bump
+# is fetched on the next `make site` without anyone remembering to.
+# fetch_so101.sh writes the URDF last, after every mesh. fetch_lab.sh may
+# find nothing to download, so the file is touched to record the check.
+# See scripts/build_lab.py.
+LAB_INPUTS := vendor/so101/so101.urdf vendor/three/three.module.min.js
+
+vendor/so101/so101.urdf: scripts/fetch_so101.sh
+	@./scripts/fetch_so101.sh
+
+vendor/three/three.module.min.js: scripts/fetch_lab.sh
+	@./scripts/fetch_lab.sh && touch $@
+
+lab-fetch:
+	@./scripts/fetch_lab.sh
+
+site: $(LAB_INPUTS)
 	@docker run --rm -v "$(PWD)":/src -w /src \
 	  -e THREEVN_GIT_COMMIT=$(GIT_COMMIT) python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check markdown==3.7 pyyaml==6.0.2 && \

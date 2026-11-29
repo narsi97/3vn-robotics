@@ -26,6 +26,7 @@ Every lesson has the same shape, so a student learns where to look:
 | check yourself | `quiz` | `q` + `a`; answers fold away in `<details>`, which needs no script |
 | stretch | `exercise` | a `task`, with an optional `hint` and `answer` |
 | going deeper | `read` | docs in `docs/`, linked by their rendered page |
+| try it in the lab | `lab` | optional: a `brief` and `tasks`, each a `do` the browser lab checks with a `check`; see [The lab](#the-lab) |
 
 Plus `minutes`, so stage and course durations are **summed, never
 typed** — the same rule as the robot's inertia tensors.
@@ -51,6 +52,8 @@ looks finished. So before rendering, the generator checks:
 - every doc a lesson links or reads exists in `docs/`
 - lesson ids and glossary terms are unique, and stages are numbered in
   file order
+- every lab task's `check` names a joint, a pose and a step size the
+  robot actually has, read from its profile and the teleop
 
 Every problem is reported at once, not the first. A failure stops
 `make site`, the CI `course` job, and the deploy build — so a broken
@@ -128,12 +131,14 @@ they stay findable without reading as part of the course.
 
 The site is two things, and the header names them: **Course**, which
 you follow in order, and **Reference**, which you look things up in.
+Between them is **Lab**, one page rather than a half: the course's robot,
+to drive in the browser (below).
 Every page sits in a frame of three columns:
 
 - **A map down the left.** On a course page it is the course: every
   stage folds, the stage this page belongs to is open, and this page is
   marked. Planned lessons are greyed (a screen reader hears "planned").
-  Under the stages: topics, glossary, the robot, and the reference. On
+  Under the stages: the lab, topics, glossary, the robot, and the reference. On
   a reference page the map is the reference itself, in the reading
   order of `CURRICULUM` in `scripts/build_site.py`, then any doc it does
   not name, then the decisions, with a link back to the course. The
@@ -199,12 +204,17 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   public, and it may live at a bare domain tomorrow. Per
   `projects-for-businesses/README.md`, each move is meant to be a config
   change rather than a rewrite, so nothing may hardcode the prefix.
-- **Nothing needs JavaScript.** The enforced CSP is
+- **Nothing needs JavaScript, except the lab.** The enforced CSP is
   `script-src 'self'` with no `'unsafe-inline'`, so an inline `<script>`
-  would be blocked, and a file served beside the pages is not. The one
-  such files, `nav.js` and `theme.js`, only make the tabs remember and
-  the theme switch work (above); everything else is links, `<details>`
-  and one checkbox, and works with them blocked. Styles are inline because `style-src` does permit
+  would be blocked, and a file served beside the pages is not. `nav.js`
+  and `theme.js` only make the tabs remember and the theme switch work
+  (above); everything else is links, `<details>` and one checkbox, and
+  works with them blocked. The lab cannot draw a robot without a
+  script, so it is the one page that needs one: an ES module and
+  three.js, both served beside it, so the CSP holds. Without JavaScript
+  the lab page is a plain page: the joints, their ranges and the poses,
+  and the lessons that have tasks, each linking to the lesson where its
+  tasks are written out. Styles are inline because `style-src` does permit
   `'unsafe-inline'`. The server sends `nosniff`, so the files must keep
   arriving as JavaScript: nginx's own MIME types do that.
 - **Two themes.** Paper by day and blueprint by night, following the
@@ -258,3 +268,140 @@ The simulation. Gazebo needs far more than this box has — 1 vCPU and
 `docs/learning-path.md` is honest that the simulation runs on your own
 machine. The site is the reading half of the course. The doing half
 stays local, which is also where the robot is.
+
+The lab is not an exception to that. It is static files, about 3.6 MB,
+and every bit of it runs in the reader's browser: the server only hands
+over a page, a script and some meshes. It is kinematic, not physical,
+and says so.
+
+## The lab
+
+```bash
+make site          # fetches what the lab needs the first time, then builds it
+make site-serve    # http://localhost:8109/robotics-software-engineering/lab.html
+```
+
+The SO-101 in a browser tab, inspired by playgrounds like bambot.org but
+built from this project's own sources, so it teaches the same robot the
+lessons do:
+
+- **Upstream's meshes on upstream's joints.** `scripts/build_lab.py`
+  reads `vendor/so101/so101.urdf` for links, origins, axes and position
+  limits, and packs each STL into an indexed mesh with 16-bit positions:
+  16.1 MB of STL becomes 2.9 MB.
+- **Limits, poses and calibration from the profile.** Speed limits are
+  the datasheet derated, the same arithmetic as `describe.py`, so a long
+  move takes as long in the page as on the arm. The pose buttons are the
+  profile's `poses`. The servo ids, zero counts and directions are the
+  profile's `joints`.
+- **The keys of `make drive`**, and its rules, with its jog steps read
+  out of `teleop.py`: a jog adds to the last target, clamps at the limit
+  and says so, the jaw moves in quarters between the profile's closed
+  and open (not onto its hard stop), and a drive key says there is no
+  base. All but Tab: in a page Tab moves focus, and taking it would
+  trap a keyboard user in the view. A held key or a dragged slider keeps
+  the arm moving, because each new goal is spliced onto the joint's
+  position and speed, as the trajectory controller splices a new
+  trajectory onto the current state.
+- **An inspector** that prints what the real tools would:
+  `ros2 topic echo /joint_states`, `tf2_echo base_link
+  gripper_frame_link`, and the 26-byte SYNC WRITE that
+  `FeetechSystemInterface` puts on the bus every cycle, built as
+  `feetech_protocol.hpp` builds it.
+- **Frames, a joint ring and the bench.** Each joint's own axes; a ring
+  round the selected joint's axis with an arrow the way positive turns;
+  any link driven into the bench turns red.
+- **Record and replay** of the arm's setpoints: the germ of a dataset.
+
+The lab names no joint, limit or pose of its own. Change the profile or
+fetch a newer upstream, and it follows on the next build.
+
+### Lessons give it tasks
+
+A lesson can carry a `lab:` block. Its page then shows a **Try it in the
+lab** card, and `lab.html?task=<lesson id>` opens the lab with the
+lesson's brief and a checklist the page ticks as the arm moves:
+
+```yaml
+    lab:
+      brief: >-
+        The keys of `make drive`, and its rules.
+      tasks:
+        - do: Press `1` to select `shoulder_pan`, then hold `.` until it will not go further.
+          check: {joint: shoulder_pan, at: upper}
+        - do: Press `h` to home the arm.
+          check: {did: home, pose: home}
+```
+
+Tasks are checked **in order**: only the current one can tick, so a
+later task cannot finish itself because the arm happens to start where
+it asks. Every key in a `check` must hold at the same moment, and a
+`did` must happen while its task is the current one (a key pressed in
+the second before the previous task ticked counts too). Once met, a task
+stays met, and progress is kept in `localStorage`. The keys:
+
+| key | holds when |
+|---|---|
+| `joint` + `at: upper` / `lower` | the joint is on that limit |
+| `joint` + `above` / `below` | the joint is past that many radians |
+| `pose` | the arm is in that named pose, and still |
+| `tool` | `x_above` … `z_below`: the tool frame, in metres, in the base frame |
+| `contact: true` | some part of the arm is into the bench |
+| `step` | that teleop step size is selected |
+| `view` | `frames`, `states`, `tf` or `bus` is open |
+| `did` | `home` (the `h` key, or the pose button that sends the arm where `h` does), `jog`, `no-base`, `record` or `replay` has happened |
+
+`make course-check` refuses a check it does not know, a joint or pose the
+profile does not have, a step size the teleop does not have, a number
+that is not one (YAML's `true` and `.nan` included), and, when the
+description has been fetched, an `above` or `below` the joint can never
+pass, so a task cannot ask for something the arm cannot do. Lab text is
+lesson text: a Make target it names or a doc it links is checked like a
+step's. Five lessons have tasks
+so far: *A robot is a tree*, *Frames that save you a day each*, *Limits
+come from the datasheet*, *Drive it yourself* and *The servo is the
+driver*.
+
+### What it is not
+
+It is **kinematic**. Joints move towards their last target at no more
+than their derated speed limit, which is what a position-controlled
+servo does with nothing in its way. There is no gravity, no inertia, no
+load and no contact force: a link in the bench is coloured, not stopped.
+Every lesson card says so, and the steps under it are still the real
+thing.
+
+### How it is built and served
+
+`make site` depends on a file each fetch leaves behind, and runs the
+fetch when that file is missing or older than its script, so bumping a
+pin (an edit to the script) is fetched on the next build.
+`scripts/fetch_so101.sh` pins one upstream commit, checks the URDF's
+checksum, and moves the URDF into place only after every mesh it names,
+so a fetch cut off part-way leaves nothing that looks finished.
+`scripts/fetch_lab.sh` pins three.js r170 and checks the checksum of
+each file it takes, and records the release it fetched, so a changed
+version is downloaded and checked rather than skipped. The build
+rewrites the orbit controls' `from 'three'` to a relative path, because
+an import map is an inline script and the CSP refuses it. The site image
+runs both fetches in its build stage.
+
+Licences travel with the files. `lab/three/` has three.js's own MIT
+`LICENSE` beside the code, and a NOTICE. `lab/meshes/` has the Apache
+License 2.0 (the project's own `LICENSE` is that text) and a NOTICE that
+quotes upstream's and says what was changed for the browser: repacked,
+quantised, nothing else.
+
+A checkout that has not fetched them still builds: the lab page says
+what is missing (every mesh, not only the URDF) and how to get it, and
+nothing else on the site changes. A mesh that is there but cut short is
+reported the same way rather than crashing the build. That is what the
+`course` job in `.github/workflows/ci.yml` builds, since it runs the
+builder without fetching; the course-site workflow runs `make site`,
+which fetches, and builds the whole lab.
+
+Normals are computed in the browser, creased at 30° so printed parts
+keep their edges. three.js has a function for that, `toCreasedNormals`,
+and it took **50 s** on these meshes, measured: CAD exports fan dozens of
+thin triangles round one vertex. The lab's own version, over typed
+arrays and a vertex-to-face index, takes 0.4 s.
