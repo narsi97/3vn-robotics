@@ -24,6 +24,10 @@ let OrbitControls;
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
 const HERE = new URL('./', import.meta.url);
+// The version the page loaded this file with (lab.js?v=...). Everything
+// else in lab/ is fetched with it too, so a cached week-old copy of any
+// one file is never mixed with a new page.
+const V = new URL(import.meta.url).search;
 const lab = $('#lab');
 lab.classList.add('js');
 // In a lesson the lab is one block in the page (`inline`), with that
@@ -73,12 +77,12 @@ async function main() {
     $('#lab-progress-text').textContent = 'Loading the simulation…';
   }
   try {
-    THREE = await import('./three/three.module.min.js');
-    ({ OrbitControls } = await import('./three/OrbitControls.js'));
+    THREE = await import(`./three/three.module.min.js${V}`);
+    ({ OrbitControls } = await import(`./three/OrbitControls.js${V}`));
   } catch (e) {
     throw new Error(`three.js did not load (${e && e.message ? e.message : e}).`);
   }
-  const response = await fetch(new URL('lab.json', HERE));
+  const response = await fetch(new URL(`lab.json${V}`, HERE));
   if (!response.ok) throw new Error('lab.json: HTTP ' + response.status);
   const model = await response.json();
 
@@ -214,7 +218,7 @@ async function main() {
   const geometries = {};
   let loaded = 0;
   await Promise.all(names.map(async (name) => {
-    const res = await fetch(new URL(model.meshes[name], HERE));
+    const res = await fetch(new URL(`${model.meshes[name]}${V}`, HERE));
     if (!res.ok) throw new Error(`${model.meshes[name]}: HTTP ${res.status}`);
     geometries[name] = unpack(await res.arrayBuffer(), name);
     loaded += 1;

@@ -424,6 +424,15 @@ rewrites the orbit controls' `from 'three'` to a relative path, because
 an import map is an inline script and the CSP refuses it. The site image
 runs both fetches in its build stage.
 
+**Served compressed and cached.** The site image's nginx gzips text,
+JSON and the meshes (the first simulation is 3.7 MB raw, about 2.1 MB on
+the wire) and lets browsers keep `lab/` for a week. That is safe only
+because every URL into `lab/` carries `?v=`, a hash of the lab's files
+computed by the build: change anything and every URL changes, so a
+learner never mixes new pages with last week's script. Pages themselves
+are revalidated on each visit, as before. Nothing else is needed from
+the server: the simulation runs in the learner's browser.
+
 Licences travel with the files. `lab/three/` has three.js's own MIT
 `LICENSE` beside the code, and a NOTICE. `lab/meshes/` has the Apache
 License 2.0 (the project's own `LICENSE` is that text) and a NOTICE that

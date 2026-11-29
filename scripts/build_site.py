@@ -2727,7 +2727,8 @@ def build(root, out, stages, meta, tags):
             return ''
         return build_lab.sim_block(lesson, lesson_scenes[lesson['id']], meta, lab_model,
                                    esc, lab_inline, lab_render)
-    sim_page = ({'module': 'lab/lab.js', 'extra_style': build_lab.LAB_STYLE,
+    sim_page = ({'module': f'lab/lab.js?v={lab_model["version"]}',
+                 'extra_style': build_lab.LAB_STYLE,
                  'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
 
     for position, (kind, obj) in enumerate(sequence):

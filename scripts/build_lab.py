@@ -32,6 +32,7 @@ step naming a Make target that does not exist.
 """
 
 import ast
+import hashlib
 import json
 import math
 import numbers
@@ -1154,11 +1155,13 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
         missing.append(APACHE_LICENSE)
     missing = list(dict.fromkeys(missing))
 
+    version = ''  # set once the lab's files are written; see below
+
     def write(body, built):
         (folder / 'lab.html').write_text(page(
             f'Lab · {meta["title"]}', body,
             body_class='lab' if built else 'lab lab-flow', extra_style=LAB_STYLE,
-            module=('lab/lab.js' if built else ''),
+            module=(f'lab/lab.js?v={version}' if built else ''),
             head_extra=(NOSCRIPT_STYLE if built else '')))
 
     def refuse(why, summary):
@@ -1200,7 +1203,23 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
             triangles += count
     model['meshes'] = packed
     model['tasks'] = tasks
-    (lab / 'lab.json').write_text(json.dumps(model, separators=(',', ':')))
+    lab_json = json.dumps(model, separators=(',', ':'))
+    (lab / 'lab.json').write_text(lab_json)
+
+    # One version for all of lab/, from what is in it. The server lets
+    # browsers keep lab/ for a week (docker/Dockerfile.site), and the
+    # names never change, so every URL into lab/ carries ?v=<this>: a
+    # rebuild that changes anything changes every URL, and a reader
+    # never gets new pages with last week's script.
+    digest = hashlib.sha256()
+    for blob in sorted((meshes / f'{name}.bin').read_bytes() for name in packed):
+        digest.update(blob)
+    digest.update(lab_json.encode())
+    digest.update((root / LAB_JS).read_bytes())
+    for name in THREE_FILES:
+        digest.update((root / THREE / name).read_bytes())
+    version = digest.hexdigest()[:10]
+    model['version'] = version
 
     vendor = lab / 'three'
     vendor.mkdir(exist_ok=True)
@@ -1208,8 +1227,9 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
         text = (root / THREE / name).read_text()
         # An import map would let `from 'three'` resolve, but it is an
         # inline script, which the CSP refuses. So the specifier is made
-        # relative instead; three.module.min.js sits beside them.
-        text = text.replace("from 'three';", "from './three.module.min.js';")
+        # relative instead; three.module.min.js sits beside them. It
+        # carries the version too, or the addon would load a second copy.
+        text = text.replace("from 'three';", f"from './three.module.min.js?v={version}';")
         (vendor / name).write_text(text)
     notice = root / THREE / 'NOTICE'
     if notice.exists():
