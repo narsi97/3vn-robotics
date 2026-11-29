@@ -23,6 +23,14 @@ prerequisites:
   - Docker with 8 GB if you can spare it — a simulated camera is the heaviest thing in the course.
   - For the last lesson, a GPU to train on, your own or rented.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: [cube, camera, dataset]
+  caption: >-
+    A world around the arm: a cube to reach for, an overhead camera and what it sees, and recordings kept as a dataset. Whatever would need a trained model is marked planned.
+
 lessons:
   - id: solve-the-arm
     title: Solve the kinematics, and find out what the arm cannot do

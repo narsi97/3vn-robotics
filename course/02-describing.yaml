@@ -18,6 +18,14 @@ outcomes:
 prerequisites:
   - Stage 1 complete — `make setup` and `make test` both pass.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: [sliders, frames, states, tf]
+  caption: >-
+    The arm as a description: drag a joint, turn on its frames, and read its limits and where the tool ends up.
+
 lessons:
   - id: links-and-joints
     title: A robot is a tree

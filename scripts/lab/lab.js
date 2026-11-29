@@ -26,9 +26,15 @@ const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
 const HERE = new URL('./', import.meta.url);
 const lab = $('#lab');
 lab.classList.add('js');
+// In a lesson the lab is one block in the page (`inline`), with that
+// lesson's scene: the features its stage has reached. On the Lab page it
+// is the whole page, with every feature. Either way the page says which.
+const INLINE = lab.classList.contains('inline');
+const SCENE = new Set((lab.dataset.scene || '').split(' ').filter(Boolean));
+const has = (feature) => SCENE.has(feature);
 // A phone or tablet has room for one panel. Close the other now, before
 // the downloads, or the loading line and any error sit under two panels.
-if (window.matchMedia('(max-width: 899px)').matches) {
+if (!INLINE && window.matchMedia('(max-width: 899px)').matches) {
   const extra = document.getElementById(
     new URLSearchParams(location.search).get('task') ? 'p-joints' : 'p-tasks');
   if (extra) extra.hidden = true;
@@ -41,15 +47,31 @@ const fmt = (v, n = 3) => (v >= 0 ? '+' : '') + v.toFixed(n);
 const escHTML = (t) => String(t).replace(/[&<>"]/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-main().catch((error) => {
-  console.error(error);
-  lab.dataset.state = 'error';
-  $('#lab-progress-text').textContent =
-    'The lab could not start: ' + (error && error.message ? error.message : error);
-});
+function start() {
+  main().catch((error) => {
+    console.error(error);
+    lab.dataset.state = 'error';
+    $('#lab-progress-text').textContent =
+      'The simulation could not start: ' + (error && error.message ? error.message : error);
+  });
+}
+// In a lesson, nothing heavy is fetched until the block is nearly on
+// screen: a reader who never scrolls that far downloads only this file.
+if (INLINE && 'IntersectionObserver' in window) {
+  const seen = new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); start(); }
+  }, { rootMargin: '400px 0px' });
+  seen.observe(lab);
+} else {
+  start();
+}
 
 async function main() {
   const progress = $('#lab-progress');
+  if (INLINE) {
+    lab.dataset.state = 'loading';
+    $('#lab-progress-text').textContent = 'Loading the simulation…';
+  }
   try {
     THREE = await import('./three/three.module.min.js');
     ({ OrbitControls } = await import('./three/OrbitControls.js'));
@@ -91,6 +113,29 @@ async function main() {
   controls.minDistance = 0.15;
   controls.maxDistance = 3;
   controls.maxPolarAngle = Math.PI * 0.495;  // stay above the bench
+  // In a lesson the view is inert until it is clicked or focused: the
+  // wheel scrolls the page and a finger pans it, and the keys type as
+  // usual, until the reader means to drive. Clicking outside lets go.
+  let active = !INLINE;
+  controls.enabled = active;
+  const activate = () => {
+    if (active) return;
+    active = true;
+    controls.enabled = true;
+    lab.classList.add('active');
+  };
+  const deactivate = () => {
+    if (!INLINE || !active) return;
+    active = false;
+    controls.enabled = false;
+    lab.classList.remove('active');
+  };
+  if (INLINE) {
+    canvas.addEventListener('pointerdown', activate);
+    canvas.addEventListener('focus', activate);
+    document.addEventListener('pointerdown', (e) => { if (!lab.contains(e.target)) deactivate(); });
+    lab.addEventListener('focusout', (e) => { if (!lab.contains(e.relatedTarget)) deactivate(); });
+  }
 
   const hemi = new THREE.HemisphereLight(0xffffff, 0x8a7f6a, 1.4);
   hemi.position.set(0, 0, 1);
@@ -152,7 +197,7 @@ async function main() {
     camera.aspect = w / h;
     // On a phone the panels are a sheet over the bottom half, so the
     // picture is shifted up to keep the arm in the half that shows.
-    if (phone()) camera.setViewOffset(w, h, 0, Math.round(h * 0.2), w, h);
+    if (phone() && !INLINE) camera.setViewOffset(w, h, 0, Math.round(h * 0.2), w, h);
     else camera.clearViewOffset();
     camera.updateProjectionMatrix();
     if (framed) framed();
@@ -419,7 +464,8 @@ async function main() {
   const events = new Map();
 
   function say(text) { message = text; status(); }
-  function jog(direction) {
+  function jog(direction, n = selected) {
+    selected = n;
     const name = ARM[selected];
     const j = J[name];
     const wanted = target[name] + teleop.jog_steps[speed] * direction;
@@ -466,55 +512,127 @@ async function main() {
     // such as [ and ] on many layouts: those are ours.
     if (event.metaKey || (event.ctrlKey && !event.altKey)) return;
     if (event.altKey && (event.key.length !== 1 || /^[a-z0-9]$/i.test(event.key))) return;
+    if (INLINE && !active) return;
     const el = event.target;
     if (el && (el.isContentEditable || /^(TEXTAREA|SELECT)$/.test(el.tagName) ||
                (el.tagName === 'INPUT' && el.type !== 'range'))) return;
+    const drive = has('teleop');
     const k = event.key;
     let used = true;
     const was = { selected, speed };
     message = '';
-    if (k >= '1' && k <= '9') {
+    if (drive && k >= '1' && k <= '9') {
       const n = Number(k) - 1;
       if (n < ARM.length) selected = n;
       else message = `no joint ${k}: this arm has ${ARM.length}`;
     // Not Tab: `make drive` uses it for the next joint, but in a page it
     // moves focus, and taking it would trap a keyboard user in the view.
-    } else if (k === ',' || k === '<') jog(-1);
-    else if (k === '.' || k === '>') jog(+1);
-    else if (k === '[') jaw(+1);
-    else if (k === ']') jaw(-1);
-    else if (k === '-' || k === '_') speed = Math.max(0, speed - 1);
-    else if (k === '+' || k === '=') speed = Math.min(teleop.jog_steps.length - 1, speed + 1);
-    else if (k === 'h' || k === 'H') goHome();
-    else if (DRIVE.has(k.toLowerCase())) {
-      message = 'no base on this robot: nothing listens on /base_controller/cmd_vel';
-      events.set('no-base', performance.now());
-    } else if (k === 'f' || k === 'F') setFrames(!framesOn);
+    } else if (drive && (k === ',' || k === '<')) jog(-1);
+    else if (drive && (k === '.' || k === '>')) jog(+1);
+    else if (drive && k === '[') jaw(+1);
+    else if (drive && k === ']') jaw(-1);
+    else if (drive && (k === '-' || k === '_')) { speed = Math.max(0, speed - 1); showStep(); }
+    else if (drive && (k === '+' || k === '=')) { speed = Math.min(teleop.jog_steps.length - 1, speed + 1); showStep(); }
+    else if ((drive || has('sliders')) && (k === 'h' || k === 'H')) goHome();
+    else if (drive && DRIVE.has(k.toLowerCase())) noBase();
+    else if (has('frames') && (k === 'f' || k === 'F')) setFrames(!framesOn);
     else if (k === 'v' || k === 'V') resetView();
     else used = false;
     if (used) {
       event.preventDefault();
-      highlight();
-      status();
-      // The status line is not a live region, so say what a key changed.
-      if (selected !== was.selected) {
-        announce(`${ARM[selected]}, ${deg(target[ARM[selected]]).toFixed(0)} degrees`);
-      }
-      if (speed !== was.speed) {
-        announce(`step ${speed + 1} of ${teleop.jog_steps.length}, ` +
-                 `${deg(teleop.jog_steps[speed]).toFixed(1)} degrees a jog`);
-      }
+      after(was);
     }
   });
+  // After a key or a button: redraw, and say what changed, since the
+  // status line is not a live region.
+  function after(was) {
+    highlight();
+    status();
+    if (selected !== was.selected) {
+      announce(`${ARM[selected]}, ${deg(target[ARM[selected]]).toFixed(0)} degrees`);
+    }
+    if (speed !== was.speed) {
+      announce(`step ${speed + 1} of ${teleop.jog_steps.length}, ` +
+               `${deg(teleop.jog_steps[speed]).toFixed(1)} degrees a jog`);
+    }
+  }
+  function noBase() {
+    message = 'no base on this robot: nothing listens on /base_controller/cmd_vel';
+    events.set('no-base', performance.now());
+  }
   canvas.addEventListener('pointerdown', () => canvas.focus());
 
   // ------------------------------------------------------------ the panels
+  // The on-screen teleop. Each button does what its key does, through
+  // the same functions, and repeats while held, as a held key does: one
+  // step at once, then one every REPEAT_EVERY ms after REPEAT_AFTER.
+  const REPEAT_AFTER = 350;
+  const REPEAT_EVERY = 90;
+  function press(fn) {
+    return () => {
+      const was = { selected, speed };
+      message = '';
+      fn();
+      after(was);
+    };
+  }
+  // Every running hold, so leaving the window stops them all: the mouse-up
+  // may land in another tab or app, and a held key stops repeating there too.
+  const heldButtons = new Set();
+  const stopAll = () => { for (const stop of [...heldButtons]) stop(); };
+  window.addEventListener('blur', stopAll);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopAll(); });
+  function holdable(button, act) {
+    button.disabled = false;
+    let timer = null;
+    const stop = () => { clearTimeout(timer); clearInterval(timer); timer = null; heldButtons.delete(stop); };
+    const tick = () => { if (document.hidden || !document.hasFocus()) stop(); else act(); };
+    button.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();  // no text selection, no focus jump, no long-press menu
+      if (button.setPointerCapture) button.setPointerCapture(e.pointerId);
+      stop();
+      act();
+      heldButtons.add(stop);
+      timer = setTimeout(() => { timer = setInterval(tick, REPEAT_EVERY); }, REPEAT_AFTER);
+    });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      button.addEventListener(type, stop);
+    }
+    button.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Enter or Space on a focused button is a click with no pointer: one step.
+    button.addEventListener('click', (e) => { if (e.detail === 0) act(); });
+  }
+  const stepOut = $('#lab-step');
+  const showStep = () => {
+    if (stepOut) {
+      stepOut.textContent = `${speed + 1} of ${teleop.jog_steps.length} · ` +
+                            `${deg(teleop.jog_steps[speed]).toFixed(1)}°`;
+    }
+  };
+  for (const b of $$('[data-speed]')) {
+    const d = Number(b.dataset.speed);
+    holdable(b, press(() => {
+      speed = clamp(speed + d, 0, teleop.jog_steps.length - 1);
+      showStep();
+    }));
+  }
+  for (const b of $$('[data-base]')) holdable(b, press(noBase));
+  showStep();
+
   const rows = {};
-  for (const tr of $$('.joints tr[data-joint]')) {
-    const name = tr.dataset.joint;
-    const input = $('input', tr);
+  for (const el of $$('.jrow[data-joint]')) {
+    const name = el.dataset.joint;
+    const input = $('input', el);
     input.disabled = false;
-    rows[name] = { tr, input, deg: $('.deg', tr) };
+    rows[name] = { el, input, deg: $('.deg', el) };
+    for (const b of $$('[data-jog]', el)) {
+      const d = Number(b.dataset.jog);
+      holdable(b, press(() => {
+        if (name === GRIP) jaw(d);
+        else jog(d, ARM.indexOf(name));
+      }));
+    }
     input.addEventListener('input', () => {
       const value = Number(input.value);
       if (name === GRIP) {
@@ -527,12 +645,13 @@ async function main() {
       input.dataset.held = '1';
     });
     input.addEventListener('change', () => { delete input.dataset.held; });
-    $('td', tr).addEventListener('click', () => {
-      const n = ARM.indexOf(name);
-      if (n >= 0) { selected = n; highlight(); status(); }
-    });
-    tr.addEventListener('pointerenter', () => highlight(name));
-    tr.addEventListener('pointerleave', () => highlight(null));
+    const pick = $('[data-select]', el);
+    if (pick) {
+      pick.disabled = false;
+      pick.addEventListener('click', press(() => { selected = Number(pick.dataset.select); }));
+    }
+    el.addEventListener('pointerenter', () => highlight(name));
+    el.addEventListener('pointerleave', () => highlight(null));
   }
   for (const button of $$('[data-pose]')) {
     button.disabled = false;
@@ -551,7 +670,7 @@ async function main() {
     const lit = hovered || ARM[selected];
     const glow = accent();
     for (const name of ALL) {
-      J[name].ring.visible = name === lit;
+      J[name].ring.visible = name === lit && (has('teleop') || has('sliders'));
       for (const m of J[name].ring.children) m.material.color.copy(glow);
     }
     for (const [name, meshes] of Object.entries(linkMeshes)) {
@@ -562,7 +681,9 @@ async function main() {
       }
     }
     for (const [name, row] of Object.entries(rows)) {
-      row.tr.classList.toggle('sel', name === ARM[selected]);
+      row.el.classList.toggle('sel', name === ARM[selected]);
+      const pick = $('[data-select]', row.el);
+      if (pick) pick.setAttribute('aria-pressed', String(name === ARM[selected]));
     }
     dirty = true;
   }
@@ -574,7 +695,7 @@ async function main() {
     if (!panel) return;
     panel.hidden = on === undefined ? !panel.hidden : !on;
     // A phone has room for one panel at a time: opening one closes the rest.
-    if (!panel.hidden && phone()) {
+    if (!panel.hidden && (phone() || INLINE)) {
       for (const other of $$('.panel[id]')) if (other !== panel && !other.hidden) toggle(other.id, false);
     }
     for (const b of $$(`[data-toggle="${id}"]`)) b.setAttribute('aria-pressed', String(!panel.hidden));
@@ -583,7 +704,7 @@ async function main() {
   for (const b of $$('[data-toggle]')) b.addEventListener('click', () => toggle(b.dataset.toggle));
   for (const b of $$('[data-close]')) b.addEventListener('click', () => toggle(b.dataset.close, false));
   // A phone has room for one panel: start with the task, or the joints.
-  if (phone()) {
+  if (phone() && !INLINE) {
     toggle(new URLSearchParams(location.search).get('task') ? 'p-joints' : 'p-tasks', false);
   }
 
@@ -592,11 +713,74 @@ async function main() {
   function setFrames(on) {
     framesOn = on;
     for (const f of frames) f.visible = on;
-    framesButton.setAttribute('aria-pressed', String(on));
+    if (framesButton) framesButton.setAttribute('aria-pressed', String(on));
     dirty = true;
   }
-  framesButton.addEventListener('click', () => setFrames(!framesOn));
+  if (framesButton) framesButton.addEventListener('click', () => setFrames(!framesOn));
   $('[data-reset]').addEventListener('click', resetView);
+
+  // ------------------------------------------------- the world, stage 6
+  // A cube on the bench, where the arm can reach it, and an overhead
+  // camera looking down at both, its picture inset in the view. Real
+  // geometry and a real render: what a model would do with the picture
+  // is the planned part, and the dataset view says so.
+  const accentColour = () => new THREE.Color(getComputedStyle(document.documentElement)
+                                               .getPropertyValue('--accent').trim() || '#8ab4ff');
+  let cube = null;
+  if (has('cube')) {
+    cube = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.03),
+                          new THREE.MeshStandardMaterial({ color: 0xe4572e, roughness: 0.5 }));
+    cube.position.set(0.24, 0.1, 0.015);
+    cube.castShadow = true;
+    cube.receiveShadow = true;
+    scene.add(cube);
+  }
+  let overhead = null;
+  let overheadHelper = null;
+  let cameraOn = false;
+  let cameraLabel = null;
+  const cameraButton = $('[data-camera]');
+  if (has('camera')) {
+    overhead = new THREE.PerspectiveCamera(58, 4 / 3, 0.05, 0.66);
+    overhead.position.set(0.2, 0, 0.62);
+    overhead.up.set(1, 0, 0);  // the top of its picture is the arm's forward
+    overhead.lookAt(0.2, 0, 0);
+    overhead.updateMatrixWorld(true);
+    overheadHelper = new THREE.CameraHelper(overhead);
+    // Its frustum, quietly: where it looks, not a second thing to look at.
+    const quiet = accentColour();
+    overheadHelper.setColors(quiet, quiet, quiet, quiet, quiet);
+    overheadHelper.material.transparent = true;
+    overheadHelper.material.opacity = 0.35;
+    scene.add(overheadHelper);
+    cameraLabel = document.createElement('div');
+    cameraLabel.className = 'cam-label';
+    cameraLabel.setAttribute('aria-hidden', 'true');
+    cameraLabel.textContent = 'overhead camera';
+    host.parentElement.appendChild(cameraLabel);
+    // On in a lesson, where the world is the point; off on the Lab page,
+    // where its picture would sit over the arm. The button turns it on.
+    cameraOn = INLINE;
+  }
+  function setCamera(on) {
+    cameraOn = on && !!overhead;
+    if (cameraButton) cameraButton.setAttribute('aria-pressed', String(cameraOn));
+    if (cameraLabel) cameraLabel.hidden = !cameraOn;
+    dirty = true;
+  }
+  if (cameraButton) cameraButton.addEventListener('click', () => setCamera(!cameraOn));
+  setCamera(cameraOn);
+  // Where the inset goes, in CSS pixels from the bottom left, as three.js
+  // counts: bottom right in a lesson; top centre on the Lab page, where
+  // the panels own the sides.
+  function insetBox() {
+    const w = host.clientWidth;
+    const h = host.clientHeight;
+    const iw = Math.round(Math.max(150, Math.min(320, w * (INLINE ? 0.3 : 0.22))));
+    const ih = Math.round((iw * 3) / 4);
+    return INLINE ? { x: w - iw - 10, y: 10, w: iw, h: ih }
+                  : { x: Math.round((w - iw) / 2), y: h - ih - 64, w: iw, h: ih };
+  }
 
   // Record and replay: the arm's setpoints, sampled as they happen. The
   // germ of a dataset, which Tier 6 records from the real arm.
@@ -604,7 +788,7 @@ async function main() {
   let recorded = null;
   const recButton = $('[data-record]');
   const playButton = $('[data-replay]');
-  recButton.addEventListener('click', () => {
+  if (recButton) recButton.addEventListener('click', () => {
     if (recording) {
       recorded = recording.length > 1 ? recording : null;
       const seconds = recorded ? recorded[recorded.length - 1].t : 0;
@@ -620,7 +804,7 @@ async function main() {
       say('recording: move the arm, then press Record again');
     }
   });
-  playButton.addEventListener('click', () => {
+  if (playButton) playButton.addEventListener('click', () => {
     if (!recorded) return;
     // Drive to where the recording starts, at the speed limit, rather
     // than jump there: the real arm could not jump either.
@@ -635,7 +819,9 @@ async function main() {
   });
 
   // ----------------------------------------------------------- inspector
-  let pane = 'states';
+  const firstPane = $('.itabs [data-pane]');
+  let pane = firstPane ? firstPane.dataset.pane : 'states';
+  const inspectOpen = () => { const p = $('#p-inspect'); return !!p && !p.hidden; };
   for (const b of $$('.itabs [data-pane]')) {
     b.addEventListener('click', () => {
       pane = b.dataset.pane;
@@ -660,7 +846,7 @@ async function main() {
 
   const span = (cls, text) => `<span class="${cls}">${text}</span>`;
   function inspect(force) {
-    if (!force && $('#p-inspect').hidden) return;
+    if (!$('#p-inspect') || (!force && !inspectOpen())) return;
     const t = (performance.now() - started) / 1000;
     if (pane === 'states') {
       const sec = Math.floor(t);
@@ -687,10 +873,27 @@ async function main() {
         `- ${span('k', 'Rotation:')} in Quaternion ${v([q.x, q.y, q.z, q.w])}`,
         `- ${span('k', 'Rotation:')} in RPY (radian) ${v(r)}`,
         `- ${span('k', 'Rotation:')} in RPY (degree) ${v(r.map(deg))}`,
+        ...(cube ? (() => {
+          const base = links[model.arm.base_frame].matrixWorld.clone().invert();
+          const c = cube.position.clone().applyMatrix4(base);
+          return ['', span('c', `the cube, in ${model.arm.base_frame}:`),
+                  `- ${span('k', 'Translation:')} ${v([c.x, c.y, c.z])}`,
+                  `- ${span('k', 'tool to cube:')} ${span('n', c.distanceTo(p).toFixed(3))} m`];
+        })() : []),
       ].join('\n');
       inote.innerHTML = `Where the tool frame, <code>${model.arm.tool_frame}</code>, is ` +
         `in <code>${model.arm.base_frame}</code>: metres, x forward, z up. Turn on ` +
         `Frames to see it, and every joint's own axes.`;
+    } else if (pane === 'dataset') {
+      ipane.innerHTML = datasetText();
+      inote.innerHTML = 'Your last recording, as the rows of one episode, resampled ' +
+        'to 30 frames a second: what the dataset lesson\'s collector writes, with the ' +
+        'camera\'s picture beside each row. In the browser the pictures are not kept. ' +
+        '<b>Planned:</b> a policy that turns rows like these back into motion; it waits ' +
+        'on the model in <em>Learn from demonstration</em>.' +
+        (recorded ? ' <button class="chip" data-download>Download the episode (JSON)</button>' : '');
+      const dl = $('[data-download]', inote);
+      if (dl) dl.addEventListener('click', downloadEpisode);
     } else {
       // What FeetechSystemInterface would put on the bus this cycle: one
       // SYNC WRITE of every goal, built exactly as feetech_protocol.hpp
@@ -742,11 +945,60 @@ async function main() {
     }
   }
 
+  // The last recording as dataset rows: frame, timestamp, the joint
+  // positions (the observation and, for a teleop, the action), and the
+  // camera frame each row would carry.
+  const FPS = 30;
+  function episodeRows() {
+    if (!recorded || recorded.length < 2) return [];
+    const rows = [];
+    const end = recorded[recorded.length - 1].t;
+    let i = 0;
+    for (let f = 0; f * (1 / FPS) <= end - recorded[0].t + 1e-9; f += 1) {
+      const t = recorded[0].t + f / FPS;
+      while (i < recorded.length - 2 && recorded[i + 1].t <= t) i += 1;
+      const a = recorded[i];
+      const b = recorded[i + 1];
+      const k = b.t > a.t ? clamp((t - a.t) / (b.t - a.t), 0, 1) : 0;
+      rows.push({ frame_index: f, timestamp: +(f / FPS).toFixed(4),
+                  state: a.q.map((v, n) => +(v + (b.q[n] - v) * k).toFixed(4)) });
+    }
+    return rows;
+  }
+  function datasetText() {
+    const rows = episodeRows();
+    if (!rows.length) {
+      return span('c', 'No recording yet.') + '\n\nPress Record, move the arm, and press ' +
+        'Record again:\nthe episode appears here, one row a frame.';
+    }
+    const line = (r) => `${String(r.frame_index).padStart(5)}  ${r.timestamp.toFixed(3).padStart(7)}  ` +
+      `[${r.state.map((v) => fmt(v, 2)).join(' ')}]` + (has('camera') ? `  image ${String(r.frame_index).padStart(6, '0')}` : '');
+    const head = rows.length > 8 ? [...rows.slice(0, 5).map(line), span('c', '  …'), ...rows.slice(-2).map(line)]
+                                 : rows.map(line);
+    return [span('c', `episode 0 · ${rows.length} frames · ${FPS} fps · ${rows[rows.length - 1].timestamp.toFixed(1)} s`),
+            span('c', `joints: ${ALL.join(', ')}`), '',
+            span('k', 'frame  time (s)  observation.state (rad)'), ...head].join('\n');
+  }
+  function downloadEpisode() {
+    const rows = episodeRows();
+    const data = { robot: model.profile, fps: FPS, joints: ALL, episode_index: 0,
+                   frames: rows.map((r) => ({ ...r, action: r.state })) };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'so101_episode_000.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   // ---------------------------------------------------------- status line
   const statusEl = $('#lab-status');
   const announcer = $('#lab-announce');
   let shown = '';
-  let heard = '';
+  let heardMessage = '';
+  let heardBench = '';
   // A screen reader hears messages, a contact and finished tasks, once
   // each: not the status line, which changes with every key.
   let pending = [];
@@ -767,17 +1019,23 @@ async function main() {
     const bench = touching.size ? `into the bench: ${[...touching].join(', ')}` : '';
     let note = message ? `  <span class="${/limit|no base|no joint|jaw/.test(message) ? 'warn' : ''}">${message}</span>` : '';
     if (bench) note += `  <span class="bad">${bench}</span>`;
-    const html = `speed ${speed + 1}/${teleop.jog_steps.length} (jog ${jogDeg} deg)  |  ` +
-      `<b>${name}</b> ${angle >= 0 ? '+' : ''}${angle.toFixed(1)} deg${note}`;
+    // The teleop's line where there is a teleop; elsewhere only what is
+    // worth saying, and nothing (an empty line hides) when there is none.
+    const html = has('teleop')
+      ? `speed ${speed + 1}/${teleop.jog_steps.length} (jog ${jogDeg} deg)  |  ` +
+        `<b>${name}</b> ${angle >= 0 ? '+' : ''}${angle.toFixed(1)} deg${note}`
+      : note.trim();
     if (html !== shown) { statusEl.innerHTML = html; shown = html; }
-    const spoken = [message, bench].filter(Boolean).join('. ');
-    if (spoken !== heard) { if (spoken) announce(spoken); heard = spoken; }
+    // Each said once, when it changes: a contact starting must not repeat
+    // the limit message that came before it.
+    if (message !== heardMessage) { if (message) announce(message); heardMessage = message; }
+    if (bench !== heardBench) { if (bench) announce(bench); heardBench = bench; }
   }
   status();
 
   // ---------------------------------------------------------------- tasks
   const tasks = model.tasks || {};
-  const want = new URLSearchParams(location.search).get('task');
+  const want = lab.dataset.task || new URLSearchParams(location.search).get('task');
   const lesson = want && tasks[want] ? tasks[want] : null;
   const storeKey = (id) => `3vn-lab:${id}`;
   const store = (() => {
@@ -815,10 +1073,11 @@ async function main() {
     const ids = Object.keys(tasks);
     const next = ids[ids.indexOf(want) + 1];
     const first = lesson.tasks.findIndex((_, i) => !done.has(i));
-    body.innerHTML =
+    // In a lesson the title and the brief are already on the page above.
+    body.innerHTML = (INLINE ? '' :
       `<p class="taskhead"><a href="${lesson.href}">${escHTML(lesson.title)}</a></p>` +
       `<p class="sub" style="margin:0 0 8px">${escHTML(lesson.stage)} &middot; ` +
-      `<a href="${lesson.href}">back to the lesson</a></p>` + lesson.brief +
+      `<a href="${lesson.href}">back to the lesson</a></p>` + lesson.brief) +
       `<div class="meter2"><span style="width:${(100 * done.size) / lesson.tasks.length}%"></span></div>` +
       `<p class="sub" style="margin:0">${done.size} of ${lesson.tasks.length} done</p>` +
       '<ol class="tasklist">' + lesson.tasks.map((task, i) =>
@@ -826,11 +1085,13 @@ async function main() {
         (task.hint && i === first ? `<span class="hint">${task.hint}</span>` : '') + '</li>').join('') +
       '</ol>' +
       (done.size === lesson.tasks.length
-        ? `<div class="done-banner"><b>All done.</b> <a href="${lesson.href}">Back to the lesson</a>` +
-          (next ? `, or on to <a href="lab.html?task=${next}">${escHTML(tasks[next].title)}</a>` : '') + '.</div>'
+        ? (INLINE
+          ? '<div class="done-banner"><b>All done.</b> Now the steps below, on the real stack.</div>'
+          : `<div class="done-banner"><b>All done.</b> <a href="${lesson.href}">Back to the lesson</a>` +
+            (next ? `, or on to <a href="lab.html?task=${next}">${escHTML(tasks[next].title)}</a>` : '') + '.</div>')
         : '') +
-      `<p class="sub"><a href="lab.html">Every lesson with tasks</a>` +
-      (done.size ? ' &middot; <a href="#" data-reset-tasks>start again</a>' : '') + '</p>';
+      `<p class="sub">${INLINE ? '' : '<a href="lab.html">Every lesson with tasks</a>'}` +
+      (done.size ? `${INLINE ? '' : ' &middot; '}<a href="#" data-reset-tasks>start again</a>` : '') + '</p>';
     const reset = $('[data-reset-tasks]', body);
     if (reset) {
       reset.addEventListener('click', (e) => {
@@ -842,7 +1103,7 @@ async function main() {
       });
     }
   }
-  if (lesson) {
+  if (lesson && !INLINE) {
     $('#h-tasks').textContent = 'Lab task';
     document.title = `${lesson.title} · Lab`;
   }
@@ -871,7 +1132,7 @@ async function main() {
     if ('step' in check && speed + 1 !== check.step) return false;
     if (check.view === 'frames' && !framesOn) return false;
     if (check.view && check.view !== 'frames' &&
-        ($('#p-inspect').hidden || pane !== check.view)) return false;
+        (!inspectOpen() || pane !== check.view)) return false;
     if (check.did && !events.has(check.did)) return false;
     return true;
   }
@@ -925,8 +1186,10 @@ async function main() {
     if (slow > 0.1) {  // ten times a second is plenty for numbers and checks
       slow = 0;
       const now_touching = new Set();
-      for (const [name, pts] of Object.entries(samples)) {
-        if (lowest(links[name], pts) < -0.001) now_touching.add(name);
+      if (has('bench')) {
+        for (const [name, pts] of Object.entries(samples)) {
+          if (lowest(links[name], pts) < -0.001) now_touching.add(name);
+        }
       }
       const changed = now_touching.size !== touching.size ||
                       [...now_touching].some((n) => !touching.has(n));
@@ -947,6 +1210,27 @@ async function main() {
     }
     if (dirty) {
       renderer.render(scene, camera);
+      if (cameraOn) {
+        // The camera's own picture, in its corner, with its frustum
+        // hidden so it does not see its own outline.
+        const box = insetBox();
+        renderer.setScissorTest(true);
+        renderer.setScissor(box.x, box.y, box.w, box.h);
+        renderer.setViewport(box.x, box.y, box.w, box.h);
+        renderer.setClearColor(scene.fog ? scene.fog.color : 0x000000, 1);
+        renderer.clear();
+        overheadHelper.visible = false;
+        renderer.render(scene, overhead);
+        overheadHelper.visible = true;
+        renderer.setClearColor(0x000000, 0);
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, host.clientWidth, host.clientHeight);
+        if (cameraLabel) {
+          const b = insetBox();
+          Object.assign(cameraLabel.style, { left: `${b.x}px`, bottom: `${b.y}px`,
+                                             width: `${b.w}px`, height: `${b.h}px` });
+        }
+      }
       dirty = false;
     }
     requestAnimationFrame(frame);

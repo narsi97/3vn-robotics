@@ -19,6 +19,14 @@ prerequisites:
   - Stage 2 complete.
   - Docker given at least 6 GB of memory — Gazebo is the first thing in the course that needs it.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: [teleop, bench, record]
+  caption: >-
+    The arm under a controller: the keys and buttons of `make drive`, limits that clamp, a bench it can hit, and a recording of what you did.
+
 lessons:
   - id: headless-by-default
     title: A simulator that runs in CI
@@ -271,17 +279,18 @@ lessons:
       brief: >-
         The keys of `make drive`, and its rules: a jog adds to the last
         target, stops at the limit and says so, and the jaw moves in
-        quarters. Click the 3D view first, so the keys go to it.
+        quarters. Click the 3D view first, so the keys go to it. On a
+        touch screen, the buttons in the joints panel are the same keys.
       tasks:
-        - do: Press `+` until the step is the largest, 4 of 4.
+        - do: Press `+` (or the step's **+** button) until the step is the largest, 4 of 4.
           check: {step: 4}
-        - do: Press `1` to select `shoulder_pan`, then hold `.` until it will not go further.
+        - do: Press `1` to select `shoulder_pan`, then hold `.` (or hold its **+** button) until it will not go further.
           check: {joint: shoulder_pan, at: upper}
-        - do: Press `h` to home the arm.
+        - do: Press `h` (or the **home** button) to home the arm.
           check: {did: home, pose: home}
-        - do: Open the jaw with `[`, all four quarters of its travel.
+        - do: Open the jaw with `[` (or the jaw's **+** button), all four quarters of its travel.
           check: {joint: gripper, above: 1.39}
-        - do: Press `w`, the drive-forward key.
+        - do: Press `w`, the drive-forward key (or the base's **▲** button).
           check: {did: no-base}
         - do: Drive the arm into the bench. The lab colours the part red; the real arm would stall against it.
           check: {contact: true}

@@ -23,6 +23,14 @@ prerequisites:
   - Tier 4 complete.
   - No hardware. Everything here runs on a laptop; where a step would need a device, the lesson says so.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: [bus]
+  caption: >-
+    The arm as six servos: every move becomes the packet the hardware interface writes to the bus.
+
 lessons:
   - id: the-servo-is-the-driver
     title: The servo is the driver

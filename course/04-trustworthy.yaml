@@ -26,6 +26,14 @@ prerequisites:
   - Stage 3 complete — you have run `make test`, `make mock` and `make sim`.
   - A GitHub account for the CI lessons, and your own copy of the repository to push to.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: []
+  caption: >-
+    The same arm as the stage before. This stage makes the software around it trustworthy, so the simulation stays as it was.
+
 lessons:
   - id: test-layers
     title: Four layers of test, and what each is for

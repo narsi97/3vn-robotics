@@ -19,6 +19,14 @@ prerequisites:
   - Docker Desktop (or Docker Engine on Linux) with at least 6 GB of memory and about 10 GB of free disk.
   - Comfort with a terminal, Git and Make. No ROS and no robotics experience needed.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: []
+  caption: >-
+    The robot this course builds up, to turn and look at from any side. This stage builds the environment it runs in; its joints arrive in the next.
+
 lessons:
   - id: docker-and-nothing-else
     title: Docker, and nothing else

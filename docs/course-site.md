@@ -278,12 +278,45 @@ and says so.
 
 ```bash
 make site          # fetches what the lab needs the first time, then builds it
-make site-serve    # http://localhost:8109/robotics-software-engineering/lab.html
+make site-serve    # http://localhost:8109/robotics-software-engineering/
 ```
 
-The SO-101 in a browser tab, inspired by playgrounds like bambot.org but
+The SO-101 in the browser, inspired by playgrounds like bambot.org but
 built from this project's own sources, so it teaches the same robot the
-lessons do:
+lessons do. It is not a page off to one side: **every lesson has its
+simulation inline**, under "In the simulation", between the reasoning
+and the steps. The **Lab** tab is the same simulation with everything
+on, for free play.
+
+### The world grows with the course
+
+Each stage file has a `scene:` block: the features its lessons'
+simulations add, and a caption for lessons with nothing to tick off.
+A stage keeps everything the stages before it showed:
+
+| stage | adds |
+|---|---|
+| 1 Your environment | nothing: the arm, to turn and look at |
+| 2 Describing a robot | `sliders` (and the named poses), `frames`, the `states` and `tf` views |
+| 3 Making it move | `teleop` (keys and buttons), `bench` contact, `record` and replay |
+| 4 Make it trustworthy | nothing new |
+| 5 Make it real | the servo `bus` view |
+| 6 Make it capable | a `cube` on the bench, an overhead `camera` and its picture, the `dataset` view |
+
+A lesson can add more with `lab: scene: [...]`. `make course-check`
+refuses a task that needs a feature its lesson's scene does not have
+yet, so a stage-2 lesson cannot ask for the teleop. Stage 6's later
+lessons are planned: their scene is real (the cube, the camera's
+render, a recording as 30 fps episode rows you can download), and what
+would need a trained model says it is planned rather than pretending.
+
+In a lesson the block costs nothing until it is needed: `lab.js` is
+small, and three.js and the meshes are fetched only when the block
+nears the screen. It is inert until clicked into, so the wheel scrolls
+the page and the keys type as usual while the reader reads; clicking
+outside lets go.
+
+What is in it:
 
 - **Upstream's meshes on upstream's joints.** `scripts/build_lab.py`
   reads `vendor/so101/so101.urdf` for links, origins, axes and position
@@ -299,7 +332,12 @@ lessons do:
   and says so, the jaw moves in quarters between the profile's closed
   and open (not onto its hard stop), and a drive key says there is no
   base. All but Tab: in a page Tab moves focus, and taking it would
-  trap a keyboard user in the view. A held key or a dragged slider keeps
+  trap a keyboard user in the view. **The same teleop as buttons**, for
+  a touch screen or a mouse: − and + beside each joint's slider (the
+  jaw's open and close it in quarters), a step control, and a base pad
+  that says there is no base. They call the same functions as the keys
+  and repeat while held, as a held key does, so every task can be done
+  without a keyboard. A held key or a dragged slider keeps
   the arm moving, because each new goal is spliced onto the joint's
   position and speed, as the trajectory controller splices a new
   trajectory onto the current state.

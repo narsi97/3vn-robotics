@@ -80,7 +80,92 @@ CHECK_KEYS = {
     'view': 'frames, states, tf or bus: that view is open',
     'did': 'home, jog, no-base, record or replay: it happened',
 }
-VIEWS = ('frames', 'states', 'tf', 'bus')
+VIEWS = ('frames', 'states', 'tf', 'bus', 'dataset')
+
+#: What a lesson's simulation can show. A stage's `scene: adds:` names the
+#: ones it introduces, and every later stage keeps them, so the world
+#: around the arm grows with the course. The Lab tab shows all of them.
+FEATURES = {
+    'sliders': 'the joints panel: a slider and an angle per joint, and the named poses',
+    'frames': 'each joint\'s own axes, and the ring on the selected joint',
+    'states': 'the inspector\'s /joint_states view',
+    'tf': 'the inspector\'s tf view, the tool frame in the base frame',
+    'teleop': 'the keys of make drive, and the same as buttons: jog, step, base',
+    'bench': 'contact with the bench, shown in red',
+    'record': 'record and replay of the arm\'s setpoints',
+    'bus': 'the inspector\'s servo bus view, the packet on the wire',
+    'cube': 'a cube on the bench to reach for',
+    'camera': 'an overhead camera, and its picture inset in the view',
+    'dataset': 'the inspector\'s dataset view: a recording as episode rows',
+}
+INSPECTOR = ('states', 'tf', 'bus', 'dataset')
+
+
+def task_needs(check):
+    """
+    The features a check needs from its lesson's scene, as alternatives:
+    a list of tuples, each met by any one feature in it.
+    """
+    needs = []
+    if any(k in check for k in ('joint', 'tool')):
+        needs.append(('sliders', 'teleop'))
+    if 'pose' in check:
+        needs.append(('sliders',))
+    if 'contact' in check:
+        needs.append(('bench',))
+    if 'step' in check:
+        needs.append(('teleop',))
+    view = check.get('view')
+    if isinstance(view, str) and view in VIEWS:
+        needs.append((view,))
+    did = check.get('did')
+    if did == 'home':
+        needs.append(('sliders',))
+    elif did in ('jog', 'no-base'):
+        needs.append(('teleop',))
+    elif did in ('record', 'replay'):
+        needs.append(('record',))
+    return needs
+
+
+def validate_scene(where, scene):
+    """Problems with a stage's `scene:` block."""
+    if not isinstance(scene, dict):
+        return [f'{where}: `scene` is a mapping with `adds` and `caption`']
+    errors = []
+    adds = scene.get('adds', [])
+    if not isinstance(adds, list):
+        errors.append(f'{where}: scene `adds` is a list of features')
+        adds = []
+    for name in adds:
+        if name not in FEATURES:
+            errors.append(f'{where}: scene feature {name!r} is not one the lab has '
+                          f'(it has: {", ".join(FEATURES)})')
+    if not isinstance(scene.get('caption'), str) or not scene['caption'].strip():
+        errors.append(f'{where}: scene has no `caption`, which a lesson without '
+                      f'tasks shows under its simulation')
+    return errors
+
+
+def scenes(view):
+    """
+    Every lesson's scene, as {lesson id: (features, caption)}: what the
+    stages up to and including its own have added, plus what the lesson's
+    own `lab: scene:` adds. The caption is its stage's, or the nearest
+    earlier stage's that has one.
+    """
+    have, caption, out = [], '', {}
+    for stage in view:
+        scene = stage.get('scene') if isinstance(stage.get('scene'), dict) else {}
+        for name in scene.get('adds') or []:
+            if name in FEATURES and name not in have:
+                have.append(name)
+        caption = scene.get('caption') or caption
+        for lesson in stage['lessons']:
+            own = (lesson.get('lab') or {}).get('scene') if isinstance(lesson.get('lab'), dict) else None
+            extra = [n for n in (own or []) if n in FEATURES and n not in have]
+            out[lesson['id']] = (have + extra, caption)
+    return out
 EVENTS = ('home', 'jog', 'no-base', 'record', 'replay')
 TOOL_KEYS = ('x_above', 'x_below', 'y_above', 'y_below', 'z_above', 'z_below')
 
@@ -324,14 +409,29 @@ def _number(value):
             and math.isfinite(value))
 
 
-def validate_lab(where, lab, facts):
-    """Every problem with one lesson's `lab:` block, as strings."""
+def validate_lab(where, lab, facts, scene=None):
+    """
+    Every problem with one lesson's `lab:` block, as strings. `scene` is
+    the features the lesson's simulation has, when known: a task may not
+    ask for one it lacks.
+    """
     errors = []
     steps = (facts or {}).get('steps')
     if not isinstance(lab, dict):
         return [f'{where}: `lab` must be a mapping with `brief` and `tasks`']
     if not lab.get('brief') or not isinstance(lab.get('brief'), str):
         errors.append(f'{where}: `lab` has no `brief`')
+    own = lab.get('scene')
+    if own is not None:
+        if not isinstance(own, list):
+            errors.append(f'{where}: lab `scene` is a list of features the lesson adds')
+        else:
+            for name in own:
+                if name not in FEATURES:
+                    errors.append(f'{where}: lab scene feature {name!r} is not one the '
+                                  f'lab has (it has: {", ".join(FEATURES)})')
+            if scene is not None:
+                scene = list(scene) + [n for n in own if n in FEATURES]
     tasks = lab.get('tasks')
     if not isinstance(tasks, list) or not tasks:
         return errors + [f'{where}: `lab` has no `tasks`']
@@ -407,6 +507,12 @@ def validate_lab(where, lab, facts):
             errors.append(f'{twhere}: view {check["view"]!r} is one of {", ".join(VIEWS)}')
         if 'did' in check and (not isinstance(check['did'], str) or check['did'] not in EVENTS):
             errors.append(f'{twhere}: did {check["did"]!r} is one of {", ".join(EVENTS)}')
+        if scene is not None:
+            for options in task_needs(check):
+                if not set(options) & set(scene):
+                    errors.append(f'{twhere}: needs {" or ".join(options)}, which this '
+                                  f'lesson\'s simulation does not have yet (add it to the '
+                                  f'stage\'s `scene: adds:` or the lesson\'s `lab: scene:`)')
     return errors
 
 
@@ -485,21 +591,51 @@ body.lab footer.site { display: none; }
 .panel p { margin: 0 0 8px; }
 .panel code { font-size: .86em; }
 
-/* joints */
-.joints { width: 100%; border-collapse: collapse; display: table; margin: 0; font-size: 13px; }
-.joints td, .joints th { padding: 5px 4px; border: 0; vertical-align: middle; }
-.joints th { font: 600 10px/1.4 var(--mono); }
-.joints tr.sel td:first-child { color: var(--violet); }
-.joints tr.sel td:first-child::before { content: "\\25B8 "; }
-.joints td:first-child { font: 12px/1.3 var(--mono); white-space: nowrap; cursor: pointer; }
-.joints .key { display: inline-grid; place-items: center; min-width: 17px; height: 17px;
-               border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
-               font: 600 10px/1 var(--mono); color: var(--dim); margin-right: 6px;
-               background: var(--panel); }
-.joints .deg { font: 12px/1 var(--mono); text-align: right; white-space: nowrap; width: 62px; }
-.joints .deg.lim { color: var(--warn); }
-.joints .rng { font: 10.5px/1 var(--mono); color: var(--dim); white-space: nowrap; }
-.joints input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+/* joints: a name and angle, then [-] slider [+], then the range. The
+   buttons are the teleop for a reader with no keyboard: the same steps,
+   limits and messages as , and . (and [ and ] for the jaw). */
+.jogbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+          gap: 6px 12px; margin: 0 0 6px; font: 11px/1 var(--mono); color: var(--dim); }
+.jogbar .grp { display: inline-flex; align-items: center; gap: 4px; }
+.jogbar output { min-width: 82px; text-align: center; color: var(--ink); }
+.jrow { padding: 6px 0 5px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.jhead { display: flex; align-items: center; gap: 6px; }
+.jname { flex: 1; min-width: 0; display: inline-flex; align-items: center; text-align: left;
+         border: 0; background: none; padding: 0; color: var(--ink); cursor: pointer;
+         font: 12px/1.3 var(--mono); white-space: nowrap; }
+span.jname { cursor: default; }
+.jrow.sel .jname { color: var(--violet); }
+.jrow.sel .jname::after { content: " \\25C2" / ""; }  /* seen, not read: aria-pressed says it */
+.jrow .key { display: inline-grid; place-items: center; min-width: 17px; height: 17px;
+             border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+             font: 600 10px/1 var(--mono); color: var(--dim); margin-right: 6px;
+             background: var(--panel); }
+.jrow .deg { font: 12px/1 var(--mono); text-align: right; white-space: nowrap; }
+.jrow .deg.lim { color: var(--warn); }
+.jctl { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+.jctl input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); margin: 0; }
+.jrow .rng { font: 10.5px/1 var(--mono); color: var(--dim); white-space: nowrap;
+             margin: 4px 0 0 36px; }
+.jog, .tiny { flex: none; display: inline-grid; place-items: center; width: 30px; height: 26px;
+              padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+              color: var(--ink); font: 600 15px/1 var(--mono); cursor: pointer;
+              touch-action: manipulation; user-select: none; -webkit-user-select: none;
+              -webkit-touch-callout: none; }
+.tiny { width: 28px; height: 24px; font-size: 13px; }
+/* Hover only where there is a pointer to hover: on touch it sticks to the last tap. */
+@media (hover: hover) {
+  .jog:hover:not(:disabled), .tiny:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+}
+.jog:active:not(:disabled), .tiny:active:not(:disabled) { background: var(--sunken); }
+.jog:disabled, .tiny:disabled { opacity: .45; cursor: default; }
+/* A finger is bigger than a pointer, and has no keyboard to read keys from. */
+@media (pointer: coarse) {
+  .jog { width: 42px; height: 34px; font-size: 18px; }
+  .tiny { width: 38px; height: 32px; }
+  .jrow .rng { margin-left: 48px; }
+}
+/* The key legend is for a keyboard: hidden on a touch-only device. */
+@media (pointer: coarse) and (not (any-pointer: fine)) { .keys { display: none; } }
 .poses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chip { border: 1px solid var(--line); background: var(--panel); color: var(--ink);
         border-radius: 999px; padding: 3px 11px; font: 550 12.5px/1.6 var(--sans); cursor: pointer; }
@@ -601,6 +737,52 @@ body.lab footer.site { display: none; }
   .lab-dock button span { display: none; }
 }
 @FLOW@
+
+/* --- inline, in a lesson: the view, a tab bar, then one panel at a time.
+   #lab, an id, so these win over the full-page rules above, media
+   queries included. */
+#lab.inline { position: relative; display: block; overflow: hidden; margin: 14px 0 10px;
+              border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+#lab.inline .lab-stage { position: relative; aspect-ratio: 16 / 10; min-height: 260px; max-height: 72vh;
+  background:
+    radial-gradient(ellipse at 50% 30%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 65%),
+    var(--bg); }
+#lab.inline .lab-view { position: absolute; inset: 0; touch-action: pan-y; }
+#lab.inline.active .lab-view { touch-action: none; }
+#lab.inline .lab-msg { top: 50%; z-index: 1; }
+#lab.inline[data-state="idle"] .bar { visibility: hidden; }
+#lab.inline .lab-status { top: 10px; left: 10px; right: auto; bottom: auto; transform: none;
+                          width: auto; max-width: calc(100% - 20px); white-space: nowrap;
+                          overflow: hidden; text-overflow: ellipsis; text-align: left; }
+#lab.inline .lab-hint { position: absolute; right: 10px; bottom: 10px; z-index: 2; pointer-events: none;
+                        font: 11px/1.4 var(--mono); color: var(--dim); border-radius: 8px; padding: 4px 8px;
+                        background: color-mix(in srgb, var(--panel) 78%, transparent);
+                        border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); }
+#lab.inline.active .lab-hint, #lab.inline:not([data-state="ready"]) .lab-hint { display: none; }
+#lab.inline .lab-dock { position: static; transform: none; display: flex; flex-wrap: wrap; max-width: none;
+                        border-radius: 0; border: 0; border-top: 1px solid var(--line);
+                        border-bottom: 1px solid var(--line); box-shadow: none; background: var(--sunken);
+                        backdrop-filter: none; -webkit-backdrop-filter: none; overflow: visible; }
+#lab.inline .lab-dock button span { display: inline; }
+#lab.inline .lab-col { position: static; width: auto; max-height: none; display: block;
+                       pointer-events: auto; }
+#lab.inline .panel { border: 0; border-radius: 0; box-shadow: none; background: none;
+                     backdrop-filter: none; -webkit-backdrop-filter: none; max-height: 460px; }
+#lab.inline .panel > header { display: none; }
+#lab.inline .panel .body { padding: 12px 16px 14px; font-size: 14.5px; }
+#lab.inline .ipane { min-height: 0; }
+.jrow .rng.flat { margin-left: 0; }
+/* The overhead camera's picture: lab.js draws it into the canvas and puts
+   this frame and its name over the same box. */
+.cam-label { position: absolute; z-index: 1; pointer-events: none; box-sizing: border-box;
+             border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 6px;
+             font: 10.5px/1 var(--mono); color: var(--dim); padding: 5px 6px; }
+.cam-label[hidden] { display: none; }
+#lab.inline .lab-hint { left: 10px; right: auto; }
+@media (max-width: 480px) { #lab.inline .lab-dock button span { display: none; } }
+#lab.inline .lab-col .panel + .panel, #lab.inline .lab-col.right { border-top: 1px solid var(--line); }
+.labintro { margin-bottom: 0; }
+.labintro + .labnote { margin-top: 4px; }
 """
 
 #: The lab as a plain page, panels one under another: for a reader without
@@ -623,6 +805,10 @@ LAB_STYLE = LAB_STYLE.replace('@FLOW@', FLOW.replace('@FLOWBODY@', '.lab-flow')
 NOSCRIPT_STYLE = ('<noscript><style>'
                   + FLOW.replace('@FLOWBODY@', '').replace('@SEL@', '#lab')
                   + '</style></noscript>')
+#: In a lesson the block is already a plain stack; without a script there
+#: is no view to show, only the panels.
+INLINE_NOSCRIPT_STYLE = ('<noscript><style>#lab.inline .lab-stage { display: none; }'
+                         '</style></noscript>')
 
 #: The dock's icons: 24-unit line drawings, coloured by the stylesheet.
 ICONS = {
@@ -633,6 +819,7 @@ ICONS = {
     'rec': '<circle cx="12" cy="12" r="6"/>',
     'play': '<path d="M8 5l11 7-11 7z"/>',
     'view': '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/>',
+    'camera': '<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
 }
 
 
@@ -645,21 +832,42 @@ def _deg(radians):
     return f'{math.degrees(radians):+.0f}&deg;'
 
 
-def lab_body(meta, model, tasks, esc, inline, built, why=''):
+def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
+             scene=None, lesson=None):
     """
-    The lab page's HTML: the view, and the panels the script brings to life.
+    The lab's HTML, for the Lab page (`mode='page'`, every feature) or for
+    one lesson (`mode='inline'`, that lesson's scene and its tasks).
 
     The panels are written here, not by the script, so a reader without
     JavaScript still gets the robot's joints, their ranges and poses, and
-    the lessons that have tasks, each linking to the lesson where its
-    tasks are written out -- just nothing that moves.
+    the tasks, written out -- just nothing that moves. A panel or button
+    for a feature the scene does not have is not written at all.
     """
     robot = meta['robot']
-    parts = [f'<div class="lab{"" if built else " flow"}" id="lab" '
-             f'data-state="{"loading" if built else "off"}">',
-             '<div class="lab-view" id="lab-view"></div>',
-             '<div class="lab-msg" id="lab-msg">']
-    if built:
+    inline_mode = mode == 'inline'
+    have = set(FEATURES) if scene is None else set(scene)
+    # In a lesson the panels' headings are h3, so the page's outline lists
+    # the lesson's sections, not the simulation's tabs.
+    hx = 'h3' if inline_mode else 'h2'
+    lab_tasks = lesson.get('lab') if lesson and isinstance(lesson.get('lab'), dict) else None
+    panes = [p for p in INSPECTOR if p in have]
+    joints_panel = model and have & {'sliders', 'teleop'}
+    classes = 'lab' + (' inline' if inline_mode else '') + ('' if built else ' flow')
+    state = ('idle' if inline_mode else 'loading') if built else 'off'
+    attrs = f' data-scene="{" ".join(n for n in FEATURES if n in have)}"'
+    if lab_tasks:
+        attrs += f' data-task="{esc(lesson["id"])}"'
+    parts = [f'<div class="{classes}" id="lab" data-state="{state}"{attrs}>']
+    if built and inline_mode:
+        parts.append('<noscript><p class="labnote">The simulation needs JavaScript; '
+                     'the joints and the tasks are below, written out.</p></noscript>')
+    parts.append('<div class="lab-stage"><div class="lab-view" id="lab-view"></div>'
+                 '<div class="lab-msg" id="lab-msg">')
+    if built and inline_mode:
+        parts.append(f'<p class="lab-loading" id="lab-progress-text">The {esc(robot["name"])} '
+                     f'loads as you reach it.</p>'
+                     '<div class="bar lab-loading"><span id="lab-progress"></span></div>')
+    elif built:
         # The loading line shows from the first paint, while three.js
         # downloads; NOSCRIPT_STYLE hides it from a reader without scripts.
         parts.append('<noscript><p><b>The lab is a 3D simulation, and it needs '
@@ -675,20 +883,71 @@ def lab_body(meta, model, tasks, esc, inline, built, why=''):
                      'Run <code>make so101-fetch</code> and <code>make lab-fetch</code>, '
                      'then <code>make site</code>.</p>')
     parts.append('</div>')
+    if built:
+        # The status line changes with every key, so it is not a live
+        # region; what is worth hearing goes to the one below, once.
+        parts.append('<div class="lab-status js-only" id="lab-status"></div>'
+                     '<div class="vh" id="lab-announce" aria-live="polite"></div>')
+        if inline_mode:
+            hint = ('click to drive &middot; drag to turn' if have & {'sliders', 'teleop'}
+                    else 'click, then drag to turn')
+            parts.append(f'<p class="lab-hint js-only" aria-hidden="true">{hint}</p>')
+    parts.append('</div>')
 
-    # Left: the task, or the list of lessons that have one.
+    if built:
+        buttons = []
+        if not inline_mode or lab_tasks:
+            buttons.append(f'<button data-toggle="p-tasks" aria-pressed="true" aria-label="Tasks">'
+                           f'{icon("tasks")}<span>{"Tasks" if lab_tasks or not inline_mode else "About"}</span></button>')
+        else:
+            buttons.append(f'<button data-toggle="p-tasks" aria-pressed="true" aria-label="About this scene">'
+                           f'{icon("tasks")}<span>About</span></button>')
+        if joints_panel:
+            buttons.append(f'<button data-toggle="p-joints" aria-pressed="{str(not inline_mode).lower()}" '
+                           f'aria-label="Joints">{icon("joints")}<span>Joints</span></button>')
+        if panes:
+            buttons.append(f'<button data-toggle="p-inspect" aria-pressed="false" aria-label="Inspect">'
+                           f'{icon("inspect")}<span>Inspect</span></button>')
+        tools = []
+        if 'frames' in have:
+            tools.append(f'<button data-frames aria-pressed="false" aria-label="Frames" '
+                         f'title="Joint frames (F)">{icon("frames")}<span>Frames</span></button>')
+        if 'camera' in have:
+            tools.append(f'<button data-camera aria-pressed="{str(inline_mode).lower()}" aria-label="Camera view" '
+                         f'title="The overhead camera\'s picture">{icon("camera")}<span>Camera</span></button>')
+        tools.append(f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">'
+                     f'{icon("view")}<span>View</span></button>')
+        rec = []
+        if 'record' in have:
+            rec = [f'<button class="rec" data-record aria-pressed="false" aria-label="Record" '
+                   f'title="Record the arm\'s targets">{icon("rec")}<span>Record</span></button>',
+                   f'<button data-replay disabled aria-label="Replay" title="Replay the recording">'
+                   f'{icon("play")}<span>Replay</span></button>']
+        # aria-label on each: on a phone the words are hidden and the
+        # icon alone is left, which has no name of its own.
+        parts.append('<nav class="lab-dock js-only" aria-label="Lab tools">' + ''.join(buttons)
+                     + '<i class="sep"></i>' + ''.join(tools)
+                     + ('<i class="sep"></i>' + ''.join(rec) if rec else '') + '</nav>')
+
+    # Left: the task, the scene, or the list of lessons that have tasks.
     parts.append('<div class="lab-col left">')
     parts.append('<section class="panel" id="p-tasks" aria-labelledby="h-tasks">'
-                 '<header><h2 id="h-tasks">Lab tasks</h2>'
+                 f'<header><{hx} id="h-tasks">{"Lab tasks" if not inline_mode else "In this lesson"}</{hx}>'
                  '<button class="x js-only" data-close="p-tasks" aria-label="Close">&times;</button>'
                  '</header><div class="body" id="tasks-body">')
-    if tasks:
+    if inline_mode and lab_tasks:
+        items = ''.join(f'<li>{inline(t["do"])}</li>' for t in lab_tasks['tasks'])
+        parts.append(f'<ol class="labtasks">{items}</ol>')
+    elif inline_mode:
+        parts.append('<p>Free play: nothing to tick off in this lesson. Turn the arm, '
+                     'and try what the lesson describes.</p>')
+    elif tasks:
         parts.append('<p>Each lesson below has tasks the lab checks as you go, '
                      'one after another. Pick one, or just drive.</p><ul class="lessons">')
         for lid, task in tasks.items():
             # To the lesson's own list of the tasks; lab.js points it at
             # lab.html?task=... instead, where it can check them.
-            parts.append(f'<li><a href="lesson-{esc(lid)}.html#try-it-in-the-lab" '
+            parts.append(f'<li><a href="lesson-{esc(lid)}.html#in-the-simulation" '
                          f'data-task="{esc(lid)}">{esc(task["title"])}</a>'
                          f'<span>{esc(task["stage"])} &middot; {len(task["tasks"])} tasks</span></li>')
         parts.append('</ul>')
@@ -698,74 +957,105 @@ def lab_body(meta, model, tasks, esc, inline, built, why=''):
 
     # Right: joints and poses, then the inspector.
     parts.append('<div class="lab-col right">')
-    parts.append('<section class="panel" id="p-joints" aria-labelledby="h-joints">'
-                 f'<header><h2 id="h-joints">Joints &middot; {esc(model["name"]) if model else ""}</h2>'
-                 '<button class="x js-only" data-close="p-joints" aria-label="Close">&times;</button>'
-                 '</header><div class="body">')
-    if model:
+    if joints_panel:
+        teleop = 'teleop' in have
+        parts.append('<section class="panel" id="p-joints" aria-labelledby="h-joints"'
+                     f'{" hidden" if inline_mode else ""}>'
+                     f'<header><{hx} id="h-joints">Joints &middot; {esc(model["name"])}</{hx}>'
+                     '<button class="x js-only" data-close="p-joints" aria-label="Close">&times;</button>'
+                     '</header><div class="body">')
         limits = {j['name']: j for j in model['joints']}
         rows = model['arm']['joints'] + [model['gripper']['joint']]
-        parts.append('<table class="joints"><thead><tr><th>Joint</th><th></th>'
-                     '<th class="deg">Angle</th></tr></thead><tbody>')
+        steps = len(model.get('teleop', {}).get('jog_steps', ())) or 4
+        if teleop:
+            # The step size and the base: the teleop's - + and w a s d keys.
+            parts.append(
+                '<div class="jogbar">'
+                '<span class="grp" role="group" aria-label="Jog step">step '
+                '<button class="tiny" data-speed="-1" aria-label="Smaller step" disabled>&minus;</button>'
+                f'<output id="lab-step" aria-live="off">2 of {steps}</output>'
+                '<button class="tiny" data-speed="1" aria-label="Larger step" disabled>+</button></span>'
+                '<span class="grp" role="group" aria-label="Base">base '
+                '<button class="tiny" data-base="w" aria-label="Base forward" disabled>&#9650;</button>'
+                '<button class="tiny" data-base="s" aria-label="Base back" disabled>&#9660;</button>'
+                '<button class="tiny" data-base="a" aria-label="Base left" disabled>&#9664;</button>'
+                '<button class="tiny" data-base="d" aria-label="Base right" disabled>&#9654;</button>'
+                '</span></div>')
+        parts.append('<div class="joints">')
         for n, name in enumerate(rows, 1):
             joint = limits[name]
-            key = (f'<span class="key" title="press {n} to select">{n}</span>'
-                   if name in model['arm']['joints'] else
-                   '<span class="key" title="[ opens, ] closes">[ ]</span>')
+            arm = name in model['arm']['joints']
+            if arm and teleop:
+                label = (f'<button class="jname" data-select="{n - 1}" '
+                         f'aria-pressed="{str(n == 1).lower()}" disabled '
+                         f'title="select it, as {n} does">'
+                         f'<span class="key">{n}</span>{esc(name)}</button>')
+            elif arm:
+                label = f'<span class="jname">{esc(name)}</span>'
+            else:
+                key = ('<span class="key" title="[ opens, ] closes">[ ]</span>' if teleop else '')
+                label = f'<span class="jname">{key}{esc(name)}</span>'
+            down, up = ((f'{esc(name)} down', f'{esc(name)} up') if arm
+                        else ('close the jaw', 'open the jaw'))
+            jog = (lambda d, lbl, glyph: f'<button class="jog" data-jog="{d}" aria-label="{lbl}" '
+                   f'disabled>{glyph}</button>' if teleop else '')
             parts.append(
-                f'<tr data-joint="{esc(name)}"><td>{key}{esc(name)}</td>'
-                f'<td><input type="range" aria-label="{esc(name)}" '
+                f'<div class="jrow" data-joint="{esc(name)}">'
+                f'<div class="jhead">{label}<span class="deg">+0.0&deg;</span></div>'
+                f'<div class="jctl">{jog(-1, down, "&minus;")}'
+                f'<input type="range" aria-label="{esc(name)}" '
                 f'min="{joint["lower"]}" max="{joint["upper"]}" step="0.001" value="0" disabled>'
-                f'<div class="rng">{_deg(joint["lower"])} &hellip; {_deg(joint["upper"])}</div></td>'
-                f'<td class="deg">+0.0&deg;</td></tr>')
-        parts.append('</tbody></table>')
+                f'{jog(1, up, "+")}</div>'
+                f'<div class="rng{"" if teleop else " flat"}">'
+                f'{_deg(joint["lower"])} &hellip; {_deg(joint["upper"])}</div>'
+                f'</div>')
+        parts.append('</div>')
         parts.append('<div class="poses" aria-label="Named poses">')
         for name in model['poses']:
             parts.append(f'<button class="chip" data-pose="{esc(name)}" disabled>{esc(name)}</button>')
         parts.append('</div>')
-        parts.append('<p class="keys js-only"><kbd>1</kbd>&ndash;'
-                     f'<kbd>{len(model["arm"]["joints"])}</kbd> joint &middot; '
-                     '<kbd>,</kbd> <kbd>.</kbd> jog &middot; <kbd>[</kbd> <kbd>]</kbd> jaw '
-                     '&middot; <kbd>-</kbd> <kbd>+</kbd> step &middot; <kbd>h</kbd> home '
-                     '&middot; <kbd>f</kbd> frames<br>the keys of <code>make drive</code></p>')
+        if teleop:
+            parts.append('<p class="keys js-only"><kbd>1</kbd>&ndash;'
+                         f'<kbd>{len(model["arm"]["joints"])}</kbd> joint &middot; '
+                         '<kbd>,</kbd> <kbd>.</kbd> jog &middot; <kbd>[</kbd> <kbd>]</kbd> jaw '
+                         '&middot; <kbd>-</kbd> <kbd>+</kbd> step &middot; <kbd>h</kbd> home'
+                         + (' &middot; <kbd>f</kbd> frames' if 'frames' in have else '')
+                         + '<br>the keys of <code>make drive</code></p>'
+                         '<p class="sub js-only">The buttons do what the keys do: '
+                         'hold one to repeat.</p>')
         speed = max(j.get('velocity', 0) for j in model['joints'])
         parts.append(f'<p class="sub">Limits from the description; speed capped at '
                      f'{speed:g} rad/s, the servo\'s datasheet derated. Poses from '
                      f'the profile.</p>')
-    parts.append('</div></section>')
-
-    parts.append('<section class="panel" id="p-inspect" aria-labelledby="h-inspect" hidden>'
-                 '<header><h2 id="h-inspect">Inspector</h2>'
-                 '<button class="x" data-close="p-inspect" aria-label="Close">&times;</button>'
-                 '</header><div class="itabs" role="group" aria-label="View">'
-                 '<button data-pane="states" aria-pressed="true">/joint_states</button>'
-                 '<button data-pane="tf" aria-pressed="false">tf</button>'
-                 '<button data-pane="bus" aria-pressed="false">servo bus</button>'
-                 '</div><div class="body"><pre class="ipane" id="ipane"></pre>'
-                 '<p class="sub" id="ipane-note"></p></div></section>')
+        parts.append('</div></section>')
+    if panes:
+        labels = {'states': '/joint_states', 'tf': 'tf', 'bus': 'servo bus', 'dataset': 'dataset'}
+        tabs = ''.join(f'<button data-pane="{p}" aria-pressed="{str(i == 0).lower()}">'
+                       f'{labels[p]}</button>' for i, p in enumerate(panes))
+        parts.append('<section class="panel" id="p-inspect" aria-labelledby="h-inspect" hidden>'
+                     f'<header><{hx} id="h-inspect">Inspector</{hx}>'
+                     '<button class="x" data-close="p-inspect" aria-label="Close">&times;</button>'
+                     f'</header><div class="itabs" role="group" aria-label="View">{tabs}'
+                     '</div><div class="body"><pre class="ipane" id="ipane"></pre>'
+                     '<p class="sub" id="ipane-note"></p></div></section>')
     parts.append('</div>')
-
-    if built:
-        parts.append(
-            '<nav class="lab-dock js-only" aria-label="Lab tools">'
-            # aria-label on each: on a phone the words are hidden and the
-            # icon alone is left, which has no name of its own.
-            f'<button data-toggle="p-tasks" aria-pressed="true" aria-label="Tasks">{icon("tasks")}<span>Tasks</span></button>'
-            f'<button data-toggle="p-joints" aria-pressed="true" aria-label="Joints">{icon("joints")}<span>Joints</span></button>'
-            f'<button data-toggle="p-inspect" aria-pressed="false" aria-label="Inspect">{icon("inspect")}<span>Inspect</span></button>'
-            '<i class="sep"></i>'
-            f'<button data-frames aria-pressed="false" aria-label="Frames" title="Joint frames (F)">{icon("frames")}<span>Frames</span></button>'
-            f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">{icon("view")}<span>View</span></button>'
-            '<i class="sep"></i>'
-            f'<button class="rec" data-record aria-pressed="false" aria-label="Record" title="Record the arm\'s targets">{icon("rec")}<span>Record</span></button>'
-            f'<button data-replay disabled aria-label="Replay" title="Replay the recording">{icon("play")}<span>Replay</span></button>'
-            '</nav>'
-            # The status line changes with every key, so it is not a live
-            # region; what is worth hearing goes to the one below, once.
-            '<div class="lab-status js-only" id="lab-status"></div>'
-            '<div class="vh" id="lab-announce" aria-live="polite"></div>')
     parts.append('</div>')
     return ''.join(parts)
+
+
+def sim_block(lesson, scene, meta, model, esc, inline, render):
+    """The simulation block for one lesson: its scene, inline, with its tasks."""
+    features, caption = scene
+    lab = lesson.get('lab') if isinstance(lesson.get('lab'), dict) else None
+    intro = render(lab['brief']) if lab else f'<p>{inline(caption)}</p>' if caption else ''
+    note = ('<p class="labnote">Kinematic: joints move at their real speed limit, but '
+            'there is no gravity, no load and no physics.'
+            + (' That is what the steps below are for.' if lesson.get('status') != 'planned'
+               else '') + '</p>')
+    return ('<h2>In the simulation</h2>'
+            f'<div class="labintro">{intro}</div>{note}'
+            + lab_body(meta, model, None, esc, inline, True, mode='inline',
+                       scene=features, lesson=lesson))
 
 
 def lesson_card(lesson, inline, render):
@@ -831,7 +1121,8 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     """
     Write the lab into the course's folder: lab.html, and lab/ beside it.
 
-    Returns a one-line summary for the build log. Without the fetched
+    Returns (a one-line summary for the build log, the robot model or
+    None when the lab could not be built). Without the fetched
     inputs the page is still written, saying how to get them, so a
     checkout that never ran the fetches builds a site that explains
     itself rather than one with a dead link in its header.
@@ -877,7 +1168,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     if missing:
         why = ('It needs ' + ', '.join(f'<code>{esc(m)}</code>' for m in missing)
                + '. <code>make so101-fetch</code> fetches the arm again from the start.')
-        return refuse(why, f'missing {", ".join(missing)}')
+        return refuse(why, f'missing {", ".join(missing)}'), None
 
     model['teleop'] = {'jog_steps': jog_steps(root), 'speed': 1,
                        'jog_seconds': JOG_SECONDS, 'home_seconds': HOME_SECONDS}
@@ -901,7 +1192,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
                 where = str(source.relative_to(root))
                 return refuse(f'<code>{esc(where)}</code> is not a whole binary STL '
                               f'({esc(str(error))}). Run <code>make so101-fetch</code> '
-                              f'to fetch the arm again.', f'{where}: {error}')
+                              f'to fetch the arm again.', f'{where}: {error}'), None
             (meshes / f'{name}.bin').write_bytes(blob)
             packed[name] = f'meshes/{name}.bin'
             before += len(data)
@@ -947,4 +1238,4 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     write(lab_body(meta, model, tasks, esc, inline, built=True), True)
     return (f'lab: {len(packed)} meshes, {triangles:,} triangles, '
             f'{before / 1e6:.1f} MB of STL packed to {after / 1e6:.1f} MB; '
-            f'{len(tasks)} lessons with tasks')
+            f'{len(tasks)} lessons with tasks'), model
