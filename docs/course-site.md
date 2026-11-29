@@ -341,6 +341,23 @@ What is in it:
   the arm moving, because each new goal is spliced onto the joint's
   position and speed, as the trajectory controller splices a new
   trajectory onto the current state.
+- **Game mode** (`G`, or the Game button; on by default on the Lab
+  page): the keys move the **gripper** through space instead of one
+  joint at a time. ↑/↓ along X, ←/→ along Y, W/S along Z, the base
+  frame's axes (REP-103: X forward, Y left, Z up), drawn as arrows on the
+  jaw with their keys, and a line dropped to the bench. Q/E tilt and A/D
+  roll the wrist, Space opens or closes the jaw, Shift goes faster. The
+  joints follow by differential inverse kinematics: each frame, a
+  numerical Jacobian of the tool's position and a damped least-squares
+  solve, in steps of 1/60 s so a slow frame does not cut corners. It is
+  velocity control, so letting go or leaving the window brakes. It starts
+  from the `ready` pose: home is the arm at full stretch, where the tool
+  cannot go straight up or out. The course's own solver is still the
+  planned *Solve the arm* lesson; this is a small local one.
+  Its key guide is a keyboard drawn **on the bench floor**, keys lighting
+  as they are held: drag it anywhere on the bench (it turns to face the
+  camera), hide it with `K` or the Keys button, and it stays where it
+  was left, per robot, in the browser's storage.
 - **An inspector** that prints what the real tools would:
   `ros2 topic echo /joint_states`, `tf2_echo base_link
   gripper_frame_link`, and the 26-byte SYNC WRITE that
@@ -395,10 +412,86 @@ that is not one (YAML's `true` and `.nan` included), and, when the
 description has been fetched, an `above` or `below` the joint can never
 pass, so a task cannot ask for something the arm cannot do. Lab text is
 lesson text: a Make target it names or a doc it links is checked like a
-step's. Five lessons have tasks
-so far: *A robot is a tree*, *Frames that save you a day each*, *Limits
-come from the datasheet*, *Drive it yourself* and *The servo is the
-driver*.
+step's.
+
+**Every lesson has its own environment**: all 46 carry a `lab:` block,
+two to four tasks tied to what that lesson teaches. Where a lesson is
+about software with no motion in it (Docker, CI, releases, deployment),
+its tasks do the robot-side counterpart (what a test asserts, done by
+hand and read back in the inspector; the motor gate as the limits the
+arm will not pass) and its brief says what the browser does not show.
+Stage 1 lessons add the features they need with `lab: scene:`; stage 6's
+planned lessons use the cube, the camera, Game mode and the dataset
+view, and say which part is planned. Every tool position a task asks for
+was checked reachable by sweeping the arm's joint space with forward
+kinematics, since `make course-check` checks names, not reach.
+
+### The code behind it
+
+Some lessons are about code more than motion, so the lab has a **Code**
+tab. It shows two things, from the repository itself:
+
+- **A trace of what you just did.** Jog a joint, send a pose, move the
+  jaw: the chain of the repository's code that would carry it on the real
+  stack, one span a layer, like a distributed trace. A jog runs
+  `Teleop._on_jog` and `_send_arm`, then the controller manager's config
+  (`enforce_command_limits`) and `arm_controller`, then
+  `FeetechSystemInterface::write`, `writeGoals` and `encodeSyncWrite`.
+  Each span's note has the values the model computed written in (the
+  target and whether it was clamped, the trajectory point, the 26 bytes),
+  its snippet with real line numbers, and a link to the file on GitHub
+  at the commit the site was built from.
+- **The tests a lesson is about.** The test's own code, beside a live
+  verdict: the state it asserts, checked against the simulation as you
+  move. *A test suite people actually run* shows the limits test;
+  *Tests that cannot lie* shows the named-poses test and its planted
+  partner that must fail.
+
+`course/traces.yaml` holds it as data: traces (spans naming a `file` and
+a `symbol`, and a note with `{values}`) and tests (a symbol and a check
+in the lab's check syntax). Nothing is copied: the build extracts each
+snippet by symbol (a Python function or `Class.method` via its syntax
+tree, a C++ function with its comment block, a YAML key path), so the code
+shown is the code that runs. `make course-check` fails if a symbol is
+gone, a lesson's `lab: code:` names a trace or test that does not exist,
+or a test's check needs a feature the lesson's simulation lacks. A lesson
+opts in with `lab: code: [jog, clamp-holds]`; the Lab page shows every
+trace. Nine lessons do today.
+
+The page does not run this code (it runs a JavaScript model), and the
+panel says so. Running the repository's pure-Python modules in the
+browser (Pyodide, with `kinematics.py` computing the tool pose the tests
+use) is the next step that would make part of it genuinely the same code.
+
+### Another robot
+
+Nothing in the lab is the SO-101 by name. `course/course.yaml`'s
+`robot: profile:` names the robot profile it draws, and from that
+profile and its description it takes everything else:
+
+- **What it needs:** a profile like `so101_follower.yaml`, with a
+  `description: urdf:` (STL meshes, named beside the URDF or as
+  `package://` paths), `arm:` joints with base and tool frames, a
+  `gripper:` with open and closed, and named `poses:`.
+- **What it uses if present:** a `joints:` block with each servo's id,
+  zero count and direction (the servo bus view; without it the view
+  says there is none), the `servos:` datasheet and `limit_derate:` (the
+  speed limit; without them the URDF's), and an optional `lab:` block:
+  `start_pose` (where Game mode starts; default `ready`) and
+  `direct_joints` (the arm joints Q/E and A/D turn directly; default
+  the last two on an arm of five or more, the last on an arm of four).
+- **What it works out:** the world is sized from the arm's own reach and
+  forward direction at home, so the cube, the overhead camera, the key
+  guide, the gizmo and Game mode's speeds fit any size of arm; Game
+  mode's solve uses every arm joint not driven directly, however many.
+
+Tried by building the site for a variant in a scratch copy: the SO-101's
+description with its joints renamed, the wrist roll fixed (four arm
+joints), `package://` mesh paths, no servo block and a `lab:` block of
+its own. It built, drew, started in its own pose, and moved its gripper
+along each axis. A lesson's tasks name the course robot's joints and
+poses, so they are checked against its profile: a course on another
+robot writes its own.
 
 ### What it is not
 

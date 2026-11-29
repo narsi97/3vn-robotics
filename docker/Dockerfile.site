@@ -25,10 +25,10 @@ COPY VERSION ./
 COPY course ./course
 COPY scripts/build_site.py scripts/build_lab.py ./scripts/
 COPY scripts/lab ./scripts/lab
-# The lab reads the robot from its profile, and its jog steps from the
-# teleop, rather than keeping copies of either.
-COPY src/threevn_robot_description/config/so101_follower.yaml ./src/threevn_robot_description/config/
-COPY src/threevn_control/threevn_control/teleop.py ./src/threevn_control/threevn_control/
+# The lab reads the robot from its profile and its jog steps from the
+# teleop, and its Code view extracts snippets from the source by symbol
+# (course/traces.yaml), so the source tree comes in, text only.
+COPY src ./src
 # The Apache License 2.0 text, served beside the repacked SO-101 meshes.
 COPY LICENSE ./
 # Not to run anything: the curriculum is validated against it, so a

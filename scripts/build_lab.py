@@ -36,9 +36,12 @@ import hashlib
 import json
 import math
 import numbers
+import os
 import pathlib
+import re
 import shutil
 import struct
+import subprocess
 import xml.etree.ElementTree as ET
 
 import yaml
@@ -173,12 +176,50 @@ TOOL_KEYS = ('x_above', 'x_below', 'y_above', 'y_below', 'z_above', 'z_below')
 
 # ------------------------------------------------------------------ inputs
 
+#: Where robot profiles live; course/course.yaml's `robot: profile:` names one.
+PROFILES = 'src/threevn_robot_description/config'
+
+
+def profile_path(root):
+    """
+    The course's robot profile: course.yaml's `robot: profile:`, so the lab
+    is whichever robot the course is taught on, not the SO-101 by name.
+    PROFILE is the fallback for a course file that does not say.
+    """
+    root = pathlib.Path(root)
+    course = root / 'course' / 'course.yaml'
+    try:
+        name = (yaml.safe_load(course.read_text()) or {}).get('robot', {}).get('profile')
+    except (OSError, yaml.YAMLError, AttributeError):
+        name = None
+    return root / (f'{PROFILES}/{name}.yaml' if name else PROFILE)
+
+
 def load_profile(root):
     """The robot's profile, or None if this checkout does not have it."""
-    path = pathlib.Path(root) / PROFILE
+    path = profile_path(root)
     if not path.exists():
         return None
     return yaml.safe_load(path.read_text())
+
+
+def mesh_path(urdf_dir, filename):
+    """
+    A mesh a URDF names, as a path on disk: `assets/x.stl` beside the URDF
+    (the SO-101's form), or `package://pkg/meshes/x.stl`, looked for under
+    the URDF's folder and its parent, by its path after the package name
+    and then by its name alone.
+    """
+    if filename.startswith('package://'):
+        rest = filename[len('package://'):].split('/', 1)[-1]
+        for candidate in (urdf_dir / rest, urdf_dir.parent / rest,
+                          urdf_dir / pathlib.PurePosixPath(rest).name):
+            if candidate.exists():
+                return candidate
+        return urdf_dir / rest
+    if filename.startswith('file://'):
+        return pathlib.Path(filename[len('file://'):])
+    return urdf_dir / filename
 
 
 def jog_steps(root):
@@ -301,7 +342,8 @@ def robot_model(root, profile):
             'axis': [0.0, 0.0, 0.0]})
     children = {j['child'] for j in joints}
     roots = [name for name in links if name not in children]
-    servo_name = next(iter(profile['servos']))
+    servos = profile.get('servos') or {}
+    servo_name = next(iter(servos), '')
     return {
         'name': profile['meta']['display_name'],
         'profile': profile['meta']['model'],
@@ -315,10 +357,15 @@ def robot_model(root, profile):
                     'open': float(profile['gripper']['open']),
                     'closed': float(profile['gripper']['closed'])},
         'poses': {name: [float(v) for v in pose] for name, pose in profile['poses'].items()},
+        # Bus servos, for the servo bus view: only joints the profile gives
+        # an id, zero count and direction. A robot without them has no view.
         'servos': {name: {key: spec[key] for key in ('id', 'zero_count', 'direction')}
-                   for name, spec in profile['joints'].items()},
-        'counts_per_turn': int(profile['servos'][servo_name]['resolution_counts']),
+                   for name, spec in (profile.get('joints') or {}).items()
+                   if isinstance(spec, dict) and all(k in spec for k in ('id', 'zero_count', 'direction'))},
+        'counts_per_turn': int((servos.get(servo_name) or {}).get('resolution_counts', 4096)),
         'servo': servo_name.upper(),
+        # The profile's optional lab: block (start_pose, direct_joints).
+        'lab': profile.get('lab') or {},
     }
 
 
@@ -377,6 +424,364 @@ def pack_stl(data):
     wide = vertices > 65535
     out += struct.pack(f'<{len(indices)}{"I" if wide else "H"}', *indices)
     return bytes(out), count
+
+
+# ------------------------------------------------------------------ code
+
+#: Which code carries each thing the lab does, as data: see the file.
+TRACES = 'course/traces.yaml'
+#: A snippet longer than this is cut, with the cut said, not hidden.
+MAX_SNIPPET_LINES = 70
+
+
+def shown(path, root):
+    """A path for a message: relative to the repository when it is inside it."""
+    try:
+        return str(pathlib.Path(path).relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+def load_traces(root):
+    """course/traces.yaml, or None if this checkout has none."""
+    path = pathlib.Path(root) / TRACES
+    if not path.exists():
+        return None
+    try:
+        return yaml.safe_load(path.read_text()) or {}
+    except yaml.YAMLError as error:
+        return {'_error': f'{TRACES} does not parse: {error}'}
+
+
+def _python_symbol(text, symbol):
+    """(first, last) lines of a function or Class.method, decorators included."""
+    tree = ast.parse(text)
+    parts = symbol.split('.')
+    nodes = tree.body
+    found = None
+    for depth, name in enumerate(parts):
+        found = next((n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                        ast.ClassDef)) and n.name == name), None)
+        if found is None:
+            return None
+        nodes = found.body
+    first = min([found.lineno] + [d.lineno for d in found.decorator_list])
+    return first, found.end_lineno
+
+
+def _skip_literal(text, i):
+    """If a C++ string, char literal or comment starts at i, the index just past it; else i."""
+    if text.startswith('//', i):
+        j = text.find('\n', i)
+        return len(text) if j < 0 else j
+    if text.startswith('/*', i):
+        j = text.find('*/', i + 2)
+        return len(text) if j < 0 else j + 2
+    if text[i] in '"\'':
+        quote, j = text[i], i + 1
+        while j < len(text) and text[j] != quote:
+            j += 2 if text[j] == '\\' else 1
+        return j + 1
+    return i
+
+
+def _match(text, i, opening, closing):
+    """The index just past the bracket that closes the one at i, literals skipped; -1 if none."""
+    depth = 0
+    while i < len(text):
+        j = _skip_literal(text, i)
+        if j != i:
+            i = j
+            continue
+        if text[i] == opening:
+            depth += 1
+        elif text[i] == closing:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+_QUALIFIER = re.compile(r'\s*(?:const|noexcept|override|final|volatile|&&|&|->\s*[\w:<>,\s*&]+?(?=\s*[{:]))')
+_MEMBER = re.compile(r'\s*[\w:]+(?:<[^;{}()]*>)?\s*')
+
+
+def _body_open(text, i):
+    """
+    After a parameter list's `)` at i: the index of the body's `{` if this
+    is a definition, else None (a call, a declaration, `= default`). Steps
+    over qualifiers and a constructor's initialiser list, whose `a_{a}`
+    braces are not the body.
+    """
+    while True:
+        m = _QUALIFIER.match(text, i)
+        if not m or m.end() == i:
+            break
+        i = m.end()
+    while i < len(text) and text[i].isspace():
+        i += 1
+    if i < len(text) and text[i] == ':' and not text.startswith('::', i):
+        i += 1
+        while True:
+            m = _MEMBER.match(text, i)
+            if not m:
+                return None
+            i = m.end()
+            if i >= len(text) or text[i] not in '({':
+                return None
+            i = _match(text, i, text[i], ')' if text[i] == '(' else '}')
+            if i < 0:
+                return None
+            while i < len(text) and text[i].isspace():
+                i += 1
+            if i < len(text) and text[i] == ',':
+                i += 1
+                continue
+            break
+    return i if i < len(text) and text[i] == '{' else None
+
+
+def _cpp_symbol(text, symbol):
+    """
+    (first, last) lines of a C++ function definition named `symbol`
+    (`Class::method` or a free function), with the comment block above it.
+    A declaration, a call (`if (f(a)) {`) and `= default` are skipped:
+    after the parameter list must come only qualifiers, an initialiser
+    list and the body.
+    """
+    lines = text.splitlines()
+    pattern = re.compile(r'(?<![\w:.>])' + re.escape(symbol) + r'\s*\(')
+    for match in pattern.finditer(text):
+        # Not inside a comment or string: the line before the match has no
+        # unclosed literal (good enough for definitions, which start lines).
+        line_start = text.rfind('\n', 0, match.start()) + 1
+        before = text[line_start:match.start()]
+        if '//' in before or before.count('"') % 2 or re.search(r'\b(?:if|while|for|return|switch)\b|[=(,]', before):
+            continue
+        close = _match(text, match.end() - 1, '(', ')')
+        if close < 0:
+            continue
+        open_at = _body_open(text, close)
+        if open_at is None:
+            continue
+        stop = _match(text, open_at, '{', '}')
+        if stop < 0:
+            return None
+        first = text.count('\n', 0, match.start())
+        # The definition starts at its return type: back up over a line
+        # that holds only the return type, never over a blank line, a
+        # comment or the end of something else.
+        if not before.strip() and first > 0:
+            prev = lines[first - 1].strip()
+            if prev and not prev.startswith(('//', '/*', '*')) and prev[-1] not in ';{}':
+                first -= 1
+        while first > 0 and lines[first - 1].strip().startswith(('//', '///', '*', '/*')):
+            first -= 1
+        return first + 1, text.count('\n', 0, stop - 1) + 1
+    return None
+
+
+def _yaml_symbol(text, symbol):
+    """
+    (first, last) lines of a YAML key path such as `a.b`, comments kept.
+    The first key is matched at the top level only, each later key one
+    level inside the one before: `arm_controller` is the top-level block,
+    not a key of the same name nested in another.
+    """
+    lines = text.splitlines()
+
+    def indent_of(n):
+        return len(lines[n]) - len(lines[n].lstrip())
+
+    def content(n):
+        stripped = lines[n].lstrip()
+        return bool(stripped) and not stripped.startswith('#')
+
+    start, end, level = 0, len(lines), 0
+    hit = None
+    for key in symbol.split('.'):
+        hit = None
+        child = None
+        for n in range(start, end):
+            if not content(n):
+                continue
+            if child is None:
+                child = indent_of(n)
+                if child < level:
+                    break
+            if indent_of(n) < child:
+                break
+            if indent_of(n) == child and lines[n].lstrip().split(':', 1)[0] == key and ':' in lines[n]:
+                hit = n
+                break
+        if hit is None:
+            return None
+        level = indent_of(hit)
+        # The block: until the next content line at or above the key's level.
+        end = len(lines)
+        for n in range(hit + 1, len(lines)):
+            if content(n) and indent_of(n) <= level:
+                if indent_of(n) == level and lines[n].lstrip().startswith('- ') and n > hit:
+                    continue
+                end = n
+                break
+        start, level = hit + 1, level + 1
+    last = hit
+    for n in range(hit + 1, end):
+        if content(n):
+            last = n
+    return hit + 1, last + 1
+
+
+def extract(root, file, symbol):
+    """
+    A snippet of the repository, found by symbol: {file, symbol, start,
+    end, lang, code, cut}. Raises ValueError, with a reason, if the file
+    or the symbol is not there.
+    """
+    path = pathlib.Path(root) / file
+    if not path.is_file():
+        raise ValueError(f'{file} does not exist')
+    text = path.read_text()
+    lang = {'.py': 'python', '.cpp': 'cpp', '.hpp': 'cpp', '.h': 'cpp',
+            '.yaml': 'yaml', '.yml': 'yaml'}.get(path.suffix)
+    finder = {'python': _python_symbol, 'cpp': _cpp_symbol, 'yaml': _yaml_symbol}.get(lang)
+    if finder is None:
+        raise ValueError(f'{file}: no way to find symbols in {path.suffix} files')
+    try:
+        span = finder(text, symbol)
+    except SyntaxError as error:
+        raise ValueError(f'{file} does not parse: {error}') from None
+    if span is None:
+        raise ValueError(f'{file} has no `{symbol}`')
+    first, last = span
+    body = text.splitlines()[first - 1:last]
+    cut = len(body) > MAX_SNIPPET_LINES
+    return {'file': file, 'symbol': symbol, 'start': first, 'end': last, 'lang': lang,
+            'code': '\n'.join(body[:MAX_SNIPPET_LINES]), 'cut': cut}
+
+
+def validate_traces(root, traces, facts):
+    """Every problem with course/traces.yaml: shape, and every symbol found."""
+    if traces is None:
+        return []
+    where = TRACES
+    if not isinstance(traces, dict):
+        return [f'{where} is a mapping: repository, traces, tests']
+    if '_error' in traces:
+        return [traces['_error']]
+    errors = []
+    for part in ('traces', 'tests'):
+        if not isinstance(traces.get(part) or {}, dict):
+            errors.append(f'{where}: `{part}` is a mapping of ids')
+    if errors:
+        return errors
+
+    def place(label, file):
+        # The site image copies src/ and nothing else of the code: a
+        # snippet from anywhere else would pass here and fail there.
+        if isinstance(file, str) and (not file.startswith('src/') or '..' in pathlib.PurePosixPath(file).parts):
+            errors.append(f'{label}: `file` must be under src/ (what the site image copies), not {file!r}')
+            return False
+        return True
+
+    for tid, trace in (traces.get('traces') or {}).items():
+        if not isinstance(trace, dict) or not trace.get('title') or not isinstance(trace.get('spans'), list) \
+                or not trace['spans']:
+            errors.append(f'{where}: trace {tid!r} needs a `title` and a list of `spans`')
+            continue
+        for i, span in enumerate(trace['spans'], 1):
+            if not isinstance(span, dict):
+                errors.append(f'{where}: trace {tid} span {i} is not a mapping')
+                continue
+            for key in ('layer', 'file', 'symbol', 'note'):
+                if not isinstance(span.get(key), str) or not span.get(key):
+                    errors.append(f'{where}: trace {tid} span {i} has no `{key}`')
+            if isinstance(span.get('file'), str) and isinstance(span.get('symbol'), str) \
+                    and place(f'{where}: trace {tid} span {i}', span['file']):
+                try:
+                    extract(root, span['file'], span['symbol'])
+                except ValueError as error:
+                    errors.append(f'{where}: trace {tid} span {i}: {error}')
+    for tid, test in (traces.get('tests') or {}).items():
+        twhere = f'{where}: test {tid!r}'
+        if not isinstance(test, dict):
+            errors.append(f'{twhere} is not a mapping')
+            continue
+        for key in ('title', 'file', 'symbol', 'note'):
+            if not isinstance(test.get(key), str) or not test.get(key):
+                errors.append(f'{twhere} has no `{key}`')
+        if isinstance(test.get('file'), str) and isinstance(test.get('symbol'), str) \
+                and place(twhere, test['file']):
+            try:
+                extract(root, test['file'], test['symbol'])
+            except ValueError as error:
+                errors.append(f'{twhere}: {error}')
+        if not isinstance(test.get('check'), dict):
+            errors.append(f'{twhere} needs a `check`, the state it asserts, in the lab\'s check syntax')
+        else:
+            errors.extend(validate_lab(twhere, {'brief': '-', 'tasks': [{'do': '-', 'check': test['check']}]},
+                                       facts))
+    return errors
+
+
+def validate_code_refs(where, lab, traces, scene):
+    """A lesson's `lab: code:` names traces and tests that exist, and a
+    test's live check needs only what the lesson's scene has."""
+    code = lab.get('code') if isinstance(lab, dict) else None
+    if code is None:
+        return []
+    if not isinstance(code, list):
+        return [f'{where}: lab `code` is a list of trace and test ids']
+    traces = traces if isinstance(traces, dict) else {}
+    known_t = traces.get('traces') if isinstance(traces.get('traces'), dict) else {}
+    known_s = traces.get('tests') if isinstance(traces.get('tests'), dict) else {}
+    errors = []
+    for cid in code:
+        if not isinstance(cid, str):
+            errors.append(f'{where}: lab `code` lists ids, not {cid!r}')
+            continue
+        if cid in known_t:
+            continue
+        if cid in known_s:
+            check = known_s[cid].get('check') if isinstance(known_s[cid], dict) else None
+            if isinstance(check, dict) and scene is not None:
+                have = set(scene) | set(lab.get('scene') or [])
+                for options in task_needs(check):
+                    if not set(options) & have:
+                        errors.append(f'{where}: test {cid!r} needs {" or ".join(options)}, '
+                                      f'which this lesson\'s simulation does not have')
+            continue
+        errors.append(f'{where}: lab code {cid!r} is not a trace or a test in {TRACES} '
+                      f'(traces: {", ".join(known_t)}; tests: {", ".join(known_s)})')
+    return errors
+
+
+def code_json(root, traces):
+    """The traces and tests, snippets extracted, for lab.json."""
+    if not traces:
+        return None
+    root = pathlib.Path(root)
+    commit = os.environ.get('THREEVN_GIT_COMMIT', '')
+    if not commit or commit == 'unknown':
+        try:
+            commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True,
+                                    text=True, timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            commit = ''
+    # No commit known, no links: line numbers against a moving `main`
+    # would point at the wrong lines.
+    out = {'repository': traces.get('repository', ''), 'commit': commit,
+           'traces': {}, 'tests': {}}
+    for tid, trace in (traces.get('traces') or {}).items():
+        out['traces'][tid] = {'title': trace['title'], 'spans': [
+            dict(extract(root, s['file'], s['symbol']), layer=s['layer'], note=s['note'])
+            for s in trace['spans']]}
+    for tid, test in (traces.get('tests') or {}).items():
+        out['tests'][tid] = dict(extract(root, test['file'], test['symbol']), title=test['title'],
+                                 note=test['note'], check=test['check'])
+    return out
 
 
 # ------------------------------------------------------------------ tasks
@@ -695,6 +1100,7 @@ span.jname { cursor: default; }
                    align-items: center; gap: 7px; font: 550 12.5px/1 var(--sans); }
 .lab-dock button:hover { color: var(--ink); background: var(--sunken); }
 .lab-dock button:disabled { opacity: .38; cursor: default; background: none; }
+.lab-dock button[hidden] { display: none; }
 .lab-dock button[aria-pressed="true"] { color: var(--ink); background: var(--sunken);
                                         box-shadow: inset 0 0 0 1px var(--line); }
 .lab-dock button.rec[aria-pressed="true"] { color: var(--bad); }
@@ -779,6 +1185,55 @@ span.jname { cursor: default; }
              border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 6px;
              font: 10.5px/1 var(--mono); color: var(--dim); padding: 5px 6px; }
 .cam-label[hidden] { display: none; }
+/* The Code view: a trace, one span a layer, newest action on top. */
+.trace-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; }
+.trace-head b { font: 600 14.5px/1.3 var(--serif); }
+.trace-head span { color: var(--dim); font: 11px/1.4 var(--mono); }
+.spans { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid
+         color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.spans > li { position: relative; margin: 0 0 10px; }
+.spans > li::before { content: ""; position: absolute; left: -20px; top: 6px; width: 10px; height: 10px;
+                      border-radius: 50%; background: var(--panel); border: 2px solid var(--accent); }
+.span-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; }
+.span-head .layer { font: 600 10.5px/1.6 var(--mono); text-transform: uppercase; letter-spacing: .08em;
+                    color: var(--violet); }
+.span-head a { font: 12px/1.5 var(--mono); }
+.span-head code { font-size: 12px; }
+.span-note { margin: 2px 0 4px; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.spans details, .tests details { margin: 4px 0 0; padding: 0 10px; border-radius: 8px; }
+.spans details > summary, .tests details > summary { padding: 6px 0 6px 24px; font: 500 12px/1.4 var(--mono);
+                                                       color: var(--dim); }
+.spans details > summary::before, .tests details > summary::before { top: 6px; }
+pre.code { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: var(--term); color: var(--term-ink);
+           font: 11.5px/1.5 var(--mono); overflow-x: auto; border-left: 0; white-space: pre; }
+pre.code .ln { color: #6b7690; display: inline-block; min-width: 3.2em; user-select: none; }
+.code-honest { color: var(--dim); font: 11px/1.5 var(--mono); margin: 10px 0 0; }
+.tests { list-style: none; margin: 4px 0 12px; padding: 0; }
+.tests > li { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 0 0 8px; }
+.tests .verdict { font: 600 11px/1.6 var(--mono); padding: 0 7px; border-radius: 999px; margin-left: 6px;
+                  border: 1px solid var(--line); color: var(--dim); }
+.tests .verdict.pass { color: var(--good); border-color: color-mix(in srgb, var(--good) 50%, var(--line)); }
+/* A new trace waiting in a closed Code panel. */
+.lab-dock button.fresh { box-shadow: inset 0 -2px 0 var(--accent); }
+.code-section { font: 600 10.5px/1.4 var(--mono); text-transform: uppercase; letter-spacing: .1em;
+                color: var(--dim); margin: 0 0 6px; }
+/* Game mode's key card: over the view, out of the panels' way. */
+.game-hud { position: absolute; z-index: 2; left: 50%; transform: translateX(-50%); bottom: 104px;
+            display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px;
+            width: max-content; max-width: min(640px, calc(100% - 2 * 368px));
+            font: 11px/1.9 var(--mono); color: var(--dim); padding: 6px 12px; border-radius: 10px;
+            background: color-mix(in srgb, var(--panel) 82%, transparent);
+            border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.game-hud[hidden] { display: none; }
+.game-hud b { color: var(--accent); width: 100%; text-align: center; font-weight: 600; }
+.game-hud kbd { font: 600 10.5px/1 var(--mono); border: 1px solid var(--line); border-bottom-width: 2px;
+                border-radius: 4px; padding: 1px 5px; margin-right: 2px; background: var(--panel); color: var(--ink); }
+.game-hud kbd.on { border-color: var(--accent); color: var(--accent); }
+.game-hud .ax.x { color: #ff7a72; } .game-hud .ax.y { color: #3fbf6f; } .game-hud .ax.z { color: #5b8fff; }
+#lab.inline .game-hud { left: 10px; right: 10px; bottom: 10px; transform: none; max-width: none;
+                        width: auto; justify-content: flex-start; }
+@media (max-width: 1100px) { .game-hud { max-width: calc(100% - 2 * 308px); } }
+@media (max-width: 899px) { #lab:not(.inline) .game-hud { top: 48px; bottom: auto; max-width: calc(100% - 20px); } }
 #lab.inline .lab-hint { left: 10px; right: auto; }
 @media (max-width: 480px) { #lab.inline .lab-dock button span { display: none; } }
 #lab.inline .lab-col .panel + .panel, #lab.inline .lab-col.right { border-top: 1px solid var(--line); }
@@ -821,6 +1276,9 @@ ICONS = {
     'play': '<path d="M8 5l11 7-11 7z"/>',
     'view': '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/>',
     'camera': '<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
+    'code': '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
+    'keys': '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
+    'game': '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14 14h-4l-1.6 1.8A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="13.5" r=".6"/>',
 }
 
 
@@ -852,10 +1310,15 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
     hx = 'h3' if inline_mode else 'h2'
     lab_tasks = lesson.get('lab') if lesson and isinstance(lesson.get('lab'), dict) else None
     panes = [p for p in INSPECTOR if p in have]
+    # The code a lesson shows (its `lab: code:`), or on the Lab page every
+    # trace: '*'. Rendered by lab.js from lab.json.
+    code_ids = ((lab_tasks or {}).get('code') or []) if inline_mode else ['*']
     joints_panel = model and have & {'sliders', 'teleop'}
     classes = 'lab' + (' inline' if inline_mode else '') + ('' if built else ' flow')
     state = ('idle' if inline_mode else 'loading') if built else 'off'
     attrs = f' data-scene="{" ".join(n for n in FEATURES if n in have)}"'
+    if code_ids:
+        attrs += f' data-code="{esc(" ".join(code_ids))}"'
     if lab_tasks:
         attrs += f' data-task="{esc(lesson["id"])}"'
     parts = [f'<div class="{classes}" id="lab" data-state="{state}"{attrs}>']
@@ -893,6 +1356,21 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
             hint = ('click to drive &middot; drag to turn' if have & {'sliders', 'teleop'}
                     else 'click, then drag to turn')
             parts.append(f'<p class="lab-hint js-only" aria-hidden="true">{hint}</p>')
+        if 'teleop' in have:
+            # Game mode's keys, shown while it is on.
+            parts.append(
+                '<div class="game-hud vh" id="game-hud" hidden>'
+                '<b>Game mode: move the gripper. Hold to move, let go to stop.</b>'
+                '<span class="ax x"><kbd>&uarr;</kbd><kbd>&darr;</kbd> X forward / back</span>'
+                '<span class="ax y"><kbd>&larr;</kbd><kbd>&rarr;</kbd> Y left / right</span>'
+                '<span class="ax z"><kbd>W</kbd><kbd>S</kbd> Z up / down</span>'
+                '<span><kbd>Q</kbd><kbd>E</kbd> tilt</span>'
+                '<span><kbd>A</kbd><kbd>D</kbd> roll</span>'
+                '<span><kbd>Space</kbd> grip</span>'
+                '<span><kbd>Shift</kbd> fast</span>'
+                '<span><kbd>H</kbd> home</span>'
+                '<span><kbd>G</kbd> back to <code>make drive</code> keys</span>'
+                '</div>')
     parts.append('</div>')
 
     if built:
@@ -909,7 +1387,15 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
         if panes:
             buttons.append(f'<button data-toggle="p-inspect" aria-pressed="false" aria-label="Inspect">'
                            f'{icon("inspect")}<span>Inspect</span></button>')
+        if code_ids:
+            buttons.append(f'<button data-toggle="p-code" aria-pressed="false" aria-label="Code">'
+                           f'{icon("code")}<span>Code</span></button>')
         tools = []
+        if 'teleop' in have:
+            tools.append(f'<button data-game aria-pressed="false" aria-label="Game mode" '
+                         f'title="Game mode: hold keys to move (G)">{icon("game")}<span>Game</span></button>')
+            tools.append(f'<button data-keycard aria-pressed="true" hidden aria-label="Key guide on the floor" '
+                         f'title="Show or hide the key guide on the floor (K)">{icon("keys")}<span>Keys</span></button>')
         if 'frames' in have:
             tools.append(f'<button data-frames aria-pressed="false" aria-label="Frames" '
                          f'title="Joint frames (F)">{icon("frames")}<span>Frames</span></button>')
@@ -1039,6 +1525,13 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                      f'</header><div class="itabs" role="group" aria-label="View">{tabs}'
                      '</div><div class="body"><pre class="ipane" id="ipane"></pre>'
                      '<p class="sub" id="ipane-note"></p></div></section>')
+    if code_ids:
+        parts.append('<section class="panel" id="p-code" aria-labelledby="h-code" hidden>'
+                     f'<header><{hx} id="h-code">Code</{hx}>'
+                     '<button class="x" data-close="p-code" aria-label="Close">&times;</button>'
+                     '</header><div class="body" id="code-body"><p class="sub">The repository\'s '
+                     'own code behind what you do here appears once you move the arm.</p>'
+                     '</div></section>')
     parts.append('</div>')
     parts.append('</div>')
     return ''.join(parts)
@@ -1107,9 +1600,9 @@ a.labgo:hover { filter: brightness(1.08); }
 """
 
 
-def lab_callout(href, lessons):
+def lab_callout(href, lessons, robot='SO-101'):
     """A short invitation to the lab, for the course's front pages."""
-    return (f'<div class="lab-callout"><div><b>Drive the SO-101 in your browser</b>'
+    return (f'<div class="lab-callout"><div><b>Drive the {robot} in your browser</b>'
             f'<p>The real arm\'s meshes, joints and limits, on the keys of '
             f'<code>make drive</code>. {lessons} lessons have tasks it checks '
             f'as you go. Nothing to install.</p></div>'
@@ -1134,7 +1627,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     missing = []
     model = None
     if profile is None:
-        missing.append(PROFILE)
+        missing.append(str(profile_path(root).relative_to(root)))
     else:
         urdf = root / VENDOR / profile['description']['urdf']
         if not urdf.exists():
@@ -1146,14 +1639,17 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
             urdf_dir = urdf.parent
             for link in model['links'].values():
                 for visual in link['visuals']:
-                    source = urdf_dir / visual['file']
+                    source = mesh_path(urdf_dir, visual['file'])
                     if not source.exists():
-                        missing.append(str(source.relative_to(root)))
+                        missing.append(shown(source, root))
     missing += [f'{THREE}/{name}' for name in THREE_FILES + (THREE_LICENSE,)
                 if not (root / THREE / name).exists()]
     if not (root / APACHE_LICENSE).exists():
         missing.append(APACHE_LICENSE)
     missing = list(dict.fromkeys(missing))
+    # How the profile says its description is fetched (the SO-101's: make
+    # so101-fetch), for the messages below.
+    fetch = ((profile or {}).get('description') or {}).get('fetch') or 'make so101-fetch'
 
     version = ''  # set once the lab's files are written; see below
 
@@ -1170,7 +1666,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
 
     if missing:
         why = ('It needs ' + ', '.join(f'<code>{esc(m)}</code>' for m in missing)
-               + '. <code>make so101-fetch</code> fetches the arm again from the start.')
+               + f'. <code>{esc(fetch)}</code> fetches the arm again from the start.')
         return refuse(why, f'missing {", ".join(missing)}'), None
 
     model['teleop'] = {'jog_steps': jog_steps(root), 'speed': 1,
@@ -1183,7 +1679,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     for link in model['links'].values():
         for visual in link['visuals']:
             name = visual.pop('mesh')
-            source = urdf_dir / visual.pop('file')
+            source = mesh_path(urdf_dir, visual.pop('file'))
             visual['mesh'] = name
             if name in packed:
                 continue
@@ -1192,9 +1688,9 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
                 blob, count = pack_stl(data)
             except (ValueError, struct.error) as error:
                 shutil.rmtree(lab, ignore_errors=True)
-                where = str(source.relative_to(root))
+                where = shown(source, root)
                 return refuse(f'<code>{esc(where)}</code> is not a whole binary STL '
-                              f'({esc(str(error))}). Run <code>make so101-fetch</code> '
+                              f'({esc(str(error))}). Run <code>{esc(fetch)}</code> '
                               f'to fetch the arm again.', f'{where}: {error}'), None
             (meshes / f'{name}.bin').write_bytes(blob)
             packed[name] = f'meshes/{name}.bin'
@@ -1203,6 +1699,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
             triangles += count
     model['meshes'] = packed
     model['tasks'] = tasks
+    model['code'] = code_json(root, load_traces(root))
     lab_json = json.dumps(model, separators=(',', ':'))
     (lab / 'lab.json').write_text(lab_json)
 
@@ -1214,7 +1711,10 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     digest = hashlib.sha256()
     for blob in sorted((meshes / f'{name}.bin').read_bytes() for name in packed):
         digest.update(blob)
-    digest.update(lab_json.encode())
+    # The commit is left out: it changes on every commit, and the version
+    # should change only when what a browser downloads does.
+    hashed = dict(model, code=dict(model['code'], commit='')) if model.get('code') else model
+    digest.update(json.dumps(hashed, separators=(',', ':')).encode())
     digest.update((root / LAB_JS).read_bytes())
     for name in THREE_FILES:
         digest.update((root / THREE / name).read_bytes())
@@ -1242,10 +1742,10 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     so101_notice = urdf_dir / 'NOTICE'
     upstream = so101_notice.read_text().strip() if so101_notice.exists() else ''
     (meshes / 'NOTICE').write_text(
-        'SO-ARM100 / SO-101 meshes, as served by the 3VN Robotics course lab\n\n'
+        f'{model["name"]} meshes, as served by the 3VN Robotics course lab\n\n'
         'The upstream notice, as fetched into vendor/:\n\n'
         + '\n'.join('    ' + line for line in upstream.splitlines()) + '\n\n'
-        'Changed by 3VN for this directory: each STL that so101.urdf names was\n'
+        'Changed by 3VN for this directory: each STL that the URDF names was\n'
         'converted by scripts/build_lab.py into the .bin format beside this file.\n'
         'Vertices are de-duplicated and indexed, and positions are quantised to\n'
         '16 bits across each part\'s own bounding box, a few micrometres on the\n'

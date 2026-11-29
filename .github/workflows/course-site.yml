@@ -37,9 +37,9 @@ on:
       - 'scripts/lab/**'
       - 'scripts/fetch_lab.sh'
       - 'scripts/fetch_so101.sh'
-      # The lab reads the robot's profile and the teleop's jog steps.
-      - 'src/threevn_robot_description/config/so101_follower.yaml'
-      - 'src/threevn_control/threevn_control/teleop.py'
+      # The lab reads the profile and the teleop, and its Code view
+      # extracts snippets from anywhere in the source.
+      - 'src/**'
       - 'Makefile'
       - 'VERSION'
       - 'docker/Dockerfile.site'
@@ -54,9 +54,9 @@ on:
       - 'scripts/lab/**'
       - 'scripts/fetch_lab.sh'
       - 'scripts/fetch_so101.sh'
-      # The lab reads the robot's profile and the teleop's jog steps.
-      - 'src/threevn_robot_description/config/so101_follower.yaml'
-      - 'src/threevn_control/threevn_control/teleop.py'
+      # The lab reads the profile and the teleop, and its Code view
+      # extracts snippets from anywhere in the source.
+      - 'src/**'
       - 'Makefile'
       - 'VERSION'
       - 'docker/Dockerfile.site'

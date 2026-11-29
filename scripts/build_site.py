@@ -974,7 +974,7 @@ def load_course(root):
     if not course.is_dir():
         return []
     stages = [yaml.safe_load(f.read_text()) for f in sorted(course.glob('*.yaml'))
-              if f.name not in (TAGS_FILE, COURSE_FILE)]
+              if f.name not in (TAGS_FILE, COURSE_FILE, pathlib.Path(build_lab.TRACES).name)]
     number = 0
     for stage in stages:
         lessons = stage.get('lessons') or []
@@ -1137,6 +1137,9 @@ def validate(stages, root, tags=None, meta=None):
     # What a lab task may name: the robot's joints and poses, from its
     # profile. A checkout without the profile skips that part of the check.
     lab_facts = build_lab.lab_facts(root)
+    # The code behind the lab's actions: every symbol it names must exist.
+    lab_traces = build_lab.load_traces(root)
+    errors.extend(build_lab.validate_traces(root, lab_traces, lab_facts))
     scene_have = []  # the simulation's features so far, in stage order
     seen_ids, seen_terms = {}, {}
     order = {le.get('id'): le.get('index')
@@ -1320,6 +1323,7 @@ def validate(stages, root, tags=None, meta=None):
             lab = lesson.get('lab')
             if lab is not None:
                 errors.extend(build_lab.validate_lab(lwhere, lab, lab_facts, scene_have))
+                errors.extend(build_lab.validate_code_refs(lwhere, lab, lab_traces, scene_have))
                 # Its text is lesson text: a Make target it names must
                 # exist and a doc it links must be there, like a step's.
                 texts = [lab.get('brief')] if isinstance(lab, dict) else []
@@ -2427,7 +2431,8 @@ def index_html(stages, meta, counts, vocab):
                  f'they teach is here, their steps on the {esc(robot["name"])} '
                  f'are not written yet.')
     parts.append(note + '</div>')
-    parts.append(build_lab.lab_callout('lab.html', len(build_lab.lab_lessons(stages))))
+    parts.append(build_lab.lab_callout('lab.html', len(build_lab.lab_lessons(stages)),
+                                       esc(robot['name'])))
 
     parts.append(how_it_works())
     parts.append('<h2>The course</h2>')
@@ -2571,7 +2576,8 @@ def home_html(meta, view, counts):
         f'&rarr;</a><a href="{meta["id"]}/robot.html">About the '
         f'{esc(robot["name"])}</a></p></div></article>',
         '</div>',
-        build_lab.lab_callout(f'{meta["id"]}/lab.html', len(build_lab.lab_lessons(view))),
+        build_lab.lab_callout(f'{meta["id"]}/lab.html', len(build_lab.lab_lessons(view)),
+                              esc(robot['name'])),
         f'<h2>What is in it</h2><ol>{stage_list}</ol>',
         how_it_works(),
         '<h2>Reference</h2>',

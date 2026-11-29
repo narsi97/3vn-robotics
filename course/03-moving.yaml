@@ -59,6 +59,19 @@ lessons:
       machine one of them can still miss its activation window — the
       pitfall below is the most common thing to go wrong in this whole
       stage.
+    lab:
+      brief: >-
+        RViz draws the arm at the joint positions `joint_state_broadcaster`
+        publishes; with that controller missing, the picture freezes. This
+        page draws its arm the same way, from its own joint states. It runs
+        no Gazebo and no ROS: it is a kinematic arm, with no physics.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**. This is the topic RViz and the teleop both read.
+          check: {view: states}
+        - do: Drag the `shoulder_lift` slider back past -0.5 rad (about -29°) and watch its position change in the inspector.
+          check: {view: states, joint: shoulder_lift, below: -0.5}
+        - do: Press `h` (or the **home** button). Upper arm vertical, forearm and gripper level, the pose RViz shows first.
+          check: {did: home, pose: home}
     steps:
       - do: Start the robot.
         run: make play
@@ -163,6 +176,21 @@ lessons:
       **Version mismatches can fail silently.** The bridge here speaks a
       newer WebSocket subprotocol. An older Foxglove asks for the old one,
       gets HTTP 400, and reports only a failed connection.
+    lab:
+      brief: >-
+        What Foxglove receives instead of pixels: transforms. The inspector's
+        **tf** view prints the one transform from `base_link` to the gripper,
+        a handful of numbers that are enough to draw it on your own machine.
+      tasks:
+        - do: Open **Inspect**, then **tf**.
+          check: {view: tf}
+        - do: Press **ready**, and read the translation. About (0.279, 0, 0.095) m.
+          check: {view: tf, pose: ready}
+        - do: Predict which way `y` goes, then swing `shoulder_pan` positive until the translation's `y` is below -0.1 m.
+          hint: Positive `shoulder_pan` turns the arm to its right, which is negative y.
+          check: {view: tf, tool: {y_below: -0.1}}
+        - do: Press `f` (or **Frames**) to draw each joint's own frame. In Foxglove these come from `/tf`, not from a framebuffer.
+          check: {view: frames}
     steps:
       - do: With `make play` running, use the browser view first.
         expect: Usable, possibly laggy.
@@ -276,6 +304,8 @@ lessons:
       they say there is no base, rather than publishing to a topic nobody
       listens to — a silent failure the next lesson shows you how to see.
     lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [jog, home, jaw, clamp-holds]
       brief: >-
         The keys of `make drive`, and its rules: a jog adds to the last
         target, stops at the limit and says so, and the jaw moves in
@@ -388,6 +418,21 @@ lessons:
       version — it was accepted and silently ignored. And **`ros2 topic pub`
       stamps messages with time zero**, which TF treats as ancient, so a
       transform you published by hand appears not to exist.
+    lab:
+      brief: >-
+        Two ways to command the same arm. A named pose behaves like an action
+        goal: one target, seconds of motion, a clear end. Game mode (`G`) is
+        a stream: velocities while a key is held, latest wins, and it brakes
+        when the stream stops. The `,`/`.` jogs are short position targets,
+        what the teleop publishes on the trajectory topic.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**, and press **pick**. Watch the velocities rise, fall, and end at zero.
+          check: {view: states, pose: pick}
+        - do: Press `G` for Game mode and hold the up arrow to push the gripper out past x = 0.30 m. Let go, and it stops.
+          hint: Game mode is velocity control; letting go of the key brakes the arm.
+          check: {did: jog, tool: {x_above: 0.3}}
+        - do: Press `G` again to leave Game mode, press `5` for `wrist_roll`, and press `.` until it is past 0.3 rad. Each press is one target, and the arm holds between presses.
+          check: {joint: wrist_roll, above: 0.3}
     steps:
       - do: With `make play` running, open a shell and list what is running.
         run: |
@@ -513,6 +558,19 @@ lessons:
       client went the same way: they spend *simulated* seconds, with a
       wall-clock backstop so a frozen simulator cannot hang the caller
       forever.
+    lab:
+      brief: >-
+        This page's `header.stamp` counts wall seconds since it loaded; in
+        Gazebo the same field is simulated time from `/clock`. Each task
+        here is a post-condition the page polls: it completes when the arm
+        is there and still, however long that takes, not after a fixed wait.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**, and watch `header.stamp.sec` count.
+          check: {view: states}
+        - do: Press **rest**. The task completes only once the arm has arrived and stopped.
+          check: {pose: rest}
+        - do: Press `h` (or **home**) and count. A home is a 2 s move; a check made 0.3 s after the key press would fail on a perfect arm.
+          check: {did: home, pose: home}
     steps:
       - do: With `make play` running, sample the real-time factor five times.
         run: "make shell\ngz topic -e -t /world/empty_bench/stats -n 5 | grep real_time_factor\n"
@@ -592,6 +650,23 @@ lessons:
       joints it drives, rather than carrying a list that is right for one
       robot. And **read joints by name, never by position**: `/joint_states`
       lists them in its own order, which is not the controller's.
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [pose]
+      brief: >-
+        Send this lesson's goal, `[0.4, -0.3, 0.5, 0.2, 0.0]`, by hand. Like
+        the mock, this page reports back what it was told, with no physics.
+        Its inspector lists joints in the controller's order; the real
+        `/joint_states` uses its own, which is why code reads them by name.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**, and set `shoulder_pan` to 0.4 rad (about 23°) with its slider.
+          check: {view: states, joint: shoulder_pan, above: 0.38, below: 0.42}
+        - do: Set `shoulder_lift` to -0.3 rad (about -17°).
+          check: {joint: shoulder_lift, above: -0.32, below: -0.28}
+        - do: Set `elbow_flex` to 0.5 rad (about 29°).
+          check: {joint: elbow_flex, above: 0.48, below: 0.52}
+        - do: Set `wrist_flex` to 0.2 rad (about 11°), and read the five positions in the inspector by name.
+          check: {view: states, joint: wrist_flex, above: 0.18, below: 0.22}
     steps:
       - do: Start the arm on the mock backend.
         run: make mock
@@ -689,6 +764,24 @@ lessons:
       a gripper that would never open again. But it means **this arm has
       never been proven to pick anything up**. Tier 6 takes that on. A step
       with no check asserts nothing.
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [pose, jaw]
+      brief: >-
+        Run `pick_and_place` by hand, through its named poses, and record it.
+        The replay is the demo; the poses and the jaw are what the scenario
+        checks. Nothing here checks that anything was carried, and in the
+        scenario nothing does either.
+      tasks:
+        - do: Press **Record**, then **pick**.
+          check: {pose: pick}
+        - do: Press **place**, and open the jaw with `[` at least two quarters. The release is the step with a check.
+          check: {pose: place, joint: gripper, above: 0.6}
+        - do: Press `h` (or **home**), then press **Record** again to stop.
+          hint: If Record is not lit, you did not start one in the first task. Press it, move, and press it again.
+          check: {did: record, pose: home}
+        - do: Press **Replay** and watch the same setpoints again.
+          check: {did: replay}
     steps:
       - do: List the scenarios.
         run: "make shell\nros2 run threevn_control run_scenario --list\n"

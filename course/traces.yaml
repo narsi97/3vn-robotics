@@ -1,0 +1,149 @@
+# The code behind what the lab does: for each action, the chain of the
+# repository's own code that would carry it on the real stack, layer by
+# layer, from the key to the bytes on the servo bus.
+#
+# Snippets are not copied here. The site build finds each `symbol` in its
+# `file` -- a Python function or method by name, a C++ function by name,
+# a YAML key path -- and extracts it from the repository as it is, so the
+# code a student reads is the code that runs. `make course-check` fails if
+# a symbol named here no longer exists, the same rule as a Make target a
+# lesson names.
+#
+# The browser does not run this code: it runs a JavaScript model of the
+# arm. The lab says so, and shows this as the path a command would take,
+# with the values the model computed written into each step's note.
+#
+# A note may use {names} the lab fills in from the action: see each trace.
+# A lesson shows traces and tests with `lab: code: [ids]`; the Lab page
+# shows every trace.
+
+repository: https://github.com/narsi97/3vn-robotics
+
+traces:
+  jog:
+    title: A jog, from the key to the bus
+    # {joint} {from} {step} {wanted} {target} {clamped} {seconds} {positions} {packet}
+    spans:
+      - layer: teleop
+        file: src/threevn_control/threevn_control/teleop.py
+        symbol: Teleop._on_jog
+        note: '{joint}: last target {from} + step {step} = {wanted} rad{clamped}'
+      - layer: teleop
+        file: src/threevn_control/threevn_control/teleop.py
+        symbol: Teleop._send_arm
+        note: 'Publishes one JointTrajectory point to /arm_controller/joint_trajectory, {seconds} s away: [{positions}]'
+      - layer: controller manager
+        file: src/threevn_bringup/config/so101_controllers.yaml
+        symbol: controller_manager.ros__parameters
+        note: 'Runs the controllers at 50 Hz, and enforce_command_limits clamps every command to the URDF limits, below the hardware seam.'
+      - layer: trajectory controller
+        file: src/threevn_bringup/config/so101_controllers.yaml
+        symbol: arm_controller
+        note: 'Interpolates from where the arm is to the point: one setpoint for each joint, every cycle.'
+      - layer: hardware interface
+        file: src/threevn_hardware/src/feetech_system_interface.cpp
+        symbol: FeetechSystemInterface::write
+        note: 'Every cycle: each joint''s command, or where it was last seen if nothing has commanded it.'
+      - layer: hardware interface
+        file: src/threevn_hardware/src/feetech_system_interface.cpp
+        symbol: FeetechSystemInterface::writeGoals
+        note: 'Radians to counts with the profile''s zero_count and direction, then one packet for all servos.'
+      - layer: protocol
+        file: src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
+        symbol: encodeSyncWrite
+        note: 'The bytes on the wire: {packet}'
+
+  home:
+    title: Home, from the key to the bus
+    # {seconds} {positions} {packet}
+    spans:
+      - layer: teleop
+        file: src/threevn_control/threevn_control/teleop.py
+        symbol: Teleop._on_home
+        note: 'Every arm joint''s target to 0, over {seconds} s.'
+      - layer: teleop
+        file: src/threevn_control/threevn_control/teleop.py
+        symbol: Teleop._send_arm
+        note: 'One JointTrajectory point: [{positions}]'
+      - layer: trajectory controller
+        file: src/threevn_bringup/config/so101_controllers.yaml
+        symbol: arm_controller
+        note: 'Interpolates there, one setpoint a cycle.'
+      - layer: hardware interface
+        file: src/threevn_hardware/src/feetech_system_interface.cpp
+        symbol: FeetechSystemInterface::writeGoals
+        note: 'Each setpoint as counts, every cycle.'
+      - layer: protocol
+        file: src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
+        symbol: encodeSyncWrite
+        note: 'At the end of the move: {packet}'
+
+  pose:
+    title: A named pose, the way a scenario sends it
+    # {pose} {positions} {seconds} {packet}
+    spans:
+      - layer: robot client
+        file: src/threevn_control/threevn_control/robot_client.py
+        symbol: RobotClient.move_to_named
+        note: 'Looks up `{pose}` in the robot''s own description: [{positions}]'
+      - layer: robot client
+        file: src/threevn_control/threevn_control/robot_client.py
+        symbol: RobotClient.move_joints
+        note: 'Checks every position against its limit, then sends a FollowJointTrajectory goal and waits for the result.'
+      - layer: trajectory controller
+        file: src/threevn_bringup/config/so101_controllers.yaml
+        symbol: arm_controller
+        note: 'Accepts the goal, interpolates, and reports success when the arm is within its tolerances.'
+      - layer: hardware interface
+        file: src/threevn_hardware/src/feetech_system_interface.cpp
+        symbol: FeetechSystemInterface::writeGoals
+        note: 'Each setpoint as counts, every cycle.'
+      - layer: protocol
+        file: src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
+        symbol: encodeSyncWrite
+        note: 'At the pose: {packet}'
+
+  jaw:
+    title: The jaw, from the key to the bus
+    # {from} {target} {packet}
+    spans:
+      - layer: teleop
+        file: src/threevn_control/threevn_control/teleop.py
+        symbol: Teleop._on_gripper
+        note: 'A quarter of the travel between closed and open: {from} to {target} rad. Not onto the hard stop.'
+      - layer: gripper controller
+        file: src/threevn_bringup/config/so101_controllers.yaml
+        symbol: gripper_controller
+        note: 'A GripperActionController: one joint, a position and an effort limit.'
+      - layer: protocol
+        file: src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
+        symbol: encodeSyncWrite
+        note: 'The jaw is servo 6 in the same packet: {packet}'
+
+# Tests a lesson can show beside its simulation: the test's own code, and
+# a live check, in the lab's check syntax, of the state the test asserts.
+tests:
+  limits-match:
+    title: The limits in the URDF are the limits in the profile, across a unit conversion
+    file: src/threevn_robot_description/test/test_limits_match_yaml.py
+    symbol: test_joint_limits_match_config
+    note: 'This test runs over the 3VN Arm 1 profiles, written in degrees; the SO-101''s limits are upstream''s, in radians. The idea is the same: the limit the arm stops at must be the source''s. Drive elbow_flex to it and convert it.'
+    check: {joint: elbow_flex, at: lower}
+  poses-clear-bench:
+    title: Every named pose keeps the tool off the bench
+    file: src/threevn_control/test/test_named_poses_clear_the_bench.py
+    symbol: test_every_named_pose_keeps_the_tool_above_the_bench
+    note: 'pick is the pose that comes closest. Send the arm there: the tool stays above the bench.'
+    check: {pose: pick, tool: {z_above: 0.02}}
+  check-can-fail:
+    title: The same check, shown it can fail
+    file: src/threevn_control/test/test_named_poses_clear_the_bench.py
+    symbol: test_the_check_can_fail
+    note: 'A check that never fails proves nothing. Make it fail: drive the arm into the bench.'
+    check: {contact: true}
+  clamp-holds:
+    title: A jog clamps at the limit
+    file: src/threevn_control/test/test_teleop.py
+    symbol: test_clamp_holds_the_bounds
+    note: 'The teleop''s clamp, tested on its own. Jog shoulder_pan into its upper limit.'
+    check: {joint: shoulder_pan, at: upper}

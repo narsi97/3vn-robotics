@@ -70,6 +70,25 @@ lessons:
       missing, quiet or garbled servo all run with no simulator and no
       hardware. That is deliberate: those tests run in
       seconds, so they run constantly.
+    lab:
+      brief: >-
+        This page is a kinematic model: no ROS, no physics. So it can show
+        the things the fast layer checks (geometry, limits, where the tool
+        ends up) and not what needs Gazebo. Do a bottom-layer check by hand,
+        then meet one thing only physics can judge.
+      tasks:
+        - do: Open the **tf** view in the inspector. It prints what `tf2_echo base_link gripper_frame_link` would.
+          check: {view: tf}
+        - do: >-
+            Press the **ready** pose button. The fast suite asserts, from a
+            hand-worked value, that the tool lands at about (0.279, 0, 0.095) m;
+            read the translation and compare.
+          check: {pose: ready}
+        - do: >-
+            Drive the arm into the bench. The lab can only say a link is below
+            the surface; what that contact would do to the arm is a question
+            for physics, the `make test-sim` layer.
+          check: {contact: true}
     steps:
       - do: Run the fast layer. It needs no robot, so it is the same command.
         run: time make test
@@ -171,6 +190,28 @@ lessons:
       averaged turns in both directions until they cancelled. The signal
       both times: the metric could no longer tell apart two things known to
       be different. That means the measurement is broken, not the system.
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [poses-clear-bench, check-can-fail]
+      brief: >-
+        Two of the lesson's patterns, done with the arm. Work out an expected
+        value by hand before you look, so it can disagree with the model;
+        then read two poses known to differ, and see what a careless summary
+        number would make of them.
+      tasks:
+        - do: >-
+            Before moving: with only `shoulder_pan` at +90°, which way does the
+            tool go, and roughly how far? Write it down, then turn it past
+            +89° and read the **tf** view.
+          hint: Positive pan swings the tool to the arm's right, negative y, about 39 cm out, with x near 0.
+          check: {joint: shoulder_pan, above: 1.55, tool: {y_below: -0.3, x_below: 0.1}}
+        - do: Press **pick** and read the tool's y in the **tf** view.
+          check: {pose: pick}
+        - do: >-
+            Press **place** and read y again. It is +0.122 one way and
+            -0.122 the other. Averaged, the two give 0, as if neither pose
+            were off-centre: the summary can no longer tell them apart.
+          check: {pose: place}
     steps:
       - do: Read the matcher's own test.
         run: grep -n -B2 -A12 "def test_test_dependencies_are_not_forbidden_by_accident" src/threevn_bringup/test/test_package_dependencies.py
@@ -268,6 +309,25 @@ lessons:
       file under `build/`, not only this run's. A failure fixed an hour ago
       kept being reported, and a green lint run looked red. The targets now
       clear old results first.
+    lab:
+      brief: >-
+        The arm has a budget too: no joint may move faster than 1.7434 rad/s,
+        and the controller holds that by structure, on every move, not by
+        hoping. Watch the velocities in /joint_states stay under it. The page
+        shows the speed limit; it does not time any test.
+      tasks:
+        - do: Open the **/joint_states** view in the inspector.
+          check: {view: states}
+        - do: 'Set the step to its largest, 4 of 4 (0.20 rad), and jog any joint once. A 0.20 rad jog takes 0.35 s: read the peak velocity.'
+          check: {step: 4, did: jog}
+        - do: Drive `shoulder_pan` to its upper limit, +110°.
+          check: {joint: shoulder_pan, at: upper}
+        - do: >-
+            Press `h` and watch the clock. Home takes 2 s, longer only if a
+            joint would otherwise pass 1.7434 rad/s: from +110° on the pan,
+            just over 2 s. A time that holds because of how the move is built,
+            the way the suite's 60 seconds does.
+          check: {did: home, pose: home}
     steps:
       - do: Time the suite.
         run: time make test
@@ -363,6 +423,28 @@ lessons:
       this layer was not, and it failed, unnoticed, for nearly two weeks,
       until the course's own verification ran `make test-ros`. A test layer nobody runs is not a safety net. It is
       a list of things that used to be true.
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [jog, clamp-holds]
+      brief: >-
+        The two limit tests, by hand. This page has no hard stops in a
+        physics joint, like the mock; the limits hold only because the
+        software clamps every command, as `enforce_command_limits` does below
+        the seam. It is not ROS: unlike a clamped goal, a jog here says when
+        it stopped at a limit.
+      tasks:
+        - do: Open the **/joint_states** view, and check all six joints are listed, as the interface contract requires.
+          check: {view: states}
+        - do: >-
+            The out-of-limit test: hold `.` on `shoulder_pan` (or drag its
+            slider) well past the end. It stops at 1.9199 rad, 110°, and not
+            at the 200° the unclamped mock reached.
+          check: {joint: shoulder_pan, at: upper}
+        - do: >-
+            The partner test: an in-limit command must arrive unchanged. Press
+            **ready** and read `elbow_flex` at 0.8 and `wrist_flex` at 0.5,
+            exactly.
+          check: {pose: ready}
     steps:
       - do: Run the integration layer against the SO-101.
         run: make test-ros
@@ -478,6 +560,22 @@ lessons:
       No platform is pinned, either. The base image is published natively
       for both architectures, so it builds natively on an Apple Silicon Mac
       and on an x86 runner. Pinning one would force emulation on the other.
+    lab:
+      brief: >-
+        No image is built here, and the robot's image carries no simulator,
+        so a page like this one is development-side by definition. What it
+        can show is the half of `make runtime-verify` that matters most: a
+        stack that starts publishes joint states and a transform, and moves
+        when asked.
+      tasks:
+        - do: Open the **/joint_states** view. The runtime image must publish these same six joints.
+          check: {view: states}
+        - do: Press **ready**. A stack that is clean but cannot do this has solved only the easy half.
+          check: {pose: ready}
+        - do: >-
+            Open the **tf** view: the transform `robot_state_publisher` would
+            publish from the runtime image, with no Gazebo anywhere in it.
+          check: {view: tf}
     steps:
       - do: Build the robot image.
         run: make runtime
@@ -571,6 +669,19 @@ lessons:
       pushes to `main` and on pull requests. Work on a branch that has never
       been opened as a pull request **has never been through CI**, however
       green it is locally.
+    lab:
+      brief: >-
+        CI's promise is that the same input gives the same result wherever
+        it runs. Record and replay is the arm-sized version: the same
+        setpoints, played again, put the arm in the same place. The page runs
+        on one machine; it cannot show you two architectures, or any CI.
+      tasks:
+        - do: Press **Record**, move two or three joints, and press it again to stop.
+          check: {did: record}
+        - do: Press `h` to home the arm. Note where the recording ended.
+          check: {did: home, pose: home}
+        - do: Press **Replay**, and watch the arm end exactly where the recording did.
+          check: {did: replay}
     steps:
       - do: Read the workflow. Find the three decision checks.
         run: less .github/workflows/ci.yml
@@ -675,6 +786,24 @@ lessons:
       **Digests, not tags.** A tag can be moved; a content digest cannot.
       The release manifest records the digest for each architecture, and
       anything that must be reproducible pulls by digest.
+    lab:
+      brief: >-
+        A named pose is like a tag: a name that could be redefined. The five
+        numbers in /joint_states are like the digest: what the arm actually
+        did. Read the numbers behind a name, then reproduce them without it.
+      tasks:
+        - do: >-
+            Press **ready**, open the **/joint_states** view, and read its positions:
+            0, -0.6, 0.8, 0.5, 0.
+          check: {pose: ready, view: states}
+        - do: Press `h` to home the arm.
+          check: {did: home, pose: home}
+        - do: >-
+            Now reach ready with the sliders alone, not the button:
+            `shoulder_lift` -34.4°, `elbow_flex` 45.8°, `wrist_flex` 28.6°.
+            The numbers, not the name, are the evidence.
+          hint: Each joint must be within about 1° of its value.
+          check: {pose: ready}
     steps:
       - do: Find the single source, and check the packages agree with it.
         run: |
@@ -775,6 +904,24 @@ lessons:
       at the SSH step, with an explanation. That is the correct behaviour: a
       deploy pipeline that reports success against nothing is worse than one
       that admits it cannot proceed.
+    lab:
+      brief: >-
+        GitHub's gates are not on this page, but the last line of defence is:
+        the machine's own refusals. A joint will not pass its limit, a command
+        for hardware that does not exist is refused out loud, and a move is
+        done only when the arm has arrived and stopped, which is readiness,
+        not liveness.
+      tasks:
+        - do: Drive `wrist_flex` to its lower limit, -95°, and try to go further.
+          check: {joint: wrist_flex, at: lower}
+        - do: >-
+            Press `w`, the drive-forward key. The arm has no base, and it says
+            so instead of pretending, as the deploy fails at SSH with no arm.
+          check: {did: no-base}
+        - do: >-
+            Press `h`. This task completes only when every joint is home and
+            the arm has stopped moving, not when the key was pressed.
+          check: {did: home, pose: home}
     steps:
       - do: Find the three gates in the workflow.
         run: grep -n -E "DEPLOY|environment:|digest" .github/workflows/hardware-deploy.yml
@@ -886,6 +1033,22 @@ lessons:
       One thing is on: GitHub's secret scanning and push protection. They
       are settings too, and settings belong to a repository, not to its
       files, so check your own copy's rather than assuming them.
+    lab:
+      brief: >-
+        The arm on this page is an input too: its joints, axes and limits come
+        from the pinned SO-101 description, not from anything written here.
+        Read a few of those inputs off the model. The page checks no checksum;
+        it only shows what the description says.
+      tasks:
+        - do: Turn on **Frames** (`f`). Every axis and ring is a joint origin taken from the description.
+          check: {view: frames}
+        - do: Drive `elbow_flex` to its upper limit and read it, 1.69 rad, 97°, the description's number.
+          check: {joint: elbow_flex, at: upper}
+        - do: >-
+            Drive `wrist_roll` to its lower limit, -157°. It is +163° the other
+            way: an asymmetry nobody would guess, which is why it is read from
+            the input and not assumed.
+          check: {joint: wrist_roll, at: lower}
     steps:
       - do: List the base images. Most lines name an earlier stage; the rest name someone else's image.
         run: grep -n "^FROM" docker/Dockerfile docker/Dockerfile.site vps/fleet/cloud/Dockerfile
@@ -1079,6 +1242,24 @@ lessons:
       none of the `ROBOT_*` secrets has been set. That is exactly why they
       were fixed then: before the first key exists, each fix costs a few
       lines. Afterwards, each one comes with a key rotation.
+    lab:
+      brief: >-
+        Audit this page's gate the way the lesson audits the workflow: try
+        every route a command can take, and separate what holds from what only
+        looks like it does. The joint limits hold on every route. The bench
+        does not: it is reported, never refused.
+      tasks:
+        - do: Route one, the slider. Drag `shoulder_lift` to the bottom of its range, -100°.
+          check: {joint: shoulder_lift, at: lower}
+        - do: Route two, the keys. Jog `shoulder_pan` with `,` until it reaches its lower limit, -110°.
+          check: {did: jog, joint: shoulder_pan, at: lower}
+        - do: Press `h` to home the arm.
+          check: {did: home, pose: home}
+        - do: >-
+            Now drive the arm into the bench. It goes, turns red, and is
+            reported, but nothing stopped it: a gap like a clamped goal that
+            still reports `SUCCEEDED`.
+          check: {contact: true}
     steps:
       - do: Find every place the workflow uses an input.
         run: grep -n 'inputs\.' .github/workflows/hardware-deploy.yml
