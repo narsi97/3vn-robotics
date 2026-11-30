@@ -103,7 +103,12 @@ FEATURES = {
     'cube': 'a cube on the bench to reach for',
     'camera': 'an overhead camera, and its picture inset in the view',
     'dataset': 'the inspector\'s dataset view: a recording as episode rows',
+    'sort': 'blocks of two colours, a tray at each side and a prompt saying which '
+            'goes where; the jaw picks up a block it closes on',
 }
+#: The trays a `sort` prompt may send a colour to, and the colours.
+SIDES = ('left', 'right')
+COLOURS = ('red', 'blue')
 INSPECTOR = ('states', 'tf', 'bus', 'dataset')
 
 
@@ -150,6 +155,33 @@ def validate_scene(where, scene):
     if not isinstance(scene.get('caption'), str) or not scene['caption'].strip():
         errors.append(f'{where}: scene has no `caption`, which a lesson without '
                       f'tasks shows under its simulation')
+    final = scene.get('final', [])
+    if not isinstance(final, list):
+        errors.append(f'{where}: scene `final` is a list of features')
+        final = []
+    if final and (not isinstance(scene.get('final_caption'), str)
+                  or not scene['final_caption'].strip()):
+        errors.append(f'{where}: a scene with `final` features needs a `final_caption`, '
+                      f'which the stage\'s page and the front page show instead')
+    for name in final:
+        if name not in FEATURES:
+            errors.append(f'{where}: scene final feature {name!r} is not one the lab has')
+    prompts = scene.get('prompts')
+    if 'sort' in list(adds) + list(final):
+        if not isinstance(prompts, list) or not prompts:
+            errors.append(f'{where}: a scene with `sort` needs `prompts`, each with '
+                          f'`say` and a tray ({", ".join(SIDES)}) per colour '
+                          f'({", ".join(COLOURS)})')
+            prompts = []
+        for i, prompt in enumerate(prompts):
+            if (not isinstance(prompt, dict) or not isinstance(prompt.get('say'), str)
+                    or any(prompt.get(c) not in SIDES for c in COLOURS)
+                    or set(prompt) - {'say', *COLOURS}):
+                errors.append(f'{where}: prompt {i + 1} is `say:` plus '
+                              f'{" and ".join(f"`{c}:`" for c in COLOURS)}, each '
+                              f'{" or ".join(SIDES)}')
+    elif prompts is not None:
+        errors.append(f'{where}: scene `prompts` are only for a scene with `sort`')
     return errors
 
 
@@ -172,6 +204,35 @@ def scenes(view):
             extra = [n for n in (own or []) if n in FEATURES and n not in have]
             out[lesson['id']] = (have + extra, caption)
     return out
+def stage_scenes(view):
+    """
+    Every stage's finished scene, as {stage id: (features, caption)}: what
+    the stages up to and including it have added, plus its `final:`
+    features, which only its finished version shows (its own page and the
+    front page), never its lessons.
+    """
+    have, caption, out = [], '', {}
+    for stage in view:
+        scene = stage.get('scene') if isinstance(stage.get('scene'), dict) else {}
+        for name in scene.get('adds') or []:
+            if name in FEATURES and name not in have:
+                have.append(name)
+        caption = scene.get('caption') or caption
+        final = [n for n in scene.get('final') or [] if n in FEATURES and n not in have]
+        shown = scene.get('final_caption') if final else None
+        out[stage['id']] = ([n for n in FEATURES if n in have + final], shown or caption)
+    return out
+
+
+def sort_prompts(view):
+    """The prompts of the scene that has `sort`, for lab.json."""
+    for stage in view:
+        scene = stage.get('scene') if isinstance(stage.get('scene'), dict) else {}
+        if scene.get('prompts'):
+            return scene['prompts']
+    return []
+
+
 EVENTS = ('home', 'jog', 'no-base', 'record', 'replay')
 TOOL_KEYS = ('x_above', 'x_below', 'y_above', 'y_below', 'z_above', 'z_below')
 
@@ -1207,6 +1268,39 @@ span.jname { cursor: default; }
              border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 6px;
              font: 10.5px/1 var(--mono); color: var(--dim); padding: 5px 6px; }
 .cam-label[hidden] { display: none; }
+/* Front page: a card per stage under the simulation, which shows that
+   stage's finished scene. Without JavaScript only their links work. */
+.stage-cards { list-style: none; padding: 0; margin: 14px 0 26px; display: grid;
+               grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.stage-cards li { display: flex; flex-direction: column; border: 1px solid var(--line);
+                  border-radius: 10px; background: var(--panel); overflow: hidden; }
+.stage-card { all: unset; box-sizing: border-box; cursor: pointer; flex: 1; position: relative;
+              display: flex; flex-direction: column; justify-content: flex-start;
+              padding: 12px 14px 8px 48px; font-size: 14px; color: var(--dim); }
+.stage-card .n { position: absolute; left: 14px; top: 12px; font: 600 13px/1.7 var(--mono);
+                 color: var(--violet); }
+.stage-card b { display: block; color: var(--ink); font: 600 16px/1.4 var(--serif); }
+.stage-card:hover { background: var(--sunken); }
+.stage-card:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.stage-cards li:has([aria-pressed="true"]) { border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset; }
+.stage-cards a { font-size: 13px; padding: 0 14px 10px 48px; }
+html:not(.js) .stage-card { cursor: default; }
+/* The sorting scene's prompt, over the view. */
+.sort-prompt { position: absolute; z-index: 2; top: 12px; right: 12px; width: min(340px, calc(100% - 24px));
+               box-sizing: border-box; padding: 8px 12px; border-radius: 10px; font-size: 13.5px;
+               background: color-mix(in srgb, var(--panel) 88%, transparent);
+               border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.sort-prompt .lbl { font: 600 10.5px/1.4 var(--mono); color: var(--accent); letter-spacing: .06em;
+                    text-transform: uppercase; }
+.sort-prompt q { display: block; color: var(--ink); font: 600 15px/1.4 var(--serif); quotes: none; }
+.sort-prompt .row { display: flex; align-items: center; gap: 8px; margin-top: 6px;
+                    color: var(--dim); font: 11.5px/1.4 var(--mono); }
+.sort-prompt .row span { flex: 1; }
+.sort-prompt .row.done span { color: var(--ok, #3fb950); }
+@media (max-width: 640px) { .sort-prompt { top: auto; bottom: 40px; left: 8px; right: 8px; width: auto; } }
+.sort-prompt button { font: inherit; padding: 2px 8px; border-radius: 999px; cursor: pointer;
+                      border: 1px solid var(--line); background: var(--sunken); color: var(--ink); }
 /* The Code view: a trace, one span a layer, newest action on top. */
 .trace-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; }
 .trace-head b { font: 600 14.5px/1.3 var(--serif); }
@@ -1315,7 +1409,7 @@ def _deg(radians):
 
 
 def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
-             scene=None, lesson=None):
+             scene=None, lesson=None, about=None):
     """
     The lab's HTML, for the Lab page (`mode='page'`, every feature) or for
     one lesson (`mode='inline'`, that lesson's scene and its tasks).
@@ -1448,12 +1542,14 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
     # Left: the task, the scene, or the list of lessons that have tasks.
     parts.append('<div class="lab-col left">')
     parts.append('<section class="panel" id="p-tasks" aria-labelledby="h-tasks">'
-                 f'<header><{hx} id="h-tasks">{"Lab tasks" if not inline_mode else "In this lesson"}</{hx}>'
+                 f'<header><{hx} id="h-tasks">{"Lab tasks" if not inline_mode else "About" if about else "In this lesson"}</{hx}>'
                  '<button class="x js-only" data-close="p-tasks" aria-label="Close">&times;</button>'
                  '</header><div class="body" id="tasks-body">')
     if inline_mode and lab_tasks:
         items = ''.join(f'<li>{inline(t["do"])}</li>' for t in lab_tasks['tasks'])
         parts.append(f'<ol class="labtasks">{items}</ol>')
+    elif inline_mode and about:
+        parts.append(about)
     elif inline_mode:
         parts.append('<p>Free play: nothing to tick off in this lesson. Turn the arm, '
                      'and try what the lesson describes.</p>')
@@ -1585,6 +1681,67 @@ def sim_block(lesson, scene, meta, model, esc, inline, render):
             f'<div class="labintro">{intro}</div>{note}'
             + lab_body(meta, model, None, esc, inline, True, mode='inline',
                        scene=features, lesson=lesson))
+
+
+def course_scene(view):
+    """Every feature the course's scenes reach by its end, in FEATURES order."""
+    have = set()
+    for features, _ in scenes(view).values():
+        have.update(features)
+    return [n for n in FEATURES if n in have]
+
+
+def stage_sim(stage, scene, meta, model, esc, inline, name):
+    """
+    One stage's finished scene: its caption, and the arm in it, free play.
+    On the front page each stage's is one of these, swapped in by lab.js.
+    """
+    features, caption = scene
+    about = f'<p>{inline(caption)}</p>' if caption else ''
+    if 'sort' in features:
+        about += ('<p>The prompt is what a trained policy would be given. That policy is '
+                  'planned, so for now you are the policy: drive the jaw down over a block, '
+                  'close it to pick the block up, and open it over a tray.</p>')
+    else:
+        about += '<p>Free play: nothing to tick off here.</p>'
+    return (f'<div class="labintro"><p><b>{name(stage)}: {esc(stage["title"])}.</b> '
+            f'{inline(caption)}</p></div>'
+            '<p class="labnote">Kinematic: joints move at their real speed limit, but '
+            'there is no gravity, no load and no physics.</p>'
+            + lab_body(meta, model, None, esc, inline, True, mode='inline',
+                       scene=features, about=about))
+
+
+def front_block(view, meta, model, esc, inline, lab_href, lessons, name, stage_href=''):
+    """
+    The simulation on a front page, with a card per stage under it. A card
+    swaps in that stage's finished scene (lab.js, from the <template>s
+    here); the last stage's is shown first.
+    """
+    robot = esc(meta['robot']['name'])
+    path = [st for st in view if st.get('kind') != 'track']
+    finished = stage_scenes(view)
+    shown = path[-1]
+    cards, templates = [], []
+    for st in path:
+        here = st is shown
+        block = stage_sim(st, finished[st['id']], meta, model, esc, inline, name)
+        templates.append(f'<template id="scene-{esc(st["id"])}">{block}</template>')
+        cards.append(
+            f'<li><button class="stage-card" data-stage="{esc(st["id"])}" '
+            f'aria-pressed="{str(here).lower()}" aria-controls="stage-sim">'
+            f'<span class="n">{st["number"]:02d}</span><b>{esc(st["title"])}</b>'
+            f'<span>{inline(finished[st["id"]][1])}</span></button>'
+            f'<a href="{stage_href}stage-{esc(st["id"])}.html">Open {name(st).lower()} &rarr;</a></li>')
+    return (f'<h2>Drive the {robot} in your browser</h2>'
+            f'<p>The real arm\'s meshes, joints and limits, here on the page, as each stage '
+            f'leaves it: pick a stage below. Nothing to install. '
+            f'<a href="{lab_href}">The Lab page</a> has {lessons} lessons\' tasks, checked '
+            f'as you go.</p>'
+            f'<div class="stage-sim" id="stage-sim">'
+            + stage_sim(shown, finished[shown['id']], meta, model, esc, inline, name)
+            + '</div><ol class="stage-cards" aria-label="Show the arm as a stage leaves it">'
+            + ''.join(cards) + '</ol>' + ''.join(templates))
 
 
 def lesson_card(lesson, inline, render):
@@ -1735,6 +1892,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     model['meshes'] = packed
     model['tasks'] = tasks
     model['code'] = code_json(root, load_traces(root))
+    model['prompts'] = sort_prompts(view)
     lab_json = json.dumps(model, separators=(',', ':'))
     (lab / 'lab.json').write_text(lab_json)
 
