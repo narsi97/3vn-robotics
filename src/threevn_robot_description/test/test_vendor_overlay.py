@@ -26,6 +26,7 @@ test_so101_profile.py then checks the real profile against the real
 description, when it has been fetched.
 """
 import hashlib
+import math
 import pathlib
 import xml.etree.ElementTree as ET
 
@@ -541,3 +542,66 @@ def test_full_load_is_the_joints_effort_limit(tmp_path):
         assert float(value) == pytest.approx(limits[name])
     mock = ET.fromstring(describing.describe(toy, target='mock'))
     assert not [p for p in mock.iter('param') if p.get('name') == 'full_load_effort']
+
+
+# -- a camera the upstream description does not have --------------------
+
+CAMERA = {'parent': 'base_link', 'xyz': [0.2, 0.0, 0.7],
+          'rpy': [0.0, 1.5707963, 0.0],
+          'optical_rpy': [-1.5707963, 0.0, -1.5707963],
+          'width': 640, 'height': 480, 'hfov_deg': 60.0,
+          'update_rate': 5.0, 'topic': 'camera',
+          'clip_near': 0.05, 'clip_far': 2.0}
+
+
+def _with_camera(tmp_path, **changes):
+    camera = dict(CAMERA, **changes)
+    return _broken(tmp_path, lambda cfg: cfg.update(sensors={'camera': camera}))
+
+
+@pytest.mark.parametrize('target', ['mock', 'gz', 'feetech'])
+def test_the_camera_frames_are_there_on_every_target(tmp_path, target):
+    """
+    camera_link and camera_optical_frame exist whatever runs the arm.
+
+    A node written against the simulator then finds the same frames on
+    a bench, and the TF tree is one picture across every target.
+    """
+    robot = URDF.from_xml_string(
+        describing.describe(_with_camera(tmp_path), target=target))
+    assert robot.get_root() == 'world'
+    assert robot.parent_map['camera_link'] == ('camera_link_joint', 'base_link')
+    assert robot.parent_map['camera_optical_frame'] == (
+        'camera_optical_frame_joint', 'camera_link')
+    assert robot.joint_map['camera_link_joint'].origin.xyz == CAMERA['xyz']
+
+
+def test_only_the_simulator_renders_the_camera(tmp_path):
+    """The <sensor> is for gz; mock and hardware have nothing to render with."""
+    profile = _with_camera(tmp_path)
+    for target in ('mock', 'feetech'):
+        root = ET.fromstring(describing.describe(profile, target=target))
+        assert root.find('.//sensor') is None, target
+    root = ET.fromstring(describing.describe(profile, target='gz'))
+    sensor = root.find("gazebo[@reference='camera_link']/sensor")
+    assert sensor is not None and sensor.get('type') == 'camera'
+    assert float(sensor.findtext('camera/horizontal_fov')) == pytest.approx(
+        math.radians(60.0), abs=1e-6)
+    assert sensor.findtext('camera/image/width') == '640'
+    assert sensor.findtext('update_rate') == '5.0'
+    # The frame the image claims to be in is the OPTICAL one; naming the
+    # body instead puts every detection ninety degrees off.
+    assert sensor.findtext('gz_frame_id') == 'camera_optical_frame'
+
+
+def test_a_camera_on_a_link_that_does_not_exist_is_refused(tmp_path):
+    """A typo in the mount names the link, rather than floating a camera."""
+    with pytest.raises(describing.DescriptionUnavailable) as excinfo:
+        describing.describe(_with_camera(tmp_path, parent='base_lnk'))
+    assert "'base_lnk'" in str(excinfo.value)
+
+
+def test_no_camera_in_the_profile_means_no_camera():
+    """The camera is the profile's to declare, not the overlay's to assume."""
+    root = ET.fromstring(describing.describe(TOY, target='gz'))
+    assert 'camera_link' not in {link.get('name') for link in root.iter('link')}

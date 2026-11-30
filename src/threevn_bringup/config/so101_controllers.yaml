@@ -65,3 +65,12 @@ gripper_controller:
     joint: gripper
     allow_stalling: true
     max_effort: 10.0
+    # When a jaw closed on something counts as stopped. The defaults,
+    # 0.001 rad/s for 1 s, never happened: measured in Gazebo on
+    # 2026-11-30, the jaw closed on the 35 mm cube held at 0.288 rad at
+    # its effort limit, still trembling at 0.003 to 0.024 rad/s where the
+    # meshes touch, so the close never reported and timed out after 15 s.
+    # 0.05 rad/s is about 3 deg/s, well under the jaw's 1.7 rad/s closing
+    # speed, so a jaw still moving freely is not mistaken for one stopped.
+    stall_velocity_threshold: 0.05
+    stall_timeout: 0.5

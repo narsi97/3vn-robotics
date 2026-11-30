@@ -180,10 +180,15 @@ lessons:
       nothing.
 
       The SO-101 brings two complications. Its collision shapes are boxes,
-      for speed, and boxes are too coarse to grasp with; the two jaw links
-      have to go back to meshes, and the simulation will slow down by an
-      amount worth measuring. And its jaw is a single swinging finger against a
-      fixed one, so the grasp is a pinch on one side, not a squeeze from two.
+      for speed, and boxes are too coarse to grasp with: the fixed jaw's box
+      alone is 65 mm across and fills the gap the cube has to go in. So the
+      two jaw links went back to upstream's meshes, and the cost was
+      measured, not guessed: nothing you can see with the arm moving
+      freely, and most of the simulation's speed while the meshes are
+      actually squeezing the cube. And its jaw is a single swinging finger
+      against a fixed one, so the grasp is a pinch on one side, not a
+      squeeze from two: the cube's centre goes half a cube in from the fixed
+      jaw's inner face, not on the tool frame.
     concepts:
       - term: Belief versus ground truth
         meaning: >-
@@ -201,8 +206,8 @@ lessons:
         Go through the grasp by hand, the control included. The page has no
         contact: its jaw closes straight through the cube, and nothing rises
         with it. That is the point. Moving through poses and closing the jaw
-        proves nothing; the two checks need mesh-shaped jaws in Gazebo,
-        which are planned.
+        proves nothing. The page is kinematic, with no physics; the two
+        checks run in Gazebo, with mesh-shaped jaws, in the steps below.
       tasks:
         - do: Open the jaw fully, with `[` four times (or the jaw's **+** button), or `Space` in Game mode.
           check: {joint: gripper, above: 1.39}
@@ -210,9 +215,45 @@ lessons:
           check: {joint: gripper, above: 1.0, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
         - do: 'The control: move to the empty bench on the other side, y below −0.08, low, and close the jaw fully. A real verifier must say no here.'
           check: {joint: gripper, below: 0.05, tool: {y_below: -0.08, z_below: 0.06}}
-    planned: >-
-      Needs the jaws switched back from boxes to meshes for contact, at a
-      cost the lesson will measure. The solver it uses is the lesson before.
+    steps:
+      - do: Read which links collide as what. Every link is a box except the two jaws.
+        run: grep -A4 '^  collision:' src/threevn_robot_description/config/so101_follower.yaml
+        expect: '`default: box`, then `links:` with `gripper_link: mesh` and `moving_jaw_so101_v1_link: mesh`.'
+      - do: Start the arm in the world with the cube. Leave it running.
+        run: make sim WORLD=so101_bench
+        expect: Three controllers active.
+      - do: In a second terminal, grasp and prove it. The verifier solves the pinch with the lesson before's solver, descends straight onto the cube, closes, lifts 6 cm, and then does it all again at empty bench, 40° round the pan axis.
+        run: make grasp
+        expect: '`jaw stopped at +0.292 rad (+16.7 deg) -> holding=True`, `cube rose +58 mm -> lifted=True`; then the control, `jaw stopped at +0.001 rad -> holding=False`, `cube rose +0 mm -> lifted=False`; and `ok    grasped, lifted, and the control did not false-positive`.'
+      - do: Read what "holding" means on this arm, and why it is a share of the travel rather than a fixed angle.
+        run: grep -n -B3 -A3 '^HOLD_SHARE' scripts/verify_so101_grasp.py
+        expect: 'Holding is the jaw stopping more than a tenth of its travel from closed, 0.14 rad. The 35 mm cube stops it at about 0.29; empty air lets it reach 0.00.'
+      - do: Read what the meshes cost, measured both ways in docs/manipulation.md, "The SO-101's grasp".
+        run: grep -n -A12 "What the meshes cost" docs/manipulation.md
+        expect: 'Moving freely, no difference the noise lets through: a real-time factor of 0.40 to 0.41 with mesh jaws and 0.38 to 0.42 with boxes, on the same busy machine. Holding the cube, 0.16 and 0.17, against 0.42 and 0.45 a moment later in the same pose with the cube dropped: the cost is in the contact, and only while it lasts.'
+    checkpoint: >-
+      `make grasp` in `so101_bench` reports holding and lifted both true for
+      the cube, both false for the control, and ends `ok`.
+    pitfalls:
+      - symptom: The jaw closes to about 0.00 rad on the cube, and the cube does not rise.
+        cause: Box collisions on the jaws. The fixed jaw's bounding box fills the space between the jaws, so the cube is pushed aside, never pinched. That is what the first run here did.
+        fix: '`gripper_link: mesh` and `moving_jaw_so101_v1_link: mesh` under `collision.links` in the profile.'
+      - symptom: The close never reports, and the verifier stops with `gripper - no result within 15s of robot time`.
+        cause: 'The controller''s stall check. Closed on the cube at its effort limit, the jaw trembles at 0.003 to 0.024 rad/s where the meshes touch, over the default 0.001 rad/s, so it is never "stopped".'
+        fix: '`stall_velocity_threshold: 0.05` and `stall_timeout: 0.5` in so101_controllers.yaml, which is what is there now.'
+      - symptom: The cube is knocked over before the jaw closes, and the arm stops 3 cm high with a shoulder 10° short.
+        cause: The descent aimed the cube's centre straight down instead of the tool frame, so the fixed jaw swept sideways through the cube, and the arm pressed on it.
+        fix: Descend and lift with the TOOL frame moving vertically, as the verifier now does.
+    quiz:
+      - q: Why does the verifier turn the cube square to the jaws before grasping?
+        a: With the jaw pointing down the wrist roll is free, so the solver's answer decides which way the jaws face. This lesson is about whether a grasp can be believed; finding the cube's orientation from the camera is separate work.
+      - q: Holding the cube cost the simulation most of its speed. Why not leave the jaws as meshes and ignore it?
+        a: Every timing result is stretched while it lasts, and the test suite's floor is 0.3. The cost is measured so it can be paid only where a grasp needs it, which is why every other link stays a box.
+      - q: Which of the two checks will still exist on the physical arm?
+        a: Holding, which reads the jaw's own position. Lifted asks the simulator where the cube is, and a real bench has no one to ask.
+    exercise:
+      task: Switch the jaws back to boxes, restart, and run `make grasp`. Record what holding and lifted say, and explain each from the geometry of the boxes.
+      hint: The fixed jaw's collision box is printed by `make urdf`; compare its size with the cube's 35 mm.
   - id: leader-and-follower
     title: 'Two arms, one motion: leader and follower'
     tags:
@@ -248,7 +289,13 @@ lessons:
       not the leader's.
 
       Before either arm exists, both can be rehearsed: two simulated buses,
-      one for each.
+      one for each. The leader's bus has a simulated hand on it, a servo
+      swung back and forth while limp, and the reader only reads it. What
+      the rehearsal measures is the software's share of the lag: a bus
+      read, the node, the controller, the driver, a bus write and a
+      simulated servo. A real pair adds gears, USB adapters and real
+      servos, and nobody has measured that yet; it waits on the physical
+      leader arm.
     concepts:
       - term: Leader arm
         meaning: >-
@@ -265,8 +312,10 @@ lessons:
         view shows the goal counts the follower would be sent. With a real
         leader arm, the Lab page's **Leader** panel reads it over Web Serial
         and the sim copies it; arm the follower in its **Arm** panel and it
-        copies the sim. A leader-arm reader node in the stack, and the lag
-        measured between two arms, are planned.
+        copies the sim. The page is kinematic, a drawing with no physics.
+        The stack's own leader reader, rehearsed on two simulated buses, is
+        in the steps below; the lag between two physical arms is not
+        measured yet.
       tasks:
         - do: Open **Inspect**, then **servo bus**, and swing `shoulder_pan` to its upper limit. Its goal reads 3300. A leader pushed further than this is clipped here; the follower's limits decide.
           check: {view: bus, joint: shoulder_pan, at: upper}
@@ -274,9 +323,57 @@ lessons:
           check: {did: record}
         - do: Press **Replay** and watch the arm copy the motion you made.
           check: {did: replay}
-    planned: >-
-      Waits on a leader-arm reader node, rehearsed against a second
-      simulated bus, and on the physical leader arm to record lag for real.
+    steps:
+      - do: Read the leader's calibration. It is its own block in the profile, beside the follower's, and labelled assumed like the follower's.
+        run: sed -n '/^leader:/,/^control:/p' src/threevn_robot_description/config/so101_follower.yaml
+        expect: '`provenance: assumed`, `rate_hz: 30`, and six joints with ids 1 to 6, each `zero_count: 2048, direction: 1` until the calibration session measures them.'
+      - do: Start the follower's simulated bus. Leave it running.
+        run: make fake-bus
+        expect: '`fake Feetech bus: 6 servos (ids 1,2,3,4,5,6) on 127.0.0.1:6560`.'
+      - do: In a second terminal, the follower, driven through its real hardware interface over that bus.
+        run: make robot BUS=fake
+        expect: Three controllers active, as in the protocol lesson.
+      - do: In a third, the leader's bus, on its own port, with a hand on `shoulder_pan` swinging it 600 counts each way every 4 seconds.
+        run: make fake-bus BUS_PORT=6561 HAND=1:600:4
+        expect: '`a hand moves servo 1, 600 counts each way every 4.0 s`, then the six servos on 6561.'
+      - do: In a fourth, the leader reader. Watch the follower in RViz with `make watch` if you like.
+        run: make leader
+        expect: '`reading the leader at 127.0.0.1:6561, 30 Hz, servos [1, 2, 3, 4, 5, 6]`.'
+      - do: In a fifth, measure how far behind the leader the follower runs.
+        run: make leader-lag
+        expect: '`the leader swung 105 deg`, `follower behind the leader by 90 ms` (120 ms on a second run), with under 3 degrees of error left at that delay against about 6 to 8 if it were not behind; then `ok`. That is the software chain on fake buses.'
+      - do: 'Now push the leader past where the follower may go: stop the leader''s bus and the reader, start the bus again with `HAND=1:1500:4`, then `make leader`.'
+        run: make fake-bus BUS_PORT=6561 HAND=1:1500:4
+        expect: 'The reader warns `shoulder_pan: the leader is at +2.19 rad, past the follower''s limit; sending +1.92`. The follower''s limit decides. `make leader-lag` now fails, honestly: the follower is no longer copying the leader, by design.'
+      - do: Run the reader's tests, which need no bus.
+        run: "make shell\ncd /ws/src/threevn_control\npython3 -m pytest test/test_feetech.py -q\n"
+        expect: '`11 passed`: packets worked out by hand, a corrupted reply refused, the calibration applied, and no way in the module to write to a servo.'
+    checkpoint: >-
+      With two fake buses, `make leader` drives the follower and
+      `make leader-lag` reports the follower copying the leader about a
+      tenth of a second behind; a leader pushed past a limit is clipped,
+      with a warning. The lag between two physical arms is still to be
+      measured.
+    pitfalls:
+      - symptom: '`make leader` keeps warning `leader not read: no position from servo(s) [...]`.'
+        cause: Nothing on the leader's port, or a leader bus missing a servo.
+        fix: '`make fake-bus BUS_PORT=6561 ...` first, or `LEADER=host:port` for wherever the leader''s bus really is.'
+      - symptom: The follower moves the opposite way to the leader, or sits at an offset from it.
+        cause: The leader read through the wrong calibration. Each arm's zeros and directions are its own.
+        fix: Correct the profile's `leader:` block, never the code; on a real pair, measure it in the calibration session.
+      - symptom: '`make leader-lag` says the leader hardly moved.'
+        cause: No hand on the leader's bus, and the reader never moves a servo itself.
+        fix: '`HAND=1:600:4` on the leader''s `make fake-bus`, or a real hand on a real leader.'
+    quiz:
+      - q: Why can the leader reader not enable torque on the leader's servos?
+        a: A leader is limp so a hand can move it. A reader that could lock its servos could lock a student's hand in place, so the module that talks to the leader's bus has no write instruction at all.
+      - q: What does the 90 to 120 ms measured here leave out?
+        a: Everything physical. Two fake buses measure a bus read, the node, the controller, the driver, a bus write and a simulated servo. Real servos, gears and USB adapters add their own, which waits on the physical pair.
+      - q: The leader is pushed past the follower's limit. Who wins, and why does the lag check then fail?
+        a: The follower's limit, read from its description. The follower stops at the limit while the leader goes on, so it is no longer copying, and a check that compares the two says so.
+    exercise:
+      task: Find the reader's rate in the profile, halve it, and measure the lag again. Explain the change from what one tick of the reader costs.
+      hint: '`rate_hz` in the `leader:` block; a target is sent once per tick, and the trajectory it sends ends two ticks ahead.'
   - id: it-sees
     title: A camera, and the geometry behind it
     tags: [motion]
@@ -294,15 +391,29 @@ lessons:
       object, with every rate and number looking fine — the frame lesson in
       stage 2 was about exactly this.
 
-      The SO-101 needs a camera first. Two placements are common: on the
+      The SO-101 needed a camera first. Two placements are common: on the
       wrist, where it sees what the jaw is about to touch and moves with
       every joint, or fixed above the bench, where the geometry is simpler
-      and the arm gets in its own way. The choice decides what the next
-      three lessons can learn.
+      and the arm gets in its own way. This project chose **fixed
+      overhead**, and wrote down why (ADR 0006): from a camera that never
+      moves, a pixel is a ray in a frame that never moves, so every step
+      from pixel to metres can be checked by hand. The wrist camera's
+      pixel also carries five joints of forward kinematics and their
+      timing, which is a later lesson.
 
-      Then measure, against the simulator's ground truth, how far off the
-      estimated position is — not one number but a distribution — and find the
-      physical cause of its shape before reaching for a model.
+      Upstream's description has no camera, so it is overlay, like the
+      world anchor: the profile says where it is, and the description
+      gains `camera_link` and `camera_optical_frame` on every target, and a
+      rendered sensor in Gazebo. The world decides whether to pay to render
+      it, and on a CPU that is a real decision: with shadows on, the
+      real-time factor fell from about 0.9 to 0.12.
+
+      A pixel alone does not say how far away anything is. Something has
+      to: here, a guess at the height the cube is at, a plane the ray is
+      met with. Then measure, against the simulator's ground truth, how far
+      off the estimate is — not one number but a distribution, against where
+      the cube was in the picture — and find the physical cause of its shape
+      before reaching for a model.
     concepts:
       - term: Pinhole model
         meaning: >-
@@ -312,14 +423,22 @@ lessons:
         meaning: >-
           A camera's focal lengths and image centre, which turn a pixel into a
           ray.
+      - term: Back-projection
+        meaning: >-
+          Turning a pixel back into a ray, and the ray into a point by
+          meeting it with something whose distance is known or assumed, here
+          a plane at the object's height.
     read:
       - perception.md
+      - decisions/0006-so101-overhead-camera.md
     lab:
       brief: >-
         A fixed overhead camera looks straight down at the bench; its
         picture is inset in the view and its frustum is drawn. Move the jaw
-        through it and compare the picture with what **tf** says. Turning the
-        picture into metres, and measuring that error, is planned.
+        through it and compare the picture with what **tf** says. The page
+        is kinematic, a drawing of the arm with no physics and no rendered
+        sensor; turning a real rendered picture into metres, and measuring
+        the error, is the Gazebo half below.
       tasks:
         - do: Open **Inspect**, then **tf**, and move the tool to the centre of the camera's picture, x 0.20 to 0.25, y within 2.5 cm of zero.
           hint: The camera looks down over about (0.226, 0, 0). Game mode (`G`) moves the tool along X and Y directly.
@@ -328,10 +447,60 @@ lessons:
           check: {tool: {x_above: 0.20, x_below: 0.25, y_above: -0.025, y_below: 0.025, z_below: 0.08}}
         - do: Put the tool on the cube. **tf** now gives the ground truth a pixel estimate would be measured against.
           check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
-    planned: >-
-      Needs a camera in the SO-101's description and world. Upstream
-      published a wrist-camera variant in September 2026; whether to use it
-      or a fixed overhead camera is the first decision.
+    steps:
+      - do: Read where the camera is. It is in the robot's profile, beside the anchor, because upstream's description has none.
+        run: sed -n '/^sensors:/,/^control:/p' src/threevn_robot_description/config/so101_follower.yaml
+        expect: '`parent: base_link`, `xyz: [0.226, 0.0, 0.723]`, pitched `1.5707963` to look straight down, 640 x 480 at `hfov_deg: 72.9`, `update_rate: 5.0`.'
+      - do: See what the overlay made of it. Two frames, and the rotation between them is the optical convention.
+        run: make urdf | grep -A4 'joint name="camera'
+        expect: '`camera_link_joint` from `base_link` at `0.226 0.0 0.723`, and `camera_optical_frame_joint` with `rpy="-1.5707963 0.0 -1.5707963"`. The frames are there on every target; only `TARGET=gz` adds a `<sensor>`.'
+      - do: Start the arm in the world that renders the camera. Leave it running.
+        run: make sim WORLD=so101_bench
+        expect: Three controllers come up. The world has the lab's 35 mm cube, in green, and shadows turned off.
+      - do: 'In a second terminal, read the intrinsics the camera publishes, and check one by hand: fx = (640 / 2) / tan(72.9° / 2).'
+        run: "make shell\nros2 topic echo --once /camera/camera_info --field k\n"
+        expect: 'Nine numbers, a 3 x 3 matrix row by row: `433.24539185` twice on the diagonal (fx = fy), `320.` and `240.` for the centre, and a `1.` last. 320 / tan(36.45°) is 433.2. At 0.7 m, one pixel is 1.6 mm on the bench.'
+      - do: Measure. The simulator puts the cube at 30 places on the bench; each time the script finds it in the picture, back-projects the pixel onto the plane through the cube's centre, and compares with where the simulator says it is. About three minutes.
+        run: make camera
+        expect: '`30 positions seen, 0 missed`, `median 1.3 mm`, `worst 2.0 mm`, and the shape: `the same everywhere: +1.0 mm in x, +0.8 mm in y` and `+0.4 mm outward per 100 mm`. Then `ok`.'
+      - do: 'The part that is the same everywhere is about half a pixel, 0.8 mm, in each direction. The blob''s centre is an average of pixel indices, and index 0 is the first pixel''s centre. The intrinsics put the image centre at 320, the edge between pixels 319 and 320, so they count pixel centres at 0.5, 1.5, and so on: every index is half a pixel short. Add the half pixel back and measure again.'
+        run: make camera ARGS="--shift-px 0.5"
+        expect: '`median 0.4 mm`, `worst 0.9 mm`, and `+0.2 mm in x, +0.0 mm in y`. The constant part was the half pixel.'
+      - do: Now get the height wrong on purpose, and assume the cube lies flat on the bench.
+        run: make camera ARGS="--plane-z 0"
+        expect: '`median 4.8 mm`, `worst 8.2 mm`, and `+2.9 mm outward per 100 mm`. The geometry predicts 17.5 / (723 − 17.5) = 2.5 mm per 100 mm on top of the 0.4 already there: a ray met too low lands too far out, in proportion to how far out it is.'
+      - do: Run the arithmetic's tests, which need no simulator.
+        run: "make shell\ncd /ws/src/threevn_perception\npython3 -m pytest test/test_detector.py -q\n"
+        expect: '`33 passed`, among them the principal point landing straight below the camera, the two signs a mirrored picture gets wrong, and a wrong height costing in proportion to distance.'
+    checkpoint: >-
+      `make camera` in `so101_bench` sees the cube at all 30 places with a
+      median error under 2 mm, and you can say what each part of the error
+      is: half a pixel that is the same everywhere, and a part that grows
+      with distance from the point under the camera when the assumed height
+      is wrong.
+    pitfalls:
+      - symptom: '`make camera` says there is no picture on `/camera/image_raw`.'
+        cause: The world does not render. `empty_bench`, where the simulator tests run, loads no rendering system on purpose; the camera is described but never drawn.
+        fix: '`make sim WORLD=so101_bench`.'
+      - symptom: The simulation crawls, a real-time factor of 0.1 to 0.25.
+        cause: Rendering upstream's full-resolution meshes on a CPU, twice when shadows are on. Resolution matters much less than shadows.
+        fix: Keep shadows off in any world that renders this arm, as `so101_bench` does, and measure before raising `update_rate`.
+      - symptom: One position is wrong by centimetres, and its estimate is the previous position's.
+        cause: A frame from before the cube moved, still queued. The script's first version did this, 70 mm out, because it took its reference time from a frame instead of the clock.
+        fix: Wait on simulated time after the move, from `/clock`, then for a frame stamped after it; `verify_camera.py` now does.
+      - symptom: Every estimate is mirrored across the arm's centre line.
+        cause: The image was read in `camera_link` instead of `camera_optical_frame`, or a sign was "fixed" in the back-projection.
+        fix: The image says which frame it is in, `header.frame_id`; transform from that one, and keep the detector's tests green.
+    quiz:
+      - q: Why can one pixel not give a position on its own?
+        a: Every point along its ray lands on it. A position needs one more fact, the distance along the ray, or a surface it meets; here, the height of the plane the cube is on.
+      - q: The error has a part that is the same everywhere and a part that grows with distance from the point under the camera. Which is which cause?
+        a: The constant part is the half-pixel convention between the blob's centre and the intrinsics. The growing part is the height assumption, plus what the camera sees of the cube's top and side faces off-axis.
+      - q: Why does `empty_bench` not render the camera, when the camera is in the robot's description?
+        a: Rendering is a world service and costs most of the simulation's speed on a CPU. The tests run there and read no pictures, so they should not pay; worlds that look load the system.
+    exercise:
+      task: Find a height for `--plane-z` that makes the growing part of the error zero, and explain why it is not the cube's top, 35 mm, even though the top is most of what the camera sees.
+      hint: Off-axis, the camera also sees the side of the cube that faces it, which pulls the blob towards the point under the camera.
   - id: datasets
     title: Datasets, splits, and the leak you did not look for
     tags: [ai]
@@ -384,8 +553,11 @@ lessons:
         - do: 'Record a second, different episode: end it with the tool on the arm''s right, y below −0.08.'
           check: {did: record, tool: {y_below: -0.08}}
     planned: >-
-      Waits on the camera lesson before it, and on the leader arm, which
-      records the demonstrations this dataset will hold.
+      The camera exists in Gazebo now (the lesson before), and so does a
+      leader reader rehearsed on two fake buses. Waits on recording them:
+      threevn_data records episodes with a manifest for the 3VN Arm 1 and
+      has not been run on this arm, and real demonstrations need the
+      physical leader arm.
   - id: beats-geometry
     title: When a model beats geometry, and why
     tags: [ai, motion]
@@ -435,7 +607,10 @@ lessons:
           check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.05}}
         - do: Open the **dataset** view. Its learned model is labelled planned; until it exists, geometry is the answer.
           check: {view: dataset}
-    planned: Waits on the SO-101's camera and dataset.
+    planned: >-
+      Waits on the SO-101's dataset. The camera and its geometric baseline
+      exist (it-sees, `make camera`); a model needs recorded episodes to
+      learn from.
   - id: mlops
     title: Shipping a model like software
     tags: [ai, devops]
@@ -647,4 +822,8 @@ project:
     - data-pipeline.md
     - machine-learning.md
     - mlops.md
-  planned: Waits on the grasp and the camera lessons.
+  planned: >-
+    Waits on joining two halves that each work in Gazebo on their own:
+    the camera finds the cube (`make camera`) and the grasp is verified
+    (`make grasp`), but nothing yet feeds one into the other, and there
+    is no scenario that runs the whole loop.

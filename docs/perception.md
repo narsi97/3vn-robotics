@@ -1,5 +1,44 @@
 # Perception
 
+## The SO-101's overhead camera
+
+```bash
+make sim WORLD=so101_bench    # the arm, the lab's cube, a camera that renders
+make camera                   # put the cube on a grid; measure pixels-to-metres
+```
+
+The SO-101 has a fixed camera above the bench, looking straight down,
+declared in its profile and added by the overlay
+([ADR 0006](decisions/0006-so101-overhead-camera.md) says why not the
+wrist). `scripts/verify_camera.py` moves the cube to 30 places, finds it
+in each picture with the detector below, turns the pixel into a ray with
+`/camera/camera_info`, carries the ray into `base_link` with TF, and meets
+it with the plane through the cube's centre (`ray_onto_plane()` in
+`detector.py`). Measured on 2026-11-30:
+
+| assumption | median | worst | the same everywhere | growing with distance |
+|---|---|---|---|---|
+| plane at the cube's centre | 1.3 mm | 2.0 mm | +1.0 mm x, +0.8 mm y | +0.4 mm per 100 mm |
+| the same, plus half a pixel | 0.4 mm | 0.9 mm | +0.2 mm x, +0.0 mm y | +0.2 mm per 100 mm |
+| plane on the bench, z = 0 | 4.8 mm | 8.2 mm | +1.9 mm x, +0.9 mm y | +2.9 mm per 100 mm |
+
+One pixel is 1.6 mm on the bench. The constant part is half a pixel: a
+blob's centre is an average of pixel indices, which put the first
+pixel's centre at 0, while the intrinsics put the image centre at 320,
+between pixels. The growing part is the height assumption: a ray met
+too low lands too far out, by (distance from the point under the
+camera) x (height error) / (depth), 2.5 mm per 100 mm for 17.5 mm.
+`--shift-px` and `--plane-z` are there to take the error apart.
+
+It renders only in worlds that load `gz-sim-sensors-system`. On a CPU,
+with upstream's meshes, that is the expensive part of the simulation;
+`empty_bench` does not, and `so101_bench` turns shadows off.
+
+The rest of this page is the 3VN Arm 1 on its mobile base, where
+perception was first built.
+
+## The 3VN Arm 1's camera
+
 ```bash
 make mm-sim WORLD=bench_with_target   # the robot, and a green cube
 make perception                       # find it

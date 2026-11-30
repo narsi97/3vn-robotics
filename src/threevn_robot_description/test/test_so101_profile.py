@@ -277,6 +277,43 @@ def test_the_gripper_travel_stays_clear_of_the_hard_stops():
 
 
 @needs_description
+def _rpy(roll, pitch, yaw):
+    """URDF roll-pitch-yaw as a 3x3 matrix, rows of tuples."""
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    return ((cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
+            (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
+            (-sp, cp * sr, cp * cr))
+
+
+def _matmul(a, b):
+    return tuple(tuple(sum(a[i][k] * b[k][j] for k in range(3))
+                       for j in range(3)) for i in range(3))
+
+
+@needs_description
+def test_the_overhead_camera_looks_straight_down_with_forward_up():
+    """
+    The optical axis points at the bench, and the picture's top is forward.
+
+    Read from the emitted description, not the profile, so it checks
+    what TF will carry. Image up is optical -y; the arm's forward is +x
+    of base_link. A sign slip here mirrors the picture, and every
+    pixel-to-metres estimate lands on the wrong side of the arm.
+    """
+    robot = URDF.from_xml_string(describing.describe(PROFILE, target='gz'))
+    body = robot.joint_map['camera_link_joint'].origin
+    optical = robot.joint_map['camera_optical_frame_joint'].origin
+    assert robot.joint_map['camera_link_joint'].parent == CFG['arm']['base_frame']
+    rotation = _matmul(_rpy(*body.rpy), _rpy(*optical.rpy))
+    forward = tuple(rotation[i][2] for i in range(3))
+    image_up = tuple(-rotation[i][1] for i in range(3))
+    assert forward == pytest.approx((0.0, 0.0, -1.0), abs=1e-6)
+    assert image_up == pytest.approx((1.0, 0.0, 0.0), abs=1e-6)
+    assert body.xyz[2] > 0.3, 'the camera should be well above the bench'
+
+
 def test_no_full_resolution_mesh_is_left_in_the_physics():
     """
     Every collision is a primitive unless the profile asked for a mesh.

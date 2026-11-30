@@ -76,6 +76,37 @@ def test_world_loads_the_required_systems(world):
         assert system in text, f'{world.name}: missing {system}'
 
 
+def test_the_test_world_renders_nothing():
+    """
+    empty_bench, where the simulator tests run, loads no rendering system.
+
+    A robot's camera is in its description everywhere, and a world that
+    loads gz-sim-sensors-system pays to render it. Measured with the
+    SO-101's overhead camera and upstream's full-resolution meshes: a
+    real-time factor of 0.12 to 0.25 against about 0.9, below the 0.3
+    test_gz_spawn accepts. See docs/decisions/0006-so101-overhead-camera.md.
+    """
+    text = (SHARE / 'worlds' / 'empty_bench.sdf').read_text()
+    plugins = {p.get('filename') for p in ET.fromstring(text).iter('plugin')}
+    assert 'gz-sim-sensors-system' not in plugins
+
+
+def test_the_so101_bench_renders_its_camera_without_shadows():
+    """
+    so101_bench renders, and turns shadows off to afford it.
+
+    On a CPU renderer a shadow map is a second pass over every triangle
+    of upstream's meshes. Measured: 0.12-0.25 real-time factor with
+    shadows, about 0.57 without, at the same camera settings.
+    """
+    world = ET.fromstring((SHARE / 'worlds' / 'so101_bench.sdf').read_text())
+    plugins = {p.get('filename') for p in world.iter('plugin')}
+    assert 'gz-sim-sensors-system' in plugins
+    assert world.findtext('world/scene/shadows') == 'false'
+    for light in world.iter('light'):
+        assert light.findtext('cast_shadows') == 'false', light.get('name')
+
+
 def test_bridge_config_is_valid_and_bridges_the_clock():
     """
     The bridge config parses, and /clock is bridged.

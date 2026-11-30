@@ -222,3 +222,54 @@ def detect(rgb, intrinsics, real_width, **mask_kwargs):
     if blob is None:
         return None
     return blob, position_in_optical_frame(blob, intrinsics, real_width)
+
+
+def pixel_ray(u, v, intrinsics):
+    """
+    Return the direction, in the OPTICAL frame, of the ray through (u, v).
+
+    The pinhole model inverted. A pixel does not say how far away
+    anything is, so what comes back is a direction with z = 1, not a
+    point: every point along it lands on the same pixel.
+    """
+    return ((u - intrinsics.cx) / intrinsics.fx,
+            (v - intrinsics.cy) / intrinsics.fy,
+            1.0)
+
+
+def quaternion_rotate(q, vector):
+    """Rotate `vector` by the unit quaternion q = (x, y, z, w)."""
+    x, y, z, w = q
+    vx, vy, vz = vector
+    # v' = v + 2w (q x v) + 2 q x (q x v)
+    cx, cy, cz = (y * vz - z * vy, z * vx - x * vz, x * vy - y * vx)
+    dx, dy, dz = (y * cz - z * cy, z * cx - x * cz, x * cy - y * cx)
+    return (vx + 2 * (w * cx + dx), vy + 2 * (w * cy + dy),
+            vz + 2 * (w * cz + dz))
+
+
+def ray_onto_plane(u, v, intrinsics, rotation, translation, plane_z):
+    """
+    Return where the ray through pixel (u, v) meets the plane z = plane_z.
+
+    `rotation` (a quaternion, x y z w) and `translation` are the
+    camera's OPTICAL frame expressed in the frame the answer is wanted
+    in: what a TF lookup of (that frame, optical frame) returns. The
+    plane is horizontal in that frame.
+
+    The plane is the assumption that turns a ray into a point. It is a
+    guess about how high the thing is, and the error it leaves behind
+    has a shape: wrong by an amount proportional to how far the object
+    is from the point straight under the camera. Measured in
+    scripts/verify_camera.py, and the subject of the camera lesson.
+
+    Raises ValueError for a ray that never reaches the plane: parallel
+    to it, or pointing away.
+    """
+    direction = quaternion_rotate(rotation, pixel_ray(u, v, intrinsics))
+    if abs(direction[2]) < 1e-9:
+        raise ValueError('the ray is parallel to the plane')
+    scale = (plane_z - translation[2]) / direction[2]
+    if scale <= 0:
+        raise ValueError('the plane is behind the camera')
+    return tuple(translation[i] + scale * direction[i] for i in range(3))

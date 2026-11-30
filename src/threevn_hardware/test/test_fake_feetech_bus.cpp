@@ -223,6 +223,30 @@ TEST(Motion, ABlockedServoPushesAndReportsItWithoutMoving)
   EXPECT_LT(load, 0) << "pushing toward a lower count";
 }
 
+TEST(Motion, AHandMovesALimpServo)
+{
+  // The leader arm's rehearsal: limp servos, moved from outside, and a
+  // host that only reads. A quarter period in, the shaft is at the top
+  // of its swing; half a period, back where it started.
+  ft::FakeBus bus;
+  bus.addServo(1, 2048);
+  bus.moveByHand(1, 400.0, 4.0);
+  bus.step(1.0);
+  EXPECT_EQ(presentPosition(bus, 1), 2448);
+  bus.step(1.0);
+  EXPECT_EQ(presentPosition(bus, 1), 2048);
+}
+
+TEST(Motion, AServoWithTorqueOnIgnoresTheHand)
+{
+  ft::FakeBus bus;
+  bus.addServo(1, 2048);
+  bus.moveByHand(1, 400.0, 4.0);
+  enableTorque(bus, 1);
+  bus.step(1.0);
+  EXPECT_EQ(presentPosition(bus, 1), 2048) << "its goal is centre, and it holds there";
+}
+
 // ---------------------------------------------------------- many at once --
 
 TEST(Sync, ReadAnswersInTheOrderAskedAndSkipsTheAbsent)

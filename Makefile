@@ -48,7 +48,8 @@ RVIZ    ?= 1
 .PHONY: help doctor setup up down shell build test test-sim lint urdf \
         view mock sim robot stop scenario dash acceptance clean nuke test-ros \
         cad cad-test cad-masses play drive vnc foxglove workspace grasp \
-        so101 so101-fetch site site-serve course-check fake-bus watch \
+        so101 so101-fetch site site-serve course-check fake-bus watch camera \
+        leader leader-lag \
         terms-check lab-fetch
 
 help:
@@ -68,7 +69,8 @@ help:
 	@echo ""
 	@echo "  make urdf      Expand the xacro and print the URDF"
 	@echo "  make workspace Where the gripper can reach (PITCH=90 for side-on)"
-	@echo "  make grasp     Grasp the cube and prove it (needs WORLD=grasp_bench)"
+	@echo "  make grasp     Grasp the cube and prove it (needs WORLD=so101_bench)"
+	@echo "  make camera    Pixels to metres, error measured (needs WORLD=so101_bench)"
 	@echo "  make so101-fetch  Fetch the SO-101's upstream description (once)"
 	@echo "  make site      Render the docs into a static course site, lab included"
 	@echo "  make lab-fetch Fetch three.js for the lab, pinned (make site does it)"
@@ -84,6 +86,8 @@ help:
 	@echo "  make sim       Run the stack in Gazebo (GUI=1 for pixels)"
 	@echo "  make robot     Run against real hardware (the SO-101's servo bus)"
 	@echo "  make fake-bus  A simulated SO-101 servo bus (then: make robot BUS=fake)"
+	@echo "  make leader    Read a leader arm and drive the follower (LEADER=host:port)"
+	@echo "  make leader-lag  How far behind the leader the follower runs"
 	@echo ""
 	@echo "  make dash      Live dashboard             -> $(DASH)"
 	@echo "  make scenario  Run a scenario (NAME=home, or NAME=all)"
@@ -273,9 +277,20 @@ so101-fetch:
 so101:
 	@$(MAKE) --no-print-directory sim PROFILE=$(SO101_PROFILE)
 
-# Needs a running: make play WORLD=grasp_bench
+# Grasp the cube and prove it: what the robot believes, what the
+# simulator says happened, and a control on empty air. Per robot:
+#   the SO-101 (default) needs a running: make sim WORLD=so101_bench
+#   PROFILE=threevn_arm_v1 needs:        make play WORLD=grasp_bench
+GRASP_SCRIPT := $(if $(filter so101_%,$(PROFILE)),verify_so101_grasp.py,verify_grasp.py)
 grasp: build
-	$(RUN_TTY) "python3 /ws/scripts/verify_grasp.py"
+	$(RUN_TTY) "python3 /ws/scripts/$(GRASP_SCRIPT)"
+
+# The SO-101's overhead camera: put the cube on a grid, turn each pixel
+# into metres, and measure the error against the simulator's truth.
+# Needs a running: make play WORLD=so101_bench (or make sim WORLD=...).
+# ARGS passes options through, e.g. ARGS="--plane-z 0".
+camera: build
+	$(RUN_TTY) "python3 /ws/scripts/verify_camera.py $(ARGS)"
 
 # Pure geometry from the URDF: no simulator, no robot, nothing running.
 # PROFILE chooses the arm. The 3VN Arm 1 fits the closed-form IK; the
@@ -302,7 +317,7 @@ mock: build stop
 
 sim: build stop
 	@echo "  Gazebo server headless. GUI=1 adds the gz GUI at $(NOVNC) (slow: llvmpipe)."
-	$(RUN_TTY) "ros2 launch threevn_sim sim.launch.py profile:=$(PROFILE) gui:=$(if $(filter 1,$(GUI)),true,false)"
+	$(RUN_TTY) "ros2 launch threevn_sim sim.launch.py profile:=$(PROFILE) world:=$(WORLD) gui:=$(if $(filter 1,$(GUI)),true,false)"
 
 # Checks for the device first. Without it, controller_manager aborts
 # with an uncaught runtime_error and exit code -6, which reads as a crash
@@ -337,12 +352,28 @@ HW_LAUNCH := $(if $(TRANSPORT),transport:=$(TRANSPORT),) $(if $(ENDPOINT),endpoi
 # IDS chooses which servos are on the bus, 1,2,3,4,5,6 by default.
 # Leaving one out is how a missing servo is rehearsed:
 #   make fake-bus IDS=1,2,4,5,6      # no elbow_flex
+#
+# HAND puts a hand on limp servos, which is a leader arm being moved:
+# ID:AMPLITUDE_COUNTS:PERIOD_S, comma separated. The leader's bus is a
+# second fake bus on its own port:
+#   make fake-bus BUS_PORT=6561 HAND=1:600:4
 fake-bus: build
 	@echo ""
 	@echo "  Simulated servo bus on 127.0.0.1:$(BUS_PORT) (inside the container)."
 	@echo "  In a SECOND terminal:  make robot BUS=fake"
 	@echo ""
-	$(RUN_TTY) "ros2 run threevn_hardware fake_feetech_bus --port $(BUS_PORT) $(if $(IDS),--ids $(IDS),)"
+	$(RUN_TTY) "ros2 run threevn_hardware fake_feetech_bus --port $(BUS_PORT) $(if $(IDS),--ids $(IDS),) $(if $(HAND),--hand $(HAND),)"
+
+# The leader arm: read its bus, drive the follower. LEADER is where its
+# bus is, the second fake bus by default. Needs a follower running
+# (make robot BUS=fake, make mock or make sim).
+LEADER ?= 127.0.0.1:6561
+leader: build
+	$(RUN_TTY) "ros2 run threevn_control leader --ros-args -p profile:=$(PROFILE) -p endpoint:=$(LEADER)"
+
+# How far behind the leader the follower runs, from what both publish.
+leader-lag: build
+	$(RUN_TTY) "python3 /ws/scripts/verify_leader.py $(ARGS)"
 # The mobile base, standalone. Phase 11 composes it with the arm; until
 # then they are separate robots with separate controllers.
 base-sim: build stop

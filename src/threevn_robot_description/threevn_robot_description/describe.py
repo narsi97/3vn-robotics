@@ -287,6 +287,7 @@ def _describe_vendor(cfg, target, controllers):
     _derive_limits(root, cfg)
     _add_joint_dynamics(root, cfg)
     _anchor(root, cfg['description'].get('anchor'))
+    _camera(root, (cfg.get('sensors') or {}).get('camera'), target)
     root.append(_ros2_control(root, cfg, target, plugin))
     if target == 'gz':
         root.append(_gz_plugin(controllers))
@@ -496,6 +497,71 @@ def _anchor(root, anchor):
     # First, so the tree reads root-down.
     root.insert(0, joint)
     root.insert(0, link)
+
+
+def _camera(root, camera, target):
+    """
+    Add the profile's camera: two frames for every target, a sensor for gz.
+
+    camera_link is the body, placed where the profile says; Gazebo points
+    a camera along its +X. camera_optical_frame is REP-103's optical
+    convention (+Z forward, +X right, +Y down), one fixed rotation away.
+    They are separate frames for the same reason as on our own arm, see
+    urdf/gazebo/camera.gazebo.xacro: the image is described in the
+    optical frame, and naming the body there instead puts every
+    detection ninety degrees from the truth.
+
+    The frames are emitted for mock and hardware too, so the TF tree is
+    the same on every target and a node written against the simulator
+    finds the same frames on a bench. Only the simulator renders, so
+    only `gz` gets the <sensor>.
+
+    Neither link has an inertial, deliberately: the simulator lumps a
+    massless link on a fixed joint into its parent and carries the
+    sensor across with the right pose, which is what a camera clamped
+    to the bench is.
+    """
+    if not camera:
+        return
+    links = {link.get('name') for link in root.iter('link')}
+    if camera['parent'] not in links:
+        raise DescriptionUnavailable(
+            f'the camera is mounted on {camera["parent"]!r}, which this '
+            f'description does not have')
+
+    def fixed(name, parent, xyz, rpy):
+        root.append(ET.Element('link', name=name))
+        joint = ET.SubElement(root, 'joint', name=f'{name}_joint', type='fixed')
+        ET.SubElement(joint, 'parent', link=parent)
+        ET.SubElement(joint, 'child', link=name)
+        ET.SubElement(joint, 'origin',
+                      xyz=' '.join(str(v) for v in xyz),
+                      rpy=' '.join(str(v) for v in rpy))
+
+    fixed('camera_link', camera['parent'], camera['xyz'], camera['rpy'])
+    fixed('camera_optical_frame', 'camera_link', (0, 0, 0),
+          camera['optical_rpy'])
+    if target != 'gz':
+        return
+
+    gazebo = ET.SubElement(root, 'gazebo', reference='camera_link')
+    sensor = ET.SubElement(gazebo, 'sensor', name='camera', type='camera')
+    optics = ET.SubElement(sensor, 'camera')
+    ET.SubElement(optics, 'horizontal_fov').text = \
+        f'{math.radians(camera["hfov_deg"]):.6f}'
+    image = ET.SubElement(optics, 'image')
+    ET.SubElement(image, 'width').text = str(camera['width'])
+    ET.SubElement(image, 'height').text = str(camera['height'])
+    ET.SubElement(image, 'format').text = 'R8G8B8'
+    clip = ET.SubElement(optics, 'clip')
+    ET.SubElement(clip, 'near').text = str(camera['clip_near'])
+    ET.SubElement(clip, 'far').text = str(camera['clip_far'])
+    ET.SubElement(sensor, 'always_on').text = '1'
+    ET.SubElement(sensor, 'update_rate').text = str(camera['update_rate'])
+    ET.SubElement(sensor, 'visualize').text = 'false'
+    ET.SubElement(sensor, 'topic').text = camera['topic']
+    # The frame the published Image and CameraInfo say they are in.
+    ET.SubElement(sensor, 'gz_frame_id').text = 'camera_optical_frame'
 
 
 def controlled_joints(cfg):

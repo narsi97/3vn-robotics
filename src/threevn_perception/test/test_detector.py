@@ -334,3 +334,75 @@ def test_a_wider_blob_is_reported_as_nearer(intrinsics):
     assert (far_true - far_biased) > (true_range - biased), (
         'the same edge bleed must cost more range error further away'
     )
+
+
+# -- a pixel is a ray: the overhead camera ------------------------------
+
+#: A camera looking straight down with the picture's top at +x, as the
+#: SO-101's overhead camera is mounted: optical z -> -z, optical x
+#: (image right) -> -y, optical y (image down) -> -x. That is a half
+#: turn about (1, -1, 0) / sqrt(2).
+DOWN = (2 ** -0.5, -(2 ** -0.5), 0.0, 0.0)
+ABOVE = (0.226, 0.0, 0.723)
+
+
+def test_the_principal_point_lands_straight_below_the_camera(intrinsics):
+    """The centre pixel's ray is the optical axis, so it hits the nadir."""
+    from threevn_perception.detector import ray_onto_plane
+    x, y, z = ray_onto_plane(intrinsics.cx, intrinsics.cy, intrinsics,
+                             DOWN, ABOVE, 0.0175)
+    assert (x, y, z) == pytest.approx((0.226, 0.0, 0.0175))
+
+
+def test_right_in_the_picture_is_the_arms_right_and_up_is_forward(intrinsics):
+    """The two signs a mirrored picture gets wrong, checked separately."""
+    from threevn_perception.detector import ray_onto_plane
+    right = ray_onto_plane(intrinsics.cx + 50, intrinsics.cy, intrinsics,
+                           DOWN, ABOVE, 0.0)
+    up = ray_onto_plane(intrinsics.cx, intrinsics.cy - 50, intrinsics,
+                        DOWN, ABOVE, 0.0)
+    assert right[1] < 0 and right[0] == pytest.approx(0.226)
+    assert up[0] > 0.226 and up[1] == pytest.approx(0.0)
+
+
+def test_a_pixel_back_projects_onto_the_point_that_made_it(intrinsics):
+    """Project a bench point to a pixel by hand, then ask for it back."""
+    from threevn_perception.detector import ray_onto_plane
+    point = (0.271, 0.113, 0.0175)
+    # In the optical frame: x = -(y_world - y_cam), y = -(x_world - x_cam),
+    # z = height below the camera.
+    depth = ABOVE[2] - point[2]
+    ox, oy = -(point[1] - ABOVE[1]), -(point[0] - ABOVE[0])
+    u = intrinsics.cx + intrinsics.fx * ox / depth
+    v = intrinsics.cy + intrinsics.fy * oy / depth
+    assert ray_onto_plane(u, v, intrinsics, DOWN, ABOVE, point[2]) == \
+        pytest.approx(point)
+
+
+def test_the_wrong_height_moves_the_answer_in_proportion_to_its_distance(intrinsics):
+    """
+    Guess the plane too low and the point slides outward, more the further out.
+
+    The shape of the overhead camera's error, before any measurement:
+    one pixel is a ray, the plane chooses where on it, and a wrong
+    plane is wrong by (distance from the nadir) x (height error / depth).
+    """
+    from threevn_perception.detector import ray_onto_plane
+    errors = []
+    for offset in (40, 80, 160):
+        right = ray_onto_plane(intrinsics.cx + offset, intrinsics.cy, intrinsics,
+                               DOWN, ABOVE, 0.035)
+        low = ray_onto_plane(intrinsics.cx + offset, intrinsics.cy, intrinsics,
+                             DOWN, ABOVE, 0.0)
+        errors.append(abs(low[1]) - abs(right[1]))
+    assert errors[0] > 0
+    assert errors[1] == pytest.approx(2 * errors[0])
+    assert errors[2] == pytest.approx(4 * errors[0])
+
+
+def test_a_ray_that_never_reaches_the_plane_is_refused(intrinsics):
+    """A plane above the camera is behind it: no point, not a negative one."""
+    from threevn_perception.detector import ray_onto_plane
+    with pytest.raises(ValueError):
+        ray_onto_plane(intrinsics.cx, intrinsics.cy, intrinsics,
+                       DOWN, ABOVE, 1.0)
