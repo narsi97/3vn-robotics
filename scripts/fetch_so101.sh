@@ -42,7 +42,10 @@ sha256() {
 
 mkdir -p "$OUT/assets"
 echo "  fetching $SIM/so101_new_calib.urdf @ ${REF:0:12}"
-curl -fsSL "$REPO/$SIM/so101_new_calib.urdf" -o "$OUT/so101.urdf.part"
+# --proto =https: a redirect may never downgrade to plain HTTP. The URDF
+# is checksummed, but the meshes are trusted on the pinned commit alone,
+# so the transport is the only thing vouching for them.
+curl -fsSL --proto =https --tlsv1.2 "$REPO/$SIM/so101_new_calib.urdf" -o "$OUT/so101.urdf.part"
 
 GOT="$(sha256 "$OUT/so101.urdf.part")"
 if [ "$GOT" != "$URDF_SHA256" ]; then
@@ -61,7 +64,7 @@ fi
 grep -o 'filename="assets/[^"]*"' "$OUT/so101.urdf.part" \
   | sed 's/filename="assets\///;s/"$//' | sort -u | while read -r mesh; do
     echo "  fetching assets/$mesh"
-    curl -fsSL "$REPO/$SIM/assets/$mesh" -o "$OUT/assets/$mesh"
+    curl -fsSL --proto =https --tlsv1.2 "$REPO/$SIM/assets/$mesh" -o "$OUT/assets/$mesh"
 done
 
 # The URDF goes into place LAST. The Makefile takes vendor/so101/so101.urdf

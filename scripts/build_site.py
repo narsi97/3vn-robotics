@@ -92,6 +92,7 @@ Three constraints come from where this is served -- behind the shared
 import argparse
 import datetime
 import html as htmllib
+import html.parser as htmlparser
 import os
 import pathlib
 import re
@@ -877,8 +878,59 @@ def render(text):
     machine with only PyYAML -- validation should not need the renderer.
     """
     import markdown
-    return markdown.markdown(
+    out = markdown.markdown(
         text, extensions=['tables', 'fenced_code', 'toc', 'sane_lists'])
+    refuse_active_html(out)
+    return out
+
+
+class _ActiveHTML(htmlparser.HTMLParser):
+    """Collects markup in rendered markdown that can act rather than show."""
+
+    #: Tags that run code, load other documents, submit data or rewrite
+    #: the page's own rules. None has a use in course prose.
+    TAGS = {'script', 'iframe', 'frame', 'frameset', 'object', 'embed',
+            'applet', 'form', 'input', 'button', 'textarea', 'select',
+            'meta', 'base', 'link', 'style'}
+    URL_ATTRS = {'href', 'src', 'action', 'formaction', 'xlink:href'}
+    SCHEMES = ('javascript:', 'vbscript:', 'data:')
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.found = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.TAGS:
+            self.found.append(f'<{tag}>')
+        for name, value in attrs:
+            if name.startswith('on'):
+                self.found.append(f'{name}= on <{tag}>')
+            elif name in self.URL_ATTRS and value and re.sub(
+                    r'[\s\x00-\x1f]', '', value).lower().startswith(self.SCHEMES):
+                self.found.append(f'{name}="{value[:30]}" on <{tag}>')
+
+    handle_startendtag = handle_starttag
+
+
+def refuse_active_html(rendered):
+    """
+    Fail the build if rendered markdown carries active markup.
+
+    Python-Markdown passes raw HTML straight through, and the course and
+    docs are open to pull requests. The site's CSP (`script-src 'self'`)
+    already blocks inline script, but not a meta refresh, a form posting
+    elsewhere, or an element whose id shadows one of the lab's own
+    controls -- and the lab can drive a real arm. Prose needs none of
+    that, so refusing it at build time costs nothing and turns a review
+    miss into a red CI run. Code samples are unaffected: inside a fence
+    the markup is escaped text, which the parser never sees as a tag.
+    """
+    parser = _ActiveHTML()
+    parser.feed(rendered)
+    parser.close()
+    if parser.found:
+        raise ValueError('markdown contains active HTML, which the site does '
+                         'not render: ' + ', '.join(sorted(set(parser.found))))
 
 
 def inline(text):

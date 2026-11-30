@@ -15,6 +15,7 @@
 package store
 
 import (
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -128,5 +129,34 @@ func TestConcurrentWritesAndReadsDoNotRace(t *testing.T) {
 	wg.Wait()
 	if s.Count() != 1 {
 		t.Fatalf("want 1 robot, got %d", s.Count())
+	}
+}
+
+func TestTheTableIsBoundedAndOnlyStaleRowsAreEvicted(t *testing.T) {
+	s, c := newTestStore()
+	for i := 0; i < MaxRobots; i++ {
+		if !s.Put(Report{RobotID: "r" + strconv.Itoa(i)}) {
+			t.Fatalf("row %d refused below the cap", i)
+		}
+	}
+	if s.Put(Report{RobotID: "newcomer"}) {
+		t.Fatal("a full table of live robots accepted a new one")
+	}
+	if !s.Put(Report{RobotID: "r0"}) {
+		t.Fatal("a known robot was refused at the cap")
+	}
+
+	c.add(StaleAfter + time.Second)
+	s.Put(Report{RobotID: "r0"}) // r0 is live again; the rest are stale
+	if !s.Put(Report{RobotID: "newcomer"}) {
+		t.Fatal("a stale row was not evicted for a new robot")
+	}
+	if s.Count() != MaxRobots {
+		t.Fatalf("want %d rows, got %d", MaxRobots, s.Count())
+	}
+	for _, e := range s.List() {
+		if e.RobotID == "r0" && e.Stale {
+			t.Fatal("the live robot was evicted or marked stale")
+		}
 	}
 }

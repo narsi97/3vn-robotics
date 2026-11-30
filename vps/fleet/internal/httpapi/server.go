@@ -16,11 +16,13 @@
 package httpapi
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"html/template"
-	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,6 +33,22 @@ import (
 // larger is a mistake or an attack, and an unbounded read on a 2 GB box
 // shared with nine other products is not something to leave open.
 const maxBody = 32 << 10
+
+// Field limits. The token is shared by every robot and sits on each
+// robot's disk, so "has the token" is not the same as "is well behaved":
+// a leaked token must not let anyone grow this process's memory or fill
+// the page with a wall of text. The limits are generous next to what
+// fleet_reporter.py sends (it already caps reasons at 8).
+const (
+	maxField   = 256
+	maxReasons = 16
+	maxReason  = 512
+)
+
+// robotIDPattern is hostname-shaped, because the reporter defaults
+// robot_id to the hostname. Anything else in an ID is either a bug or
+// someone trying to make one row look like another.
+var robotIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // Server is the HTTP surface.
 type Server struct {
@@ -85,16 +103,23 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Constant-time compare: a token checked with == leaks its prefix
-	// through timing, and this endpoint is public.
-	given := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if subtle.ConstantTimeCompare([]byte(given), []byte(s.secret)) != 1 {
+	if !s.authorized(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "bad token"})
 		return
 	}
 
+	// MaxBytesReader rather than io.LimitReader: a truncated body happens
+	// to fail JSON decoding today, but that is luck, not a limit. This
+	// one errors explicitly and tells the server to stop reading.
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	var report store.Report
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&report); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeJSON(w, http.StatusRequestEntityTooLarge,
+				map[string]string{"error": "report too large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed report"})
 		return
 	}
@@ -105,8 +130,56 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.store.Put(report)
+	if msg := validate(report); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+		return
+	}
+
+	if !s.store.Put(report) {
+		writeJSON(w, http.StatusServiceUnavailable,
+			map[string]string{"error": "fleet table is full of live robots"})
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "recorded"})
+}
+
+// authorized checks the bearer token in constant time. Both sides are
+// hashed first so the comparison is always over 32 bytes:
+// subtle.ConstantTimeCompare returns early on a length mismatch, which
+// would otherwise leak the secret's length. The "Bearer " scheme is
+// required, not just trimmed if present, so a bare token in the header
+// is refused like any other malformed credential.
+func (s *Server) authorized(r *http.Request) bool {
+	h := r.Header.Get("Authorization")
+	const scheme = "Bearer "
+	if len(h) <= len(scheme) || !strings.EqualFold(h[:len(scheme)], scheme) {
+		return false
+	}
+	given := sha256.Sum256([]byte(h[len(scheme):]))
+	want := sha256.Sum256([]byte(s.secret))
+	return subtle.ConstantTimeCompare(given[:], want[:]) == 1
+}
+
+// validate returns why a report is refused, or "" if it is acceptable.
+func validate(r store.Report) string {
+	if !robotIDPattern.MatchString(r.RobotID) {
+		return "robot_id must be 1-64 letters, digits, '.', '_' or '-'"
+	}
+	for _, f := range []string{r.SoftwareVersion, r.FirmwareVersion, r.GitCommit,
+		r.RobotModel, r.HardwareTarget} {
+		if len(f) > maxField {
+			return "a field is too long"
+		}
+	}
+	if len(r.Reasons) > maxReasons {
+		return "too many reasons"
+	}
+	for _, reason := range r.Reasons {
+		if len(reason) > maxReason {
+			return "a reason is too long"
+		}
+	}
+	return ""
 }
 
 func (s *Server) fleetJSON(w http.ResponseWriter, r *http.Request) {
@@ -122,11 +195,22 @@ func (s *Server) fleetPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// A cached fleet view is actively misleading about a live system.
 	w.Header().Set("Cache-Control", "no-store")
 	// This page is served under an unlisted path; keep it out of indexes
 	// even if the path leaks.
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	// The path is the only thing keeping this page unlisted, so never
+	// hand it to another site in a Referer.
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	// The page needs nothing but its own inline styles. Robot-supplied
+	// text is escaped by html/template; this is the second line in case
+	// a template change ever gets that wrong. Set here as well as by the
+	// shared Caddy so the service is safe on its own.
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "+
+			"form-action 'none'; frame-ancestors 'none'")
 	_ = s.tmpl.Execute(w, map[string]any{
 		"Robots":   s.store.List(),
 		"BasePath": s.basePath,
@@ -136,6 +220,7 @@ func (s *Server) fleetPage(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, code int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
 }

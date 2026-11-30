@@ -2108,6 +2108,8 @@ async function main() {
     const per = (2 * Math.PI) / model.counts_per_turn;
     let bus = null;
     let armed = false;
+    let arming = false;        // between the Arm click and armed: the bus is being asked
+    let holdAsked = null;      // why, if something asked to hold while arming
     let lastCounts = {};
     let sent = null;           // radians last sent, per joint, while armed
     let sentAt = 0;
@@ -2117,12 +2119,18 @@ async function main() {
     let releaseAsk = 0;
     let cal = null;
     try { cal = JSON.parse(localStorage.getItem(CAL_KEY) || 'null'); } catch (e) { cal = null; }
+    // What was saved is checked as strictly as what the bus says: storage
+    // is editable by hand, and a zero outside the servo's range would put
+    // every goal at one end of it.
+    const isCount = (c) => Number.isInteger(c) && c >= 0 && c < model.counts_per_turn;
+    const isDir = (d) => d === 1 || d === -1;
     const measured = () => cal && named.every((n) => cal.joints && cal.joints[n] &&
-      Number.isFinite(cal.joints[n].zero_count) && (cal.joints[n].direction === 1 || cal.joints[n].direction === -1));
+      isCount(cal.joints[n].zero_count) && isDir(cal.joints[n].direction));
     // The calibration in use: the page's own where measured, else the
     // profile's (assumed) -- good enough to watch, never to drive.
-    const calOf = (n) => (cal && cal.joints && cal.joints[n] && Number.isFinite(cal.joints[n].zero_count)
-      ? { zero_count: cal.joints[n].zero_count, direction: cal.joints[n].direction || model.servos[n].direction }
+    const calOf = (n) => (cal && cal.joints && cal.joints[n] && isCount(cal.joints[n].zero_count)
+      ? { zero_count: cal.joints[n].zero_count,
+          direction: isDir(cal.joints[n].direction) ? cal.joints[n].direction : model.servos[n].direction }
       : model.servos[n]);
     const toRad = (n, count) => (calOf(n).direction * (count - calOf(n).zero_count)) * per;
     const toCount = (n, rad) => clamp(Math.round(calOf(n).zero_count + (calOf(n).direction * rad) / per),
@@ -2167,17 +2175,24 @@ async function main() {
     live.textContent = 'REAL ARM FOLLOWING · Esc holds';
     host.appendChild(live);
 
-    const el = (id) => document.getElementById(id);
+    // Looked up inside the panel, never the whole document: an element
+    // elsewhere on the page (lesson prose is markdown, which can carry
+    // HTML) with the same id would otherwise be found first, and the
+    // Arm button and the MOVE word are the safety gate.
+    const el = (id) => armBody.querySelector(`#${id}`);
     function show(text) { el('arm-state').textContent = text; }
+    // The gate, as one test. paint() uses it to enable the Arm button and
+    // the click handler checks it again, so the button's disabled
+    // attribute is a display of the gate, not the gate itself.
+    const mayArm = () => !!(bus && !armed && measured() &&
+      ids.every((id) => Number.isFinite(lastCounts[id])) && el('arm-word').value.trim() === 'MOVE');
     function paint() {
       const connected = !!bus;
-      const answered = connected && ids.every((id) => lastCounts[id] !== null && lastCounts[id] !== undefined);
       el('arm-connect').hidden = connected;
       el('arm-disconnect').hidden = !connected;
       el('arm-zero').disabled = !connected || armed;
       el('arm-forget').disabled = !cal || armed;
-      el('arm-arm').disabled = !(connected && answered && measured() && !armed &&
-                                 el('arm-word').value.trim() === 'MOVE');
+      el('arm-arm').disabled = !mayArm();
       el('arm-hold').disabled = !armed;
       el('arm-release').disabled = !connected || armed;
       el('arm-release').textContent = releaseAsk > performance.now() ? 'The arm will fall: press again' : 'Release torque';
@@ -2225,6 +2240,7 @@ async function main() {
 
     // Stop following, and hold where the arm is now: torque stays on.
     async function hold(why) {
+      if (arming) holdAsked = why;
       if (!armed) return;
       armed = false;
       sent = null;
@@ -2306,7 +2322,7 @@ async function main() {
     el('arm-connect').addEventListener('click', async () => {
       try {
         const { Bus } = await import(`./serial.js${V}`);
-        bus = await Bus.choose(model.bus.baud);
+        bus = await Bus.choose(model.bus.baud, model.counts_per_turn);
         bus.onerror = (e) => { hold('the bus failed'); show(`The bus failed: ${e.message || e}.`); };
         show(`Connected at ${model.bus.baud} baud. Read only: ` +
              (leaderLive ? 'the sim follows the leader arm' : 'the sim follows the arm') + ', nothing is written.');
@@ -2362,18 +2378,35 @@ async function main() {
       paint();
     });
     el('arm-arm').addEventListener('click', async () => {
-      if (el('arm-arm').disabled) return;
+      if (arming || !mayArm()) return;
       el('arm-word').value = '';
-      // The first goal is where the arm already is, then torque on: a
-      // first goal of anywhere else would be a jump at full speed.
-      const counts = await bus.positions(ids);
-      if (ids.some((id) => !Number.isFinite(counts[id]))) { show('A servo is silent: not arming.'); paint(); return; }
-      lastCounts = counts;
-      mirror();
-      sent = {};
-      for (const n of named) sent[n] = clamp(toRad(n, counts[model.servos[n].id]), J[n].lower, J[n].upper);
-      await bus.goals(Object.fromEntries(ids.map((id) => [id, counts[id]])));
-      await bus.torque(ids, true);
+      arming = true;
+      holdAsked = null;
+      try {
+        // The first goal is where the arm already is, then torque on: a
+        // first goal of anywhere else would be a jump at full speed.
+        const counts = await bus.positions(ids);
+        if (ids.some((id) => !Number.isFinite(counts[id]))) { show('A servo is silent: not arming.'); paint(); return; }
+        lastCounts = counts;
+        mirror();
+        sent = {};
+        for (const n of named) sent[n] = clamp(toRad(n, counts[model.servos[n].id]), J[n].lower, J[n].upper);
+        await bus.goals(Object.fromEntries(ids.map((id) => [id, counts[id]])));
+        await bus.torque(ids, true);
+      } finally {
+        arming = false;
+      }
+      // Esc, a hidden tab or a lost focus while the lines above were
+      // waiting on the bus found nothing armed to hold. It still counts:
+      // the arm stays where it is (its goal is its own position, torque
+      // on) and does not start following.
+      if (holdAsked) {
+        sent = null;
+        show(`Holding: ${holdAsked}. Torque is on; the arm keeps this pose.`);
+        say(`real arm holding: ${holdAsked}`);
+        paint();
+        return;
+      }
       sentAt = performance.now();
       behindSince = {};
       armed = true;
@@ -2383,6 +2416,8 @@ async function main() {
     });
     el('arm-hold').addEventListener('click', () => hold('Hold pressed'));
     el('arm-release').addEventListener('click', async () => {
+      // Never while armed or arming: limp mid-motion, the arm falls.
+      if (!bus || armed || arming) return;
       if (releaseAsk < performance.now()) { releaseAsk = performance.now() + 4000; paint(); setTimeout(paint, 4100); return; }
       releaseAsk = 0;
       await bus.torque(ids, false);
@@ -2390,7 +2425,7 @@ async function main() {
       paint();
     });
     // Anything that takes the page's attention away holds the arm.
-    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && armed) { e.preventDefault(); hold('Esc'); } }, true);
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && (armed || arming)) { e.preventDefault(); hold('Esc'); } }, true);
     document.addEventListener('visibilitychange', () => { if (document.hidden) hold('the tab was hidden'); });
     window.addEventListener('blur', () => hold('the window lost focus'));
     window.addEventListener('pagehide', () => hold('the page closed'));
@@ -2454,7 +2489,9 @@ async function main() {
       '<div class="arm-buttons"><button class="chip" id="leader-zero" disabled>Record zero</button>' +
       '<button class="chip" id="leader-forget" disabled>Forget</button></div>' +
       '<p class="sub" id="leader-cal"></p>';
-    const el = (id) => document.getElementById(id);
+    // Inside the panel, as the Arm panel does it: page content with the
+    // same id must not be found first.
+    const el = (id) => leaderBody.querySelector(`#${id}`);
     const tell = (t) => { el('leader-state').textContent = t; };
     function paint() {
       const on = !!bus;
@@ -2518,7 +2555,7 @@ async function main() {
     el('leader-connect').addEventListener('click', async () => {
       try {
         const { Bus } = await import(`./serial.js${V}`);
-        bus = await Bus.choose(model.bus.baud);
+        bus = await Bus.choose(model.bus.baud, model.counts_per_turn);
         bus.onerror = (e) => { tell(`The leader's bus failed: ${e.message || e}.`); leaderLive = false; };
         tell(`Leader connected at ${model.bus.baud} baud: the sim copies it. Nothing is written to it.`);
         say('leader arm connected');

@@ -212,3 +212,80 @@ func TestFleetJsonMatchesWhatWasReported(t *testing.T) {
 		t.Fatalf("unexpected payload: %+v", got.Robots)
 	}
 }
+
+func TestABareTokenWithoutTheBearerSchemeIsRefused(t *testing.T) {
+	h, st := newServer(t, token)
+	req := httptest.NewRequest(http.MethodPost, "/api/telemetry",
+		strings.NewReader(`{"robot_id":"robot-001"}`))
+	req.Header.Set("Authorization", token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || st.Count() != 0 {
+		t.Fatalf("want 401 and nothing stored, got %d", rec.Code)
+	}
+}
+
+func TestAnOverlongOrOddRobotIdIsRefused(t *testing.T) {
+	// One shared token means a leaked copy must not be able to make rows
+	// that impersonate others or carry a wall of text.
+	h, st := newServer(t, token)
+	for name, id := range map[string]string{
+		"too long":    strings.Repeat("r", 65),
+		"markup":      "<b>robot</b>",
+		"whitespace":  "robot 001",
+		"leading dot": ".robot",
+	} {
+		if rec := post(t, h, token, store.Report{RobotID: id}); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d", name, rec.Code)
+		}
+	}
+	if st.Count() != 0 {
+		t.Fatal("an invalid robot_id reached the store")
+	}
+}
+
+func TestOversizedFieldsAreRefused(t *testing.T) {
+	h, _ := newServer(t, token)
+	reasons := make([]string, maxReasons+1)
+	for i := range reasons {
+		reasons[i] = "x"
+	}
+	for name, r := range map[string]store.Report{
+		"long field":   {RobotID: "r1", RobotModel: strings.Repeat("a", maxField+1)},
+		"many reasons": {RobotID: "r1", Reasons: reasons},
+		"long reason":  {RobotID: "r1", Reasons: []string{strings.Repeat("a", maxReason+1)}},
+	} {
+		if rec := post(t, h, token, r); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d", name, rec.Code)
+		}
+	}
+}
+
+func TestAnOversizedBodyGets413(t *testing.T) {
+	h, _ := newServer(t, token)
+	rec := post(t, h, token, `{"robot_id":"x","robot_model":"`+
+		strings.Repeat("A", 64<<10)+`"}`)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413, got %d", rec.Code)
+	}
+}
+
+func TestReportedTextIsEscapedOnThePage(t *testing.T) {
+	h, _ := newServer(t, token)
+	post(t, h, token, store.Report{
+		RobotID: "robot-001", SoftwareVersion: `<script>alert(1)</script>`,
+		Reasons: []string{`<img src=x onerror=alert(1)>`},
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	if strings.Contains(body, "<script>alert") || strings.Contains(body, "<img src=x") {
+		t.Fatal("robot-supplied markup reached the page unescaped")
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
+		t.Errorf("want a restrictive CSP, got %q", csp)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("the unlisted path must not leak in a Referer, got %q", got)
+	}
+}
