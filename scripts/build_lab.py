@@ -1302,6 +1302,13 @@ span.jname { cursor: default; }
   box-shadow: 0 0 0 1px var(--accent) inset; }
 .stage-cards a { font-size: 13px; padding: 0 14px 10px 48px; }
 html:not(.js) .stage-card { cursor: default; }
+/* Home page: six stages as a 3 x 2 grid of titles, inside the course card. */
+.stage-cards.compact { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 6px 0 0; }
+.stage-cards.compact .stage-card { padding: 10px 12px 2px 42px; }
+.stage-cards.compact .stage-card .n { left: 12px; top: 10px; }
+.stage-cards.compact .stage-card b { font-size: 15px; }
+.stage-cards.compact a { padding: 0 12px 8px 42px; font-size: 12.5px; }
+@media (max-width: 599px) { .stage-cards.compact { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 599px) {
   /* On a phone the cards are a list to pick from: two to a row, titles only. */
   .stage-cards { grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -1383,6 +1390,26 @@ pre.code .ln { color: #6b7690; display: inline-block; min-width: 3.2em; user-sel
 #lab.inline .lab-hint { left: 10px; right: auto; }
 @media (max-width: 480px) { #lab.inline .lab-dock button span { display: none; } }
 #lab.inline .lab-col .panel + .panel, #lab.inline .lab-col.right { border-top: 1px solid var(--line); }
+/* A front page's simulation with room to spare: the view on the left, and
+   the prompt, the tool bar and the open panel in a column on its right,
+   rather than stacked under it. The block's own width decides, so a
+   narrow column keeps the stacked layout whatever the window. */
+.stage-sim { container-type: inline-size; }
+@container (min-width: 860px) {
+  #lab.inline { display: grid; grid-template-columns: minmax(0, 1fr) 320px;
+                grid-template-rows: repeat(4, auto) 1fr; align-items: start; }
+  #lab.inline > * { grid-column: 2; min-width: 0; }
+  #lab.inline > .lab-stage { grid-column: 1; grid-row: 1 / -1; align-self: stretch;
+                             aspect-ratio: 16 / 11; max-height: 78vh;
+                             border-right: 1px solid var(--line); }
+  #lab.inline .sort-prompt { border-top: 0; border-bottom: 1px solid var(--line); }
+  #lab.inline .sort-prompt form, #lab.inline .sort-prompt .plan,
+  #lab.inline .sort-prompt .row { max-width: none; }
+  #lab.inline .lab-dock { border-top: 0; }
+  #lab.inline .lab-dock .sep { display: none; }
+  #lab.inline .lab-col .panel .body { font-size: 14px; }
+  #lab.inline .panel { max-height: none; }
+}
 .labintro { margin-bottom: 0; }
 .labintro + .labnote { margin-top: 4px; }
 """
@@ -1421,7 +1448,10 @@ ICONS = {
     'rec': '<circle cx="12" cy="12" r="6"/>',
     'play': '<path d="M8 5l11 7-11 7z"/>',
     'view': '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/>',
-    'camera': '<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
+    # A video camera turned to look straight down: the overhead camera.
+    # Solid, like the usual video-camera glyph; outlined it reads as a monitor.
+    'camera': '<g fill="currentColor"><rect x="6.5" y="2" width="11" height="12.5" rx="2.4"/>'
+              '<path d="M10.5 16.5h3l4.5 5.5H6z"/></g>',
     'code': '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
     'keys': '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
     'arm': '<path d="M9 3v6M15 3v6M7 9h10v3a5 5 0 0 1-10 0z"/><path d="M12 17v4"/>',
@@ -1760,11 +1790,17 @@ def stage_sim(stage, scene, meta, model, esc, inline, name):
                        scene=features, about=about))
 
 
-def front_block(view, meta, model, esc, inline, lab_href, lessons, name, stage_href=''):
+def front_block(view, meta, model, esc, inline, lab_href, lessons, name, stage_href='',
+                compact=False):
     """
     The simulation on a front page, with a card per stage under it. A card
     swaps in that stage's finished scene (lab.js, from the <template>s
     here); the last stage's is shown first.
+
+    `compact` is for the site's home page, where the block sits inside the
+    course's card: no heading or introduction of its own, and each stage
+    card is its number and title only (the caption shows over the view
+    once the stage is picked).
     """
     robot = esc(meta['robot']['name'])
     path = [st for st in view if st.get('kind') != 'track']
@@ -1779,16 +1815,22 @@ def front_block(view, meta, model, esc, inline, lab_href, lessons, name, stage_h
             f'<li><button class="stage-card" data-stage="{esc(st["id"])}" '
             f'aria-pressed="{str(here).lower()}" aria-controls="stage-sim">'
             f'<span class="n">{st["number"]:02d}</span><b>{esc(st["title"])}</b>'
-            f'<span>{inline(finished[st["id"]][1])}</span></button>'
+            + ('' if compact else f'<span>{inline(finished[st["id"]][1])}</span>')
+            + '</button>'
             f'<a href="{stage_href}stage-{esc(st["id"])}.html">Open {name(st).lower()} &rarr;</a></li>')
-    return (f'<h2>Drive the {robot} in your browser</h2>'
+    head = ('' if compact else
+            f'<h2>Drive the {robot} in your browser</h2>'
             f'<p>The real arm\'s meshes, joints and limits, here on the page, as each stage '
             f'leaves it: pick a stage below. Nothing to install. '
             f'<a href="{lab_href}">The Lab page</a> has {lessons} lessons\' tasks, checked '
-            f'as you go.</p>'
-            f'<div class="stage-sim" id="stage-sim">'
+            f'as you go.</p>')
+    cls = 'stage-cards compact' if compact else 'stage-cards'
+    return (head + f'<div class="stage-sim" id="stage-sim">'
             + stage_sim(shown, finished[shown['id']], meta, model, esc, inline, name)
-            + '</div><ol class="stage-cards" aria-label="Show the arm as a stage leaves it">'
+            + '</div>'
+            + (f'<p class="pick">Pick a stage to see the {robot} as it leaves it.</p>'
+               if compact else '')
+            + f'<ol class="{cls}" aria-label="Show the arm as a stage leaves it">'
             + ''.join(cards) + '</ol>' + ''.join(templates))
 
 

@@ -1,0 +1,43 @@
+# Append this service to 3vnsystems-infrastructure's docker/compose.prod.yml
+# and add it to the `caddy` service's depends_on. Like the fleet view, it is
+# built on the VPS from the sibling checkout of this repo.
+#
+# Hardened beyond the fleet view because it holds people's data: a
+# read-only root filesystem, every Linux capability dropped, no privilege
+# escalation, and memory, CPU and process caps so it cannot crowd the
+# other products on a 1 vCPU / 2 GB box. The only writable place is the
+# learner volume.
+
+  # --- 3vn-robotics learner sign-in ---
+  threevn-learner:
+    build:
+      context: ${THREEVN_ROBOTICS_REPO_PATH:-../../3vn-robotics}/vps/learner
+      dockerfile: cloud/Dockerfile
+    image: threevn-learner:local
+    restart: unless-stopped
+    env_file:
+      - ../env/threevn-learner.env
+    volumes:
+      # Back this up together with LEARNER_ID_KEY: the files are named by
+      # it, so one without the other restores nothing usable.
+      - threevn-learner-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    healthcheck:
+      # 127.0.0.1, never localhost -- house rule.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    # No ports: published. Only Caddy, on the compose network, reaches it.
+
+# And under the file's top-level `volumes:`:
+#
+#   threevn-learner-data:

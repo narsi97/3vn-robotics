@@ -2658,7 +2658,9 @@ async function main() {
   status();
 
   // ---------------------------------------------------------------- tasks
-  const tasks = model.tasks || {};
+  // A null-prototype copy: ?task=__proto__ or ?task=constructor must find
+  // nothing, not Object's own properties (which broke the page).
+  const tasks = Object.assign(Object.create(null), model.tasks || {});
   const want = lab.dataset.task || new URLSearchParams(location.search).get('task');
   const lesson = want && tasks[want] ? tasks[want] : null;
   const storeKey = (id) => `3vn-lab:${id}`;
@@ -2723,10 +2725,25 @@ async function main() {
         done = new Set();
         events.clear();
         if (store) store.removeItem(storeKey(want));
+        progressChanged();
         renderTasks();
       });
     }
   }
+  // Signed in (account.js), progress follows the learner: a tick here is
+  // announced for it to save, and progress it brings from another device
+  // lands in storage and is read again. Signed out, nobody listens.
+  function progressChanged() {
+    window.dispatchEvent(new CustomEvent('3vn-progress', { detail: { lesson: want } }));
+  }
+  window.addEventListener('3vn-progress-synced', () => {
+    if (!lab.isConnected) return;
+    if (lesson) {
+      // Only ever more ticks: a sync never undoes one made on this page.
+      for (const i of doneOf(want)) done.add(i);
+    }
+    renderTasks();
+  });
   if (lesson && !INLINE) {
     $('#h-tasks').textContent = 'Lab task';
     document.title = `${lesson.title} · Lab`;
@@ -2778,6 +2795,7 @@ async function main() {
     const now = performance.now();
     for (const [name, at] of events) if (now - at > 1000) events.delete(name);
     if (store) store.setItem(storeKey(want), JSON.stringify([...done]));
+    progressChanged();
     renderTasks();
     announce(done.size === lesson.tasks.length
       ? `All ${lesson.tasks.length} tasks done.`

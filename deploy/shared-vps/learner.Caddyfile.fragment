@@ -1,0 +1,22 @@
+# Add inside the `{$DOMAIN} { ... }` site block in
+# 3vnsystems-infrastructure/caddy/Caddyfile, ABOVE the course site's own
+# handle for /robotics/* (Caddy matches handle blocks in order, and the
+# course's would otherwise swallow /robotics/api/ and answer 404s), and
+# above the catch-all.
+#
+# The course path is /robotics today. If it moves, change it here and the
+# service's LEARNER_PUBLIC_URL together, and the redirect URI registered
+# with Google.
+
+	# --- 3vn-robotics learner sign-in ---
+	#
+	# Same origin as the course pages on purpose: the session cookie can be
+	# SameSite=Strict and the pages' scripts call it with no CORS at all.
+	# handle_path strips "/robotics/api"; the service's routes start at "/".
+	handle_path /robotics/api/* {
+		# Progress is a few kilobytes; nothing here takes more.
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy threevn-learner:8080
+	}
