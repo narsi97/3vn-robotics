@@ -30,6 +30,15 @@ scene:
   adds: [cube, camera, dataset]
   caption: >-
     A world around the arm: a cube to reach for, an overhead camera and what it sees, and recordings kept as a dataset. Whatever would need a trained model is marked planned.
+  # Only the stage's finished scene (its page and the front page): blocks
+  # to sort into trays, and the prompts a policy would be given.
+  final: [sort]
+  final_caption: >-
+    The finished stage: blocks of two colours, a tray at each side, an overhead camera, and a prompt saying which block goes where, as a trained policy would be told.
+  prompts:
+    - {say: "Put the red blocks in the left tray and the blue ones in the right.", red: left, blue: right}
+    - {say: "Blue blocks to the left tray, red blocks to the right.", red: right, blue: left}
+    - {say: "Clear the bench into the right tray.", red: right, blue: right}
 
 lessons:
   - id: solve-the-arm

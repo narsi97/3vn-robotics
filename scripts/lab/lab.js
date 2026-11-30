@@ -31,6 +31,26 @@ const HERE = new URL('./', import.meta.url);
 const V = new URL(import.meta.url).search;
 const lab = $('#lab');
 lab.classList.add('js');
+// The front page: a card per stage under the simulation, each swapping in
+// that stage's finished scene from its <template>. The scene is fixed for
+// the life of this module, so a swap loads a fresh copy of it (the same
+// file under a new #fragment: a new module, the same cached download);
+// the old copy sees its block leave the page and stops (frame()).
+const cards = $$('.stage-card[data-stage]');
+if (cards.length && !window.__labStageCards) {
+  window.__labStageCards = true;
+  let copies = 0;
+  for (const card of cards) {
+    card.addEventListener('click', () => {
+      const template = document.getElementById(`scene-${card.dataset.stage}`);
+      const holder = document.getElementById('stage-sim');
+      if (!template || !holder || card.getAttribute('aria-pressed') === 'true') return;
+      for (const c of cards) c.setAttribute('aria-pressed', String(c === card));
+      holder.replaceChildren(template.content.cloneNode(true));
+      import(`${import.meta.url.split('#')[0]}#${++copies}`).catch((e) => console.error(e));
+    });
+  }
+}
 // In a lesson the lab is one block in the page (`inline`), with that
 // lesson's scene: the features its stage has reached. On the Lab page it
 // is the whole page, with every feature. Either way the page says which.
@@ -1245,7 +1265,7 @@ async function main() {
   const accentColour = () => new THREE.Color(getComputedStyle(document.documentElement)
                                                .getPropertyValue('--accent').trim() || '#8ab4ff');
   let cube = null;
-  if (has('cube')) {
+  if (has('cube') && !has('sort')) {
     const side = 0.03 * SCALE;
     cube = new THREE.Mesh(new THREE.BoxGeometry(side, side, side),
                           new THREE.MeshStandardMaterial({ color: 0xe4572e, roughness: 0.5 }));
@@ -1256,6 +1276,141 @@ async function main() {
     cube.receiveShadow = true;
     scene.add(cube);
   }
+  // Sorting: blocks of two colours in a row in front of the arm, a tray at
+  // each side, and a prompt saying which colour goes in which tray. No
+  // physics: a block within reach of the tool when the jaw closes rides
+  // with it, and when the jaw opens it drops straight down -- into a tray
+  // if it is over one, onto the bench if not.
+  const sorter = has('sort') && (model.prompts || []).length ? makeSorter() : null;
+  function makeSorter() {
+    const side = 0.026 * SCALE;
+    const at = (f, l, z = 0) => new THREE.Vector3(
+      homeBase.x + FORWARD.x * f * REACH + LEFT.x * l * REACH,
+      homeBase.y + FORWARD.y * f * REACH + LEFT.y * l * REACH, z);
+    const yaw = Math.atan2(FORWARD.y, FORWARD.x);
+    const COLOUR = { red: 0xe4572e, blue: 0x3a7bd5 };
+    const wall = 0.006 * SCALE;
+    const tray = { w: 0.20 * REACH, d: 0.30 * REACH, h: 0.022 * SCALE, floor: 0.004 * SCALE };
+    const trays = {};
+    for (const [name, l] of [['left', 0.5], ['right', -0.5]]) {
+      const g = new THREE.Group();
+      g.position.copy(at(0.55, l));
+      g.rotation.z = yaw;
+      const mat = new THREE.MeshStandardMaterial({ color: 0x8a8f98, roughness: 0.8 });
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(tray.d, tray.w, tray.floor), mat);
+      floor.position.z = tray.floor / 2;
+      g.add(floor);
+      for (const [dx, dy, sx, sy] of [[tray.d / 2, 0, wall, tray.w], [-tray.d / 2, 0, wall, tray.w],
+                                      [0, tray.w / 2, tray.d, wall], [0, -tray.w / 2, tray.d, wall]]) {
+        const w = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, tray.h), mat);
+        w.position.set(dx, dy, tray.h / 2);
+        w.castShadow = true;
+        g.add(w);
+      }
+      for (const m of g.children) m.receiveShadow = true;
+      scene.add(g);
+      trays[name] = g;
+    }
+    const blocks = [];
+    const start = [['red', -0.15], ['blue', -0.05], ['red', 0.05], ['blue', 0.15]];
+    for (const [colour] of start) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(side, side, side),
+                               new THREE.MeshStandardMaterial({ color: COLOUR[colour], roughness: 0.5 }));
+      b.castShadow = true;
+      b.receiveShadow = true;
+      b.userData.colour = colour;
+      scene.add(b);
+      blocks.push(b);
+    }
+    let held = null;
+    let opened = true;  // a grasp needs the jaw to have opened since the last try
+    function reset() {
+      if (held) { scene.attach(held); held = null; }
+      blocks.forEach((b, i) => {
+        b.position.copy(at(0.68, start[i][1], side / 2));
+        b.rotation.set(0, 0, yaw);
+      });
+      dirty = true;
+    }
+    // Which tray a point is over, in the tray's own frame.
+    const local = new THREE.Vector3();
+    function trayUnder(p) {
+      for (const [name, g] of Object.entries(trays)) {
+        local.copy(p);
+        g.worldToLocal(local);
+        if (Math.abs(local.x) < tray.d / 2 - wall && Math.abs(local.y) < tray.w / 2 - wall) return name;
+      }
+      return null;
+    }
+    const open = model.gripper.open;
+    const closed = model.gripper.closed;
+    const shut = () => (J[GRIP].q - open) / ((closed - open) || 1);
+    const tip = new THREE.Vector3();
+    const where = new THREE.Vector3();
+    let prompt = 0;
+    let done = false;
+    // The prompt, over the view.
+    const box = document.createElement('div');
+    box.className = 'sort-prompt';
+    box.innerHTML = '<div class="lbl">Prompt</div><q></q><div class="row"><span></span>' +
+                    '<button type="button" data-next>New prompt</button>' +
+                    '<button type="button" data-again>Reset</button></div>';
+    host.parentElement.appendChild(box);
+    const text = $('q', box);
+    const count = $('.row span', box);
+    $('[data-next]', box).addEventListener('click', () => {
+      prompt = (prompt + 1) % model.prompts.length;
+      reset();
+      show();
+    });
+    $('[data-again]', box).addEventListener('click', () => { reset(); show(); });
+    function placed() {
+      const want = model.prompts[prompt];
+      return blocks.filter((b) => b !== held &&
+        trayUnder(b.getWorldPosition(where)) === want[b.userData.colour]).length;
+    }
+    function show() {
+      text.textContent = model.prompts[prompt].say;
+      const n = placed();
+      const all = n === blocks.length;
+      count.textContent = all ? `done: all ${n} blocks where the prompt says`
+                              : `${n} of ${blocks.length} blocks where the prompt says` +
+                                (held ? ` · holding a ${held.userData.colour} block` : '');
+      count.parentElement.classList.toggle('done', all);
+      if (all && !done) say('sorted: every block is where the prompt says');
+      done = all;
+    }
+    function update() {
+      const c = shut();
+      if (c < 0.35) opened = true;
+      if (!held && opened && c > 0.6) {
+        tool.getWorldPosition(tip);
+        let best = null;
+        let near = 0.045 * SCALE;
+        for (const b of blocks) {
+          const d = b.getWorldPosition(where).distanceTo(tip);
+          if (d < near) { near = d; best = b; }
+        }
+        opened = false;
+        if (best) { held = best; tool.attach(best); dirty = true; show(); }
+      } else if (held && c < 0.45) {
+        const b = held;
+        held = null;
+        scene.attach(b);
+        b.getWorldPosition(where);
+        const over = trayUnder(where);
+        const turn = new THREE.Euler().setFromQuaternion(b.quaternion, 'ZYX').z;
+        b.position.z = (over ? tray.floor : 0) + side / 2;
+        b.rotation.set(0, 0, turn);
+        dirty = true;
+        show();
+      }
+    }
+    reset();
+    show();
+    return { update, show, blocks, trays, reset };
+  }
+
   let overhead = null;
   let overheadHelper = null;
   let cameraOn = false;
@@ -2120,6 +2275,13 @@ async function main() {
   let movedSinceTick = false;  // so the tick after a move ends still sees it
   const before = {};
   function frame(now) {
+    // Its block was swapped out for another stage's (the front page): stop,
+    // and give the WebGL context back.
+    if (!lab.isConnected) {
+      renderer.dispose();
+      renderer.forceContextLoss();
+      return;
+    }
     const dt = Math.max(1e-3, (now - last) / 1000);
     last = now;
     for (const n of ALL) before[n] = J[n].q;
@@ -2165,6 +2327,7 @@ async function main() {
       if (movedSinceTick || pane === 'states') inspect(false);
       if (game && movedSinceTick) status();
       checkTasks();
+      if (sorter) sorter.update();
       if (lessonTests.length && $('#p-code') && !$('#p-code').hidden) {
         // Only the verdicts change between actions: refresh them in place.
         const verdicts = $$('.tests .verdict', codeBody);

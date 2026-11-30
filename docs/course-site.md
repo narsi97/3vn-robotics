@@ -310,6 +310,21 @@ lessons are planned: their scene is real (the cube, the camera's
 render, a recording as 30 fps episode rows you can download), and what
 would need a trained model says it is planned rather than pretending.
 
+### A stage's finished scene
+
+A stage's `scene:` can also name `final:` features, with a
+`final_caption`: they show only in the stage's finished scene, never in
+its lessons. That scene is the one under "In the simulation" on the
+stage's own page, and on the front pages, where a card per stage under
+the simulation swaps it in (`lab.js` loads a fresh copy of itself for
+the new scene, and the old one stops and gives back its WebGL context).
+Stage 6's is `sort`: two red and two blue blocks, a tray at each side,
+and the stage's `prompts`, each a sentence plus the tray each colour
+goes to. The prompt is what a trained policy would be given. That
+policy is planned, so the reader is the policy: close the jaw on a
+block and it rides with the tool; open it and the block drops straight
+down, into a tray if it is over one. No physics, as everywhere else.
+
 In a lesson the block costs nothing until it is needed: `lab.js` is
 small, and three.js and the meshes are fetched only when the block
 nears the screen. It is inert until clicked into, so the wheel scrolls
