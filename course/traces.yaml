@@ -141,6 +141,12 @@ tests:
     symbol: test_the_check_can_fail
     note: 'A check that never fails proves nothing. Make it fail: drive the arm into the bench.'
     check: {contact: true}
+  ik-round-trip:
+    title: The solver's answer lands where it was asked
+    file: src/threevn_control/test/test_numerical_ik.py
+    symbol: test_round_trip_with_pointing
+    note: 'Solve for a point, then push the answer back through forward kinematics: it must land there. Type the solver''s answer for the cube into the sliders and watch it hold.'
+    check: {joint: wrist_roll, below: -1.4, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.13, z_below: 0.05}}
   clamp-holds:
     title: A jog clamps at the limit
     file: src/threevn_control/test/test_teleop.py

@@ -43,7 +43,9 @@ from ament_index_python.packages import get_package_share_directory
 import numpy as np
 from threevn_control.kinematics import (
     arm_geometry,
+    Chain,
     inverse_kinematics,
+    solve,
     Unreachable,
 )
 
@@ -65,6 +67,55 @@ def expand(profile=None):
         str(share / 'urdf' / 'threevn_arm.urdf.xacro'),
         mappings={'params_file': str(profile), 'target': 'mock'})
     return doc.toprettyxml(indent='  ')
+
+
+def survey_numerically(chain, pitch=TOP_DOWN, step=0.02, z_range=(-0.04, 0.40)):
+    """
+    Return the same map as survey(), for an arm the closed form refuses.
+
+    Each cell is solved by solve(): `#` where the jaw can point at
+    `pitch` (its z axis along (sin pitch, 0, cos pitch) in the arm's
+    plane), `+` where only the position can be reached. Each cell starts
+    from its neighbour's answer, the way a sweep should: neighbouring
+    points have neighbouring solutions.
+
+    A `.` is "no solution found", not "proven unreachable": a numerical
+    solver can only fail to find an answer. Past the arm's reach it is
+    proof; inside it, evidence from every start tried.
+    """
+    origin = chain.first_joint
+    radii = np.arange(0.0, chain.reach + step, step)
+    heights = np.arange(z_range[0], z_range[1] + step / 2, step)
+    pointing = (math.sin(pitch), 0.0, math.cos(pitch))
+    at_pitch = np.zeros((len(heights), len(radii)), dtype=bool)
+    any_pitch = np.zeros_like(at_pitch)
+    quick = (0.5, 0.3, 0.7)
+    for row, z in enumerate(heights):
+        seed_p = seed_q = None
+        for col, r in enumerate(radii):
+            if r < 1e-6:
+                continue
+            point = (float(origin[0] + r), float(origin[1]), float(z))
+            try:
+                seed_p = solve(None, point, pointing=pointing, chain=chain,
+                               seed=seed_p, restarts=quick)
+                at_pitch[row, col] = any_pitch[row, col] = True
+                continue
+            except Unreachable:
+                pass
+            try:
+                seed_q = solve(None, point, chain=chain, seed=seed_q, restarts=quick)
+                any_pitch[row, col] = True
+            except Unreachable:
+                pass
+    return {
+        'radii': radii,
+        'heights': heights,
+        'at_pitch': at_pitch,
+        'any_pitch': any_pitch,
+        'pitch': pitch,
+        'geometry': None,
+    }
 
 
 def feasible_pitches(urdf, position, geometry=None, pitches=PITCH_SAMPLES):
@@ -158,16 +209,36 @@ def main(argv=None):
     """Print the reachable workspace for a profile."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', default=None,
-                        help='path to a robot profile YAML')
+                        help='a robot profile: a name such as so101_follower, '
+                             'or a path to its YAML (default: the 3VN Arm 1)')
     parser.add_argument('--pitch-deg', type=float, default=180.0,
                         help='tool pitch: 180 is straight down')
-    parser.add_argument('--step', type=float, default=0.01,
-                        help='grid spacing in metres')
+    parser.add_argument('--step', type=float, default=None,
+                        help='grid spacing in metres (default 0.01, or 0.02 '
+                             'when solving numerically)')
+    parser.add_argument('--at', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
+                        help='solve this one point (metres, in the base frame) '
+                             'instead of mapping: the joint angles, or why not')
     args = parser.parse_args(argv)
-
-    urdf = expand(pathlib.Path(args.profile) if args.profile else None)
-    geom = arm_geometry(urdf)
     pitch = math.radians(args.pitch_deg)
+
+    if args.profile is None:
+        urdf, target, base = expand(None), 'grasp_frame', 'base_link'
+    else:
+        from threevn_robot_description import describe as describing
+        facts = describing.robot_facts(args.profile)
+        urdf, target, base = facts['urdf'], facts['tool_frame'], facts['base_frame']
+
+    if args.at:
+        return one_point(urdf, target, base, args.at, pitch, args.pitch_deg)
+
+    try:
+        geom = arm_geometry(urdf, target=target, base=base)
+    except Unreachable as refusal:
+        # The closed form checks the arm is the structure it assumes and
+        # refuses if not. That refusal is the first result: say it, then
+        # do the job the slow, general way.
+        return numerical(urdf, target, base, pitch, args, refusal)
 
     reach = geom['a1'] + geom['a2'] + geom['a3']
     print()
@@ -177,8 +248,52 @@ def main(argv=None):
     print(f'  reach      {reach * 1000:.0f} mm, ignoring orientation')
     print()
 
-    grid = survey(urdf, pitch=pitch, geometry=geom, step=args.step)
-    print(f'  # = gripper can point at {args.pitch_deg:.0f} deg '
+    grid = survey(urdf, pitch=pitch, geometry=geom, step=args.step or 0.01)
+    report(grid, args.pitch_deg)
+    return 0
+
+
+def one_point(urdf, target, base, point, pitch, pitch_deg):
+    """Solve one point twice, jaw at `pitch` and position only, and print both."""
+    chain = Chain(urdf, target=target, base=base)
+    pointing = (math.sin(pitch), 0.0, math.cos(pitch))
+    print()
+    print(f'  {target} to ({point[0]:.3f}, {point[1]:.3f}, {point[2]:.3f}) m '
+          f'in {base}, numerically')
+    for label, kwargs in ((f'jaw at {pitch_deg:.0f} deg', {'pointing': pointing}),
+                          ('position only', {})):
+        try:
+            answer = solve(None, point, chain=chain, **kwargs)
+        except Unreachable as why:
+            print(f'  {label:14s} refused: {why}')
+            continue
+        angles = '  '.join(f'{name} {value:+.3f}' for name, value in answer.items())
+        print(f'  {label:14s} {angles} rad')
+    print()
+    return 0
+
+
+def numerical(urdf, target, base, pitch, args, refusal):
+    """Survey an arm the closed form refuses, with the numerical solver."""
+    chain = Chain(urdf, target=target, base=base)
+    print()
+    print(f'  closed form refuses: {refusal}')
+    print(f'  so solving numerically: {len(chain.joints)} joints '
+          f'({", ".join(chain.joints)}), {target} in {base}')
+    print(f'  reach      {chain.reach * 1000:.0f} mm from {chain.joints[0]}, '
+          'every link laid end to end')
+    print()
+    grid = survey_numerically(chain, pitch=pitch, step=args.step or 0.02)
+    report(grid, args.pitch_deg)
+    print('  . is "no solution found", not proven unreachable: a numerical')
+    print('    solver can only fail to find one. Past the reach, it is proof.')
+    print()
+    return 0
+
+
+def report(grid, pitch_deg):
+    """Print the map and its bounds."""
+    print(f'  # = gripper can point at {pitch_deg:.0f} deg '
           f'(180 = straight down)')
     print('  + = reachable, but only pointing some other way')
     print()
@@ -188,9 +303,9 @@ def main(argv=None):
     at = bounds(grid, 'at_pitch')
     any_ = bounds(grid, 'any_pitch')
     if at is None:
-        print(f'  NOTHING is reachable at {args.pitch_deg:.0f} deg.')
+        print(f'  NOTHING is reachable at {pitch_deg:.0f} deg.')
     else:
-        print(f'  at {args.pitch_deg:.0f} deg: radius '
+        print(f'  at {pitch_deg:.0f} deg: radius '
               f'{at["radius"][0] * 1000:.0f}-{at["radius"][1] * 1000:.0f} mm, '
               f'height {at["height"][0] * 1000:+.0f} to '
               f'{at["height"][1] * 1000:+.0f} mm')
@@ -202,9 +317,8 @@ def main(argv=None):
         if at:
             share = 100.0 * at['cells'] / any_['cells']
             print(f'  {share:.0f}% of the reachable area can be picked from '
-                  f'at {args.pitch_deg:.0f} deg')
+                  f'at {pitch_deg:.0f} deg')
     print()
-    return 0
 
 
 if __name__ == '__main__':

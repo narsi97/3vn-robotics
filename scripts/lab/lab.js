@@ -599,8 +599,9 @@ async function main() {
   // The joints follow by differential inverse kinematics: each frame, how
   // far the tool moves for a small turn of the shoulder, lift and elbow
   // (the Jacobian), solved by damped least squares for the turns that move
-  // it the way the keys ask. A small, local solve; the course's own solver
-  // is the planned "Solve the arm" lesson. Q/E tilt and A/D roll the wrist.
+  // it the way the keys ask. A small, local solve; the course's own solver,
+  // solve() in kinematics.py, is the "Solve the arm" lesson. Q/E tilt and
+  // A/D roll the wrist.
   // It is velocity control, so letting go, or leaving the window, brakes.
   let game = false;
   const held = new Map();      // event.code -> [axis, direction]

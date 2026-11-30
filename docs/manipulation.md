@@ -1,8 +1,8 @@
 # Manipulation: what this arm can actually do
 
 ```bash
-make workspace            # straight down (180 deg)
-make workspace PITCH=90   # side-on
+make workspace PROFILE=threevn_arm_v1            # straight down (180 deg)
+make workspace PROFILE=threevn_arm_v1 PITCH=90   # side-on
 ```
 
 Written after adding inverse kinematics, because solving the IK is what
@@ -59,7 +59,7 @@ the solver.
 **This arm cannot grasp from directly above anything it could reach on
 the surface it stands on.**
 
-Measured with `make workspace PITCH=<deg>`, re-run on 2026-10-06; heights
+Measured with `make workspace PROFILE=threevn_arm_v1 PITCH=<deg>`, re-run on 2026-10-06; heights
 are relative to the bottom of the arm's base:
 
 | approach pitch | share of reachable area | radius (mm) | height (mm) |
