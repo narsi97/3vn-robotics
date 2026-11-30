@@ -1228,6 +1228,16 @@ span.jname { cursor: default; }
   .lab-dock { bottom: 10px; max-width: calc(100% - 20px); overflow-x: auto; }
   .lab-dock button span { display: none; }
 }
+@media (max-width: 599px) {
+  /* Every tool in one row on a phone: tighter buttons. */
+  .lab-dock { gap: 1px; padding: 4px; }
+  .lab-dock button { min-width: 34px; padding: 0 5px; }
+  .lab-dock .sep { margin: 6px 1px; }
+}
+@media (max-width: 420px) {
+  .lab-dock button { min-width: 32px; padding: 0 4px; }
+  .lab-dock svg { width: 16px; height: 16px; }
+}
 @FLOW@
 
 /* --- inline, in a lesson: the view, a tab bar, then one panel at a time.
@@ -1236,6 +1246,7 @@ span.jname { cursor: default; }
 #lab.inline { position: relative; display: block; overflow: hidden; margin: 14px 0 10px;
               border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
 #lab.inline .lab-stage { position: relative; aspect-ratio: 16 / 10; min-height: 260px; max-height: 72vh;
+  width: 100%; /* or a 260px minimum height widens it past its card on a phone */
   background:
     radial-gradient(ellipse at 50% 30%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 65%),
     var(--bg); }
@@ -1270,6 +1281,9 @@ span.jname { cursor: default; }
              border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 6px;
              font: 10.5px/1 var(--mono); color: var(--dim); padding: 5px 6px; }
 .cam-label[hidden] { display: none; }
+/* In a lesson the inset is top right: the status line stops short of it. */
+#lab.inline .lab-stage:has(.cam-label:not([hidden])) .lab-status {
+  max-width: calc(100% - max(112px, min(320px, 30%)) - 30px); }
 /* Front page: a card per stage under the simulation, which shows that
    stage's finished scene. Without JavaScript only their links work. */
 .stage-cards { list-style: none; padding: 0; margin: 14px 0 26px; display: grid;
@@ -1288,11 +1302,19 @@ span.jname { cursor: default; }
   box-shadow: 0 0 0 1px var(--accent) inset; }
 .stage-cards a { font-size: 13px; padding: 0 14px 10px 48px; }
 html:not(.js) .stage-card { cursor: default; }
-/* The sorting scene's prompt, over the view. */
-.sort-prompt { position: absolute; z-index: 2; top: 12px; right: 12px; width: min(340px, calc(100% - 24px));
-               box-sizing: border-box; padding: 8px 12px; border-radius: 10px; font-size: 13.5px;
-               background: color-mix(in srgb, var(--panel) 88%, transparent);
-               border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); }
+@media (max-width: 599px) {
+  /* On a phone the cards are a list to pick from: two to a row, titles only. */
+  .stage-cards { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stage-card { padding: 10px 10px 4px 38px; }
+  .stage-card .n { left: 10px; top: 10px; }
+  .stage-card b { font-size: 15px; }
+  .stage-card > span:not(.n) { display: none; }
+  .stage-cards a { padding: 0 10px 8px 38px; }
+}
+/* The sorting scene's prompt: a strip under the view, never over the arm. */
+.sort-prompt { padding: 10px 16px 10px; font-size: 13.5px; border-top: 1px solid var(--line);
+               background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+.sort-prompt form, .sort-prompt .plan, .sort-prompt .row { max-width: 640px; }
 .sort-prompt .lbl { font: 600 10.5px/1.4 var(--mono); color: var(--accent); letter-spacing: .06em;
                     text-transform: uppercase; }
 .sort-prompt q { display: block; color: var(--ink); font: 600 15px/1.4 var(--serif); quotes: none; }
@@ -1307,10 +1329,6 @@ html:not(.js) .stage-card { cursor: default; }
 .sort-prompt .plan.bad { color: var(--warn, #d29922); }
 .sort-prompt .who { margin-top: 4px; color: var(--dim); font-size: 11.5px; }
 .sort-prompt button.go { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 650; }
-/* The status line keeps clear of the prompt beside it. */
-#lab.inline .lab-stage:has(.sort-prompt) .lab-status { max-width: calc(100% - 376px); white-space: normal; }
-@media (max-width: 640px) { #lab.inline .lab-stage:has(.sort-prompt) .lab-status { max-width: none; } }
-@media (max-width: 640px) { .sort-prompt { top: auto; bottom: 40px; left: 8px; right: 8px; width: auto; } }
 .sort-prompt button { font: inherit; padding: 2px 8px; border-radius: 999px; cursor: pointer;
                       border: 1px solid var(--line); background: var(--sunken); color: var(--ink); }
 /* The Code view: a trace, one span a layer, newest action on top. */
@@ -1722,7 +1740,8 @@ def stage_sim(stage, scene, meta, model, esc, inline, name):
     On the front page each stage's is one of these, swapped in by lab.js.
     """
     features, caption = scene
-    about = f'<p>{inline(caption)}</p>' if caption else ''
+    # The caption is above the view already; About says what to do.
+    about = ''
     if 'sort' in features:
         about += ('<p>Type a prompt, or take one of the examples, and press <b>Run</b>: a '
                   '<em>scripted</em> policy reads it, plans each pick and place with the arm\'s own '
@@ -1731,7 +1750,8 @@ def stage_sim(stage, scene, meta, model, esc, inline, name):
                   'yourself: drive the jaw down over a block, close it to pick the block up, and '
                   'open it over a tray.</p>')
     else:
-        about += '<p>Free play: nothing to tick off here.</p>'
+        about += ('<p>Free play: nothing to tick off here. Click into the view to drive it, '
+                  'drag to turn it.</p>')
     return (f'<div class="labintro"><p><b>{name(stage)}: {esc(stage["title"])}.</b> '
             f'{inline(caption)}</p></div>'
             '<p class="labnote">Kinematic: joints move at their real speed limit, but '
