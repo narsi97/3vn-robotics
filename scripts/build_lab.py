@@ -54,6 +54,8 @@ THREE = 'vendor/three'
 #: The page's own script: a real file, not a string in this module,
 #: because it is a program rather than a sprinkle.
 LAB_JS = 'scripts/lab/lab.js'
+# The real arm over Web Serial: loaded by lab.js only when it is opened.
+LAB_SERIAL = 'scripts/lab/serial.js'
 THREE_FILES = ('three.module.min.js', 'OrbitControls.js')
 #: three.js's MIT licence, fetched and pinned with it. MIT's one condition
 #: is that the permission notice travels with every copy, and neither
@@ -363,6 +365,12 @@ def robot_model(root, profile):
                    for name, spec in (profile.get('joints') or {}).items()
                    if isinstance(spec, dict) and all(k in spec for k in ('id', 'zero_count', 'direction'))},
         'counts_per_turn': int((servos.get(servo_name) or {}).get('resolution_counts', 4096)),
+        # The real bus, for the Lab page's Arm panel: only a profile with a
+        # Feetech hardware block. The page drives it only with a
+        # calibration measured in the page; the profile's numbers are
+        # labelled assumed until an arm has been measured.
+        'bus': ({'baud': int(((profile.get('hardware') or {}).get('feetech') or {}).get('baud', 1000000))}
+                if ((profile.get('hardware') or {}).get('feetech')) else None),
         'servo': servo_name.upper(),
         # The profile's optional lab: block (start_pose, direct_joints).
         'lab': profile.get('lab') or {},
@@ -1047,6 +1055,20 @@ span.jname { cursor: default; }
         border-radius: 999px; padding: 3px 11px; font: 550 12.5px/1.6 var(--sans); cursor: pointer; }
 .chip:hover { border-color: var(--accent); color: var(--accent); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+/* The real arm (Lab page): its gate, its table, and the banner while it follows. */
+.arm-state { margin: 0 0 8px; font-weight: 600; }
+.arm-step { margin: 14px 0 4px; font-weight: 700; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+.arm-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; }
+.arm-buttons input { width: 7em; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px;
+                     background: var(--panel); color: var(--ink); font: inherit; letter-spacing: .08em; }
+.arm-hold:not(:disabled) { background: var(--warn); border-color: var(--warn); color: var(--bg); font-weight: 700; }
+.arm-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.arm-table th, .arm-table td { text-align: left; padding: 3px 4px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.arm-table th { font-weight: 600; color: color-mix(in srgb, var(--ink) 65%, transparent); }
+.arm-live { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 5;
+            padding: 6px 14px; border-radius: 999px; background: var(--warn); color: var(--bg);
+            font-weight: 700; font-size: 13px; letter-spacing: .04em; pointer-events: none; }
+.arm-live[hidden] { display: none; }
 .panel .sub { color: var(--dim); font: 11px/1.5 var(--mono); margin: 8px 0 0; }
 
 /* inspector */
@@ -1278,6 +1300,7 @@ ICONS = {
     'camera': '<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
     'code': '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
     'keys': '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
+    'arm': '<path d="M9 3v6M15 3v6M7 9h10v3a5 5 0 0 1-10 0z"/><path d="M12 17v4"/>',
     'game': '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14 14h-4l-1.6 1.8A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="13.5" r=".6"/>',
 }
 
@@ -1314,6 +1337,9 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
     # trace: '*'. Rendered by lab.js from lab.json.
     code_ids = ((lab_tasks or {}).get('code') or []) if inline_mode else ['*']
     joints_panel = model and have & {'sliders', 'teleop'}
+    # The real arm: the Lab page only, never a lesson, and only a robot
+    # whose profile names its bus servos and their bus.
+    real_arm = bool(not inline_mode and model and model.get('bus') and model.get('servos'))
     classes = 'lab' + (' inline' if inline_mode else '') + ('' if built else ' flow')
     state = ('idle' if inline_mode else 'loading') if built else 'off'
     attrs = f' data-scene="{" ".join(n for n in FEATURES if n in have)}"'
@@ -1390,6 +1416,9 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
         if code_ids:
             buttons.append(f'<button data-toggle="p-code" aria-pressed="false" aria-label="Code">'
                            f'{icon("code")}<span>Code</span></button>')
+        if real_arm:
+            buttons.append(f'<button data-toggle="p-arm" aria-pressed="false" aria-label="Real arm" '
+                           f'title="Connect a real {esc(robot)} over USB">{icon("arm")}<span>Arm</span></button>')
         tools = []
         if 'teleop' in have:
             tools.append(f'<button data-game aria-pressed="false" aria-label="Game mode" '
@@ -1525,6 +1554,12 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                      f'</header><div class="itabs" role="group" aria-label="View">{tabs}'
                      '</div><div class="body"><pre class="ipane" id="ipane"></pre>'
                      '<p class="sub" id="ipane-note"></p></div></section>')
+    if real_arm:
+        parts.append('<section class="panel" id="p-arm" aria-labelledby="h-arm" hidden>'
+                     f'<header><{hx} id="h-arm">Real arm</{hx}>'
+                     '<button class="x" data-close="p-arm" aria-label="Close">&times;</button>'
+                     '</header><div class="body" id="arm-body"><p class="sub">Connect a real '
+                     f'{esc(robot)} over USB, in Chrome or Edge on a computer.</p></div></section>')
     if code_ids:
         parts.append('<section class="panel" id="p-code" aria-labelledby="h-code" hidden>'
                      f'<header><{hx} id="h-code">Code</{hx}>'
@@ -1716,6 +1751,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     hashed = dict(model, code=dict(model['code'], commit='')) if model.get('code') else model
     digest.update(json.dumps(hashed, separators=(',', ':')).encode())
     digest.update((root / LAB_JS).read_bytes())
+    digest.update((root / LAB_SERIAL).read_bytes())
     for name in THREE_FILES:
         digest.update((root / THREE / name).read_bytes())
     version = digest.hexdigest()[:10]
@@ -1754,6 +1790,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
         '../lab.json. The Apache License 2.0 is in LICENSE beside this file.\n')
     shutil.copy(root / APACHE_LICENSE, meshes / 'LICENSE')
     shutil.copy(root / LAB_JS, lab / 'lab.js')
+    shutil.copy(root / LAB_SERIAL, lab / 'serial.js')
 
     write(lab_body(meta, model, tasks, esc, inline, built=True), True)
     return (f'lab: {len(packed)} meshes, {triangles:,} triangles, '

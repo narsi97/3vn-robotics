@@ -1619,6 +1619,328 @@ async function main() {
     for (const d of $$('details', codeBody)) if (open.has(d.dataset.k)) d.open = true;
   }
 
+  // ------------------------------------------------------------ the real arm
+  // The Lab page can drive a real arm over USB (Web Serial, Chrome or
+  // Edge on a computer). That skips every layer the course builds between
+  // a command and a motor -- the controller manager's limits, the motor
+  // gate, a person approving a deploy -- so the page carries its own gate,
+  // in the order the course teaches it:
+  //
+  //   1. Connect: read only. The sim follows the arm; nothing is written.
+  //   2. Calibrate: measure each joint's zero count and direction here,
+  //      with the arm limp in your hands (the find-zero lesson). The
+  //      profile's numbers are labelled assumed, and a wrong direction
+  //      drives a joint the wrong way at full speed the first time
+  //      anything moves, so the page will not drive on them.
+  //   3. Arm: type MOVE, a word not a checkbox, as the deploy gate does.
+  //      The first goal is where the arm already is. Then the arm follows
+  //      the sim, slowly: every goal is clamped to the URDF's limits and
+  //      to SLOW rad/s, whatever the sim does.
+  //   4. Hold: Esc, the Hold button, leaving the tab, or a servo that
+  //      falls behind its goal (blocked, or turning the wrong way) stops
+  //      following and holds where the arm is, torque on. Releasing the
+  //      torque is a separate, two-step action: the arm falls when it
+  //      goes limp, so you support it first.
+  const armBody = $('#arm-body');
+  if (armBody) {
+    const SLOW = 0.5;          // rad/s: the first motions are small and slow
+    const BEHIND = 0.25;       // rad between goal and arm before it is a fault ...
+    const BEHIND_FOR = 600;    // ... for this long, in ms
+    const CAL_KEY = `3vn-lab:calibration:${model.profile}`;
+    const named = ALL.filter((n) => model.servos[n]);
+    const ids = named.map((n) => model.servos[n].id);
+    const per = (2 * Math.PI) / model.counts_per_turn;
+    let bus = null;
+    let armed = false;
+    let lastCounts = {};
+    let sent = null;           // radians last sent, per joint, while armed
+    let sentAt = 0;
+    let behindSince = {};
+    let watching = null;       // {name, from}: a direction check in progress
+    let missed = 0;            // cycles in a row with a servo silent
+    let releaseAsk = 0;
+    let cal = null;
+    try { cal = JSON.parse(localStorage.getItem(CAL_KEY) || 'null'); } catch (e) { cal = null; }
+    const measured = () => cal && named.every((n) => cal.joints && cal.joints[n] &&
+      Number.isFinite(cal.joints[n].zero_count) && (cal.joints[n].direction === 1 || cal.joints[n].direction === -1));
+    // The calibration in use: the page's own where measured, else the
+    // profile's (assumed) -- good enough to watch, never to drive.
+    const calOf = (n) => (cal && cal.joints && cal.joints[n] && Number.isFinite(cal.joints[n].zero_count)
+      ? { zero_count: cal.joints[n].zero_count, direction: cal.joints[n].direction || model.servos[n].direction }
+      : model.servos[n]);
+    const toRad = (n, count) => (calOf(n).direction * (count - calOf(n).zero_count)) * per;
+    const toCount = (n, rad) => clamp(Math.round(calOf(n).zero_count + (calOf(n).direction * rad) / per),
+                                      0, model.counts_per_turn - 1);
+    const saveCal = () => { try { localStorage.setItem(CAL_KEY, JSON.stringify(cal)); } catch (e) { /* off */ } };
+
+    const supported = 'serial' in navigator && window.isSecureContext;
+    armBody.innerHTML =
+      `<p class="arm-state" id="arm-state" role="status"></p>` +
+      (supported ? '' : '<p class="sub">This browser has no Web Serial: it needs Chrome or Edge on a ' +
+        'computer, over HTTPS or on localhost. Everything else on this page works without it.</p>') +
+      `<div class="arm-buttons"><button class="chip" id="arm-connect"${supported ? '' : ' disabled'}>Connect…</button>` +
+      '<button class="chip" id="arm-disconnect" hidden>Disconnect</button></div>' +
+      '<table class="arm-table"><thead><tr><th>joint</th><th>id</th><th>count</th><th>rad</th>' +
+      '<th>zero</th><th>dir</th></tr></thead><tbody>' +
+      named.map((n) => `<tr data-arm="${escHTML(n)}"><td>${escHTML(n)}</td><td>${model.servos[n].id}</td>` +
+        '<td class="c">–</td><td class="r">–</td><td class="z"></td>' +
+        `<td><button class="tiny" data-dir="${escHTML(n)}" disabled title="Check which way is positive">±?</button></td></tr>`).join('') +
+      '</tbody></table>' +
+      '<p class="arm-step">1 · Calibrate, with the arm limp</p>' +
+      '<p class="sub">Hold the arm in the zero pose -- the sim at <b>home</b>, jaw closed: upper arm ' +
+      'vertical, forearm and wrist level -- and press <b>Record zero</b>. Then, for each joint, press its ' +
+      '<b>±?</b> and move that joint by hand a little the way its ring\'s arrow points (turn on ' +
+      '<b>Frames</b> to see the arrows): the page reads which way the count went.</p>' +
+      '<div class="arm-buttons"><button class="chip" id="arm-zero" disabled>Record zero</button>' +
+      '<button class="chip" id="arm-forget" disabled>Forget calibration</button></div>' +
+      '<p class="sub" id="arm-cal"></p>' +
+      '<details><summary>For the profile</summary><p class="sub">Measured numbers belong in the ' +
+      'profile, never in code: these lines replace the <code>joints:</code> block\'s.</p>' +
+      '<pre class="code" id="arm-yaml"></pre></details>' +
+      '<p class="arm-step">2 · Drive</p>' +
+      '<p class="sub">The arm then follows the sim, at most ' + SLOW + ' rad/s a joint, inside the URDF\'s limits. ' +
+      'Nothing here stops it hitting the bench, or you. Clear the space around it, keep a hand on the ' +
+      'power switch, and type <b>MOVE</b> to arm.</p>' +
+      '<div class="arm-buttons"><input id="arm-word" aria-label="Type MOVE to arm" autocomplete="off" ' +
+      'spellcheck="false" placeholder="MOVE" maxlength="8"><button class="chip" id="arm-arm" disabled>Arm</button>' +
+      '<button class="chip arm-hold" id="arm-hold" disabled>Hold (Esc)</button></div>' +
+      '<div class="arm-buttons"><button class="chip" id="arm-release" disabled>Release torque</button></div>';
+    const live = document.createElement('div');
+    live.className = 'arm-live';
+    live.hidden = true;
+    live.textContent = 'REAL ARM FOLLOWING · Esc holds';
+    host.appendChild(live);
+
+    const el = (id) => document.getElementById(id);
+    function show(text) { el('arm-state').textContent = text; }
+    function paint() {
+      const connected = !!bus;
+      const answered = connected && ids.every((id) => lastCounts[id] !== null && lastCounts[id] !== undefined);
+      el('arm-connect').hidden = connected;
+      el('arm-disconnect').hidden = !connected;
+      el('arm-zero').disabled = !connected || armed;
+      el('arm-forget').disabled = !cal || armed;
+      el('arm-arm').disabled = !(connected && answered && measured() && !armed &&
+                                 el('arm-word').value.trim() === 'MOVE');
+      el('arm-hold').disabled = !armed;
+      el('arm-release').disabled = !connected || armed;
+      el('arm-release').textContent = releaseAsk > performance.now() ? 'The arm will fall: press again' : 'Release torque';
+      for (const b of $$('[data-dir]', armBody)) b.disabled = !connected || armed || !(cal && cal.joints);
+      for (const n of named) {
+        const row = $(`tr[data-arm="${n}"]`, armBody);
+        const c = lastCounts[model.servos[n].id];
+        $('.c', row).textContent = c === null || c === undefined ? (connected ? 'silent' : '–') : String(c);
+        $('.r', row).textContent = Number.isFinite(c) ? fmt(toRad(n, c), 2) : '–';
+        const j = cal && cal.joints && cal.joints[n];
+        $('.z', row).textContent = j && Number.isFinite(j.zero_count) ? String(j.zero_count) : '';
+        const b = $('[data-dir]', row);
+        b.textContent = watching && watching.name === n ? 'move it…'
+          : j && (j.direction === 1 || j.direction === -1) ? (j.direction > 0 ? '+1' : '−1') : '±?';
+      }
+      el('arm-cal').textContent = measured()
+        ? `Calibration measured in this browser, ${cal.measured || ''}.`
+        : cal ? 'Calibration started: every joint needs its zero and its direction.'
+          : 'Using the profile\'s calibration, labelled assumed: the sim can follow the arm, but the page will not drive it.';
+      el('arm-yaml').textContent = named.map((n) => {
+        const s = calOf(n);
+        return `  ${(n + ':').padEnd(15)}{servo: ${model.servo.toLowerCase()}, id: ${model.servos[n].id}, ` +
+               `zero_count: ${s.zero_count}, direction: ${s.direction}}`;
+      }).join('\n');
+      live.hidden = !armed;
+    }
+    el('arm-word').addEventListener('input', paint);
+
+    // The sim takes the arm's pose: read-only, connected and not armed.
+    function mirror() {
+      for (const n of named) {
+        const c = lastCounts[model.servos[n].id];
+        if (!Number.isFinite(c)) continue;
+        const q = clamp(toRad(n, c), J[n].lower, J[n].upper);
+        J[n].q = q;
+        if (n === GRIP) gripTarget = q; else target[n] = q;
+      }
+      ctl.arm = ctl.gripper = null;
+      player = null;
+      cue = null;
+      pose();
+      dirty = true;
+      movedSinceTick = true;
+    }
+
+    // Stop following, and hold where the arm is now: torque stays on.
+    async function hold(why) {
+      if (!armed) return;
+      armed = false;
+      sent = null;
+      try {
+        const counts = await bus.positions(ids);
+        const goals = {};
+        for (const id of ids) if (Number.isFinite(counts[id])) goals[id] = counts[id];
+        await bus.goals(goals);
+        show(`Holding: ${why}. Torque is on; the arm keeps this pose.`);
+      } catch (e) {
+        show(`${why}, and the bus did not answer the hold. The servos keep their last goal: ` +
+             'use the power switch.');
+      }
+      say(`real arm holding: ${why}`);
+      paint();
+    }
+
+    // One cycle: read every servo; then, armed, send the next goals.
+    async function cycle() {
+      const counts = await bus.positions(ids);
+      lastCounts = counts;
+      const silent = ids.filter((id) => !Number.isFinite(counts[id]));
+      missed = silent.length ? missed + 1 : 0;
+      if (watching) {
+        const c = counts[model.servos[watching.name].id];
+        if (Number.isFinite(c) && Math.abs(c - watching.from) > 60) {
+          cal.joints[watching.name].direction = Math.sign(c - watching.from);
+          if (measured()) cal.measured = new Date().toISOString().slice(0, 10);
+          saveCal();
+          say(`${watching.name}: direction ${cal.joints[watching.name].direction > 0 ? '+1' : '−1'}`);
+          watching = null;
+        }
+      }
+      if (armed) {
+        if (missed >= 3) { await hold(`servo ${silent.join(', ')} stopped answering`); return; }
+        const now = performance.now();
+        const dt = Math.min(0.2, (now - sentAt) / 1000);
+        sentAt = now;
+        const goals = {};
+        for (const n of named) {
+          const want = clamp(J[n].q, J[n].lower, J[n].upper);
+          sent[n] += clamp(want - sent[n], -SLOW * dt, SLOW * dt);
+          goals[model.servos[n].id] = toCount(n, sent[n]);
+          // The arm should be where it was sent. Far behind for long is a
+          // joint blocked, overloaded, or turning the wrong way.
+          const at = toRad(n, counts[model.servos[n].id]);
+          if (Math.abs(at - sent[n]) > BEHIND) {
+            behindSince[n] = behindSince[n] || now;
+            if (now - behindSince[n] > BEHIND_FOR) {
+              await hold(`${n} is ${Math.abs(at - sent[n]).toFixed(2)} rad from its goal: ` +
+                         'blocked, or its direction is wrong');
+              return;
+            }
+          } else {
+            delete behindSince[n];
+          }
+        }
+        await bus.goals(goals);
+      } else if (!silent.length) {
+        mirror();
+      }
+      paint();
+    }
+
+    async function loop() {
+      while (bus) {
+        try {
+          await cycle();
+        } catch (e) {
+          if (!bus) break;
+          await hold('the bus failed');
+          show(`The bus failed: ${e.message || e}. Disconnect and connect again.`);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, armed ? 10 : 40));
+      }
+    }
+
+    el('arm-connect').addEventListener('click', async () => {
+      try {
+        const { Bus } = await import(`./serial.js${V}`);
+        bus = await Bus.choose(model.bus.baud);
+        bus.onerror = (e) => { hold('the bus failed'); show(`The bus failed: ${e.message || e}.`); };
+        show(`Connected at ${model.bus.baud} baud. Read only: the sim follows the arm, nothing is written.`);
+        paint();
+        loop();
+      } catch (e) {
+        bus = null;
+        // A closed chooser is a choice, not an error.
+        show(e && e.name === 'NotFoundError' ? 'No port chosen.' : `Could not connect: ${e.message || e}`);
+        paint();
+      }
+    });
+    el('arm-disconnect').addEventListener('click', async () => {
+      await hold('disconnecting');
+      const b = bus;
+      bus = null;
+      lastCounts = {};
+      watching = null;
+      if (b) await b.close();
+      show('Disconnected. The servos keep whatever they were last told.');
+      paint();
+    });
+    el('arm-zero').addEventListener('click', () => {
+      const joints = {};
+      for (const n of named) {
+        const c = lastCounts[model.servos[n].id];
+        if (!Number.isFinite(c)) { show(`${n} is silent: no zero recorded.`); return; }
+        joints[n] = { zero_count: c, direction: null };
+      }
+      cal = { joints, measured: null };
+      saveCal();
+      show('Zero recorded. Now each joint\'s direction: its ±? button, then move it by hand the way its arrow points.');
+      paint();
+    });
+    armBody.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dir]');
+      if (!b || b.disabled) return;
+      const n = b.dataset.dir;
+      const c = lastCounts[model.servos[n].id];
+      if (!Number.isFinite(c)) return;
+      if (!cal.joints[n]) cal.joints[n] = { zero_count: model.servos[n].zero_count, direction: null };
+      watching = { name: n, from: c };
+      if (framesButton && !framesOn) setFrames(true);
+      selected = Math.max(0, ARM.indexOf(n));
+      highlight();
+      show(`Move ${n} by hand a little the way its ring's arrow points.`);
+      paint();
+    });
+    el('arm-forget').addEventListener('click', () => {
+      cal = null;
+      try { localStorage.removeItem(CAL_KEY); } catch (e) { /* off */ }
+      show('Calibration forgotten: back to the profile\'s assumed numbers.');
+      paint();
+    });
+    el('arm-arm').addEventListener('click', async () => {
+      if (el('arm-arm').disabled) return;
+      el('arm-word').value = '';
+      // The first goal is where the arm already is, then torque on: a
+      // first goal of anywhere else would be a jump at full speed.
+      const counts = await bus.positions(ids);
+      if (ids.some((id) => !Number.isFinite(counts[id]))) { show('A servo is silent: not arming.'); paint(); return; }
+      lastCounts = counts;
+      mirror();
+      sent = {};
+      for (const n of named) sent[n] = clamp(toRad(n, counts[model.servos[n].id]), J[n].lower, J[n].upper);
+      await bus.goals(Object.fromEntries(ids.map((id) => [id, counts[id]])));
+      await bus.torque(ids, true);
+      sentAt = performance.now();
+      behindSince = {};
+      armed = true;
+      show(`Armed: the arm follows the sim at up to ${SLOW} rad/s. Esc holds.`);
+      say('real arm armed');
+      paint();
+    });
+    el('arm-hold').addEventListener('click', () => hold('Hold pressed'));
+    el('arm-release').addEventListener('click', async () => {
+      if (releaseAsk < performance.now()) { releaseAsk = performance.now() + 4000; paint(); setTimeout(paint, 4100); return; }
+      releaseAsk = 0;
+      await bus.torque(ids, false);
+      show('Torque off: the arm is limp.');
+      paint();
+    });
+    // Anything that takes the page's attention away holds the arm.
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && armed) { e.preventDefault(); hold('Esc'); } }, true);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) hold('the tab was hidden'); });
+    window.addEventListener('blur', () => hold('the window lost focus'));
+    window.addEventListener('pagehide', () => hold('the page closed'));
+    show('Not connected.');
+    paint();
+  }
+
   // ---------------------------------------------------------- status line
   const statusEl = $('#lab-status');
   const announcer = $('#lab-announce');
