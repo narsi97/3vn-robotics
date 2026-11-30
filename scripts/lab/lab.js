@@ -65,6 +65,17 @@ if (!INLINE && window.matchMedia('(max-width: 899px)').matches) {
   if (extra) extra.hidden = true;
 }
 
+// No Web Serial on a narrow screen (a phone, or Safari or Firefox): the
+// Arm and Leader panels could only say so, and their buttons would push
+// the toolbar's last tools off the edge. On a computer they stay, to say
+// which browser to use.
+if (!INLINE && !('serial' in navigator) && window.matchMedia('(max-width: 899px)').matches) {
+  for (const id of ['p-arm', 'p-leader']) {
+    const b = document.querySelector(`[data-toggle="${id}"]`);
+    if (b) b.hidden = true;
+  }
+}
+
 const deg = (r) => (r * 180) / Math.PI;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const fmt = (v, n = 3) => (v >= 0 ? '+' : '') + v.toFixed(n);
@@ -1363,7 +1374,8 @@ async function main() {
     let said = model.prompts[0].say;
     let done = false;
     let note = '';   // how the last run ended, until the next prompt or run
-    // The prompt, over the view.
+    // The prompt: a strip under the view, between it and the toolbar, so
+    // it never covers the arm however narrow the page.
     const box = document.createElement('div');
     box.className = 'sort-prompt';
     box.innerHTML = '<div class="lbl">Prompt</div><q></q>' +
@@ -1373,7 +1385,7 @@ async function main() {
       '<div class="row"><span></span><button type="button" data-next>Example</button>' +
       '<button type="button" data-again>Reset</button></div>' +
       '<div class="who">Run uses a scripted policy: a parser and the arm\'s solver. Not a trained model.</div>';
-    host.parentElement.appendChild(box);
+    host.parentElement.after(box);
     const text = $('q', box);
     const count = $('.row span', box);
     const plan = $('.plan', box);
@@ -1735,14 +1747,16 @@ async function main() {
   if (cameraButton) cameraButton.addEventListener('click', () => setCamera(!cameraOn));
   setCamera(cameraOn);
   // Where the inset goes, in CSS pixels from the bottom left, as three.js
-  // counts: bottom right in a lesson; top centre on the Lab page, where
+  // counts: top right in a lesson; top centre on the Lab page, where
   // the panels own the sides.
   function insetBox() {
     const w = host.clientWidth;
     const h = host.clientHeight;
-    const iw = Math.round(Math.max(150, Math.min(320, w * (INLINE ? 0.3 : 0.22))));
+    const iw = Math.round(Math.max(w < 600 ? 112 : 150, Math.min(320, w * (INLINE ? 0.3 : 0.22))));
     const ih = Math.round((iw * 3) / 4);
-    return INLINE ? { x: w - iw - 10, y: 10, w: iw, h: ih }
+    // In a lesson, top right: the bench and what is on it are low in the
+    // view, the status line is top left. (three.js counts y from the bottom.)
+    return INLINE ? { x: w - iw - 10, y: h - ih - 10, w: iw, h: ih }
                   : { x: Math.round((w - iw) / 2), y: h - ih - 64, w: iw, h: ih };
   }
 
