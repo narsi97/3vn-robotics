@@ -278,9 +278,12 @@ grasp: build
 	$(RUN_TTY) "python3 /ws/scripts/verify_grasp.py"
 
 # Pure geometry from the URDF: no simulator, no robot, nothing running.
+# PROFILE chooses the arm. The 3VN Arm 1 fits the closed-form IK; the
+# SO-101 does not, and is surveyed with the numerical solver (about a
+# minute and a half). AT="x y z" solves that one point instead.
 workspace: build
-	$(RUN_TTY) "ros2 run threevn_control workspace \
-	            --pitch-deg $(if $(PITCH),$(PITCH),180)"
+	$(RUN_TTY) "ros2 run threevn_control workspace --profile $(PROFILE) \
+	            --pitch-deg $(if $(PITCH),$(PITCH),180) $(if $(AT),--at $(AT))"
 
 view: build
 	@echo ""

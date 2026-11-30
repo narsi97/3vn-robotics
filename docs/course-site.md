@@ -81,13 +81,13 @@ written yet, because the code under them does not exist, carries
 `planned:`, a sentence saying what it waits for:
 
 ```yaml
-  - id: solve-the-arm
-    title: Solve the kinematics, and find out what the arm cannot do
+  - id: prove-the-grasp
+    title: Prove the grasp — and what is still open
     objective: ...
     body: |          # the idea is shown in full
       ...
     planned: >-      # and so is what it is waiting for
-      Needs a numerical solver. ...
+      Needs the jaws switched back from boxes to meshes. ...
 ```
 
 A planned lesson needs its objective, reasoning and tags, and may carry
@@ -352,8 +352,8 @@ What is in it:
   solve, in steps of 1/60 s so a slow frame does not cut corners. It is
   velocity control, so letting go or leaving the window brakes. It starts
   from the `ready` pose: home is the arm at full stretch, where the tool
-  cannot go straight up or out. The course's own solver is still the
-  planned *Solve the arm* lesson; this is a small local one.
+  cannot go straight up or out. The course's own solver, `solve()` in
+  `kinematics.py`, is the *Solve the arm* lesson; this is a small local one.
   Its key guide is a keyboard drawn **on the bench floor**, keys lighting
   as they are held: drag it anywhere on the bench (it turns to face the
   camera), hide it with `K` or the Keys button, and it stays where it

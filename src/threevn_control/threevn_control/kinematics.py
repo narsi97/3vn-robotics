@@ -30,9 +30,12 @@ ended up in Cartesian space rather than only which joint angles it
 reached, and nothing else in the stack can answer that without a running
 robot.
 
-Only forward kinematics. Inverse kinematics is genuinely harder for a
-4-DOF arm (the workspace is not fully reachable in position AND
-orientation) and belongs with MoveIt rather than a hand-rolled solver.
+Inverse kinematics follows, two ways. A closed form, exact, for the
+structure it assumes (a turntable carrying a planar arm: the 3VN Arm 1),
+which checks the arm IS that structure and refuses otherwise. And a
+numerical solver, solve(), for any chain, the SO-101 among them: slower,
+general, and honest about the difference between "out of reach" (a
+proof) and "no solution found" (evidence).
 """
 
 import math
@@ -452,3 +455,253 @@ def choose_pitch(urdf_xml, position, geometry=None, prefer='middle',
     # tested cannot have that failure, which this did have: it handed
     # back 118 degrees from a 102-134 range and the IK then refused it.
     return found[len(found) // 2]
+
+
+# -- numerical inverse kinematics --------------------------------------
+#
+# For an arm the closed form above refuses. The SO-101 is one: five
+# driven joints, axes written in rotated frames. Its inverse is found by
+# iterating instead: from a guess, compute where the tool is and how it
+# moves for a small turn of each joint (the Jacobian), step the joints
+# to shrink the error, and repeat until the error is small enough -- or
+# until it clearly will not be, which is an answer too.
+#
+# Three decisions make it a solver rather than a loop:
+#
+#   * a STOPPING RULE: converged below `tolerance`, or stalled (no
+#     progress worth the name), or out of iterations. Only the first
+#     returns; the others raise Unreachable with how close it got;
+#   * a CHOICE among answers: a five-joint arm has many solutions for
+#     one position (the wrist roll is free for most of them). Damped
+#     least squares takes the smallest joint change at every step, so
+#     the answer is the one nearest the seed -- where the arm already
+#     is -- and restarts are tried only when that fails;
+#   * an OUT-OF-REACH answer rather than "nearly": a target farther than
+#     the arm's links laid end to end says so without iterating at all.
+
+
+class Chain:
+    """
+    The joints between `base` and `target`, ready for repeated FK.
+
+    Built once from the description, so a solver that runs forward
+    kinematics hundreds of times does not walk the URDF each time. The
+    arithmetic is the same as forward_kinematics(), which the tests
+    hold it to.
+    """
+
+    def __init__(self, description, target='grasp_frame', base='base_link'):
+        """Walk the description from `target` back to `base`, once."""
+        parents = (description if isinstance(description, dict)
+                   else parent_map(description))
+        specs = []
+        node = target
+        while node != base:
+            if node not in parents:
+                raise ValueError(f'{target!r} does not reach {base!r}: '
+                                 f'stopped at {node!r}')
+            specs.append(parents[node])
+            node = parents[node]['parent']
+            if len(specs) > 64:
+                raise ValueError('kinematic chain is implausibly deep; cycle?')
+        specs.reverse()
+        limits = ({} if isinstance(description, dict)
+                  else joint_limits(description))
+        # Each step: the fixed origin, then the joint's own motion.
+        # (A prismatic joint is held at zero: no arm here has one.)
+        self.steps, self.joints, self.axes = [], [], []
+        for spec in specs:
+            axis = None
+            if spec['type'] in ('revolute', 'continuous'):
+                axis = np.array(spec['axis'], dtype=float)
+                axis = axis / np.linalg.norm(axis)
+                self.joints.append(spec['name'])
+                self.axes.append(axis)
+            self.steps.append((joint_transform(dict(spec, type='fixed')), axis))
+        if not self.joints:
+            raise ValueError(f'no driven joint between {base!r} and {target!r}')
+        self.lower = np.array([limits.get(n, (-math.pi, math.pi))[0]
+                               for n in self.joints])
+        self.upper = np.array([limits.get(n, (-math.pi, math.pi))[1]
+                               for n in self.joints])
+        self.target, self.base = target, base
+        # The links laid end to end, from the first joint: no point
+        # farther from it than this can be reached, whatever the angles.
+        origins = self._origins(np.zeros(len(self.joints)))
+        self.first_joint = origins[0][:3, 3]
+        self.reach = float(sum(np.linalg.norm(b[:3, 3] - a[:3, 3])
+                               for a, b in zip(origins, origins[1:])))
+
+    def _origins(self, q):
+        """Return the frame at each driven joint, then the target's."""
+        frames, current, k = [], np.eye(4), 0
+        for fixed, axis in self.steps:
+            current = current @ fixed
+            if axis is not None:
+                frames.append(current.copy())
+                current = current @ rotation(axis, q[k])
+                k += 1
+        frames.append(current)
+        return frames
+
+    def pose(self, q):
+        """Return the 4x4 transform of the target for joint vector `q`."""
+        return self._origins(np.asarray(q, dtype=float))[-1]
+
+    def jacobian(self, q):
+        """
+        Return (pose, Jp, Jz) at `q`.
+
+        Jp: how the target's position moves per radian of each joint.
+        Jz: how the target's z axis turns. Exact, from each joint's axis
+        and position in the base frame -- a revolute joint moves the tool
+        on a circle about its axis -- not by finite differences.
+        """
+        q = np.asarray(q, dtype=float)
+        frames = self._origins(q)
+        tool = frames[-1]
+        p, z = tool[:3, 3], tool[:3, 2]
+        n = len(self.joints)
+        jp, jz = np.zeros((3, n)), np.zeros((3, n))
+        for k in range(n):
+            frame = frames[k]
+            axis = frame[:3, :3] @ self.axes[k]
+            jp[:, k] = np.cross(axis, p - frame[:3, 3])
+            jz[:, k] = np.cross(axis, z)
+        return tool, jp, jz
+
+
+#: Starts tried after the seed fails, as fractions of each joint's range
+#: (0 is the lower limit, 1 the upper). Fixed, not random: the same
+#: question always gets the same answer, and a failure can be replayed.
+RESTARTS = (0.5, 0.3, 0.7, 0.15, 0.85, 0.4, 0.6, 0.25, 0.75, 0.05, 0.95)
+
+
+def solve(description, position, pointing=None, target='grasp_frame',
+          base='base_link', seed=None, tolerance=1e-5,
+          angle_tolerance=math.radians(0.5), max_iterations=200,
+          chain=None, restarts=RESTARTS):
+    """
+    Return joint angles putting `target` at `position`, found numerically.
+
+    `pointing`, if given, is the direction the target's z axis must
+    point in the base frame, (0, 0, -1) for a jaw pointing straight
+    down. Without it only position is solved, and the answer is the one
+    nearest `seed` (joint name -> radians; zero when not given).
+    `restarts` are the starts tried after the seed; a sweep that seeds
+    each point from its neighbour's answer can pass fewer.
+
+    Converged means the tool within `tolerance` metres of `position`
+    and, with `pointing`, within `angle_tolerance` of it. Anything else
+    raises Unreachable with the closest the tool got, so a caller never
+    receives a pose that silently misses.
+    """
+    chain = chain or Chain(description, target=target, base=base)
+    goal = np.array(position, dtype=float)
+    want = None
+    if pointing is not None:
+        want = np.array(pointing, dtype=float)
+        want = want / np.linalg.norm(want)
+
+    distance = float(np.linalg.norm(goal - chain.first_joint))
+    if distance > chain.reach + tolerance:
+        raise Unreachable(
+            f'{distance * 1000:.0f} mm from {chain.joints[0]!r}; the arm '
+            f'reaches at most {chain.reach * 1000:.0f} mm with every link '
+            'laid end to end')
+
+    start = np.zeros(len(chain.joints))
+    if seed:
+        start = np.array([float(seed.get(n, 0.0)) for n in chain.joints])
+    start = np.clip(start, chain.lower, chain.upper)
+    starts = [start] + [chain.lower + f * (chain.upper - chain.lower)
+                        for f in restarts]
+
+    best = (float('inf'), float('inf'))
+    tried = 0
+    pressed = []
+    for round_ in (0, 1):
+        for q0 in (starts if round_ == 0 else pressed):
+            tried += 1
+            q, missed = _descend(chain, q0, goal, want, tolerance,
+                                 angle_tolerance, max_iterations)
+            if q is not None:
+                return dict(zip(chain.joints, (float(v) for v in q)))
+            best = min(best, missed[:2])
+            if round_:
+                continue
+            # A descent that ends with a joint pressed on a limit has
+            # usually gone the short way round into it, when the answer
+            # lies the long way: the wrist roll, most often. After every
+            # ordinary start has failed, go again from each such end
+            # with that joint on the far side of its range.
+            end = missed[2]
+            span = chain.upper - chain.lower
+            for k in np.flatnonzero((end <= chain.lower + 1e-9) | (end >= chain.upper - 1e-9)):
+                again = end.copy()
+                low = end[k] <= chain.lower[k] + 1e-9
+                again[k] = chain.lower[k] + (0.75 if low else 0.25) * span[k]
+                if not any(np.allclose(again, other, atol=0.05) for other in pressed):
+                    pressed.append(again)
+    what = f'no solution found: the closest was {best[0] * 1000:.1f} mm away'
+    if want is not None and best[1] != float('inf'):
+        what += f', pointing {math.degrees(best[1]):.1f} deg off'
+    # Not "unreachable, proven": a numerical solver can only fail to
+    # find an answer. The reach bound above is a proof; this is evidence,
+    # from every start tried, and says so.
+    raise Unreachable(f'{what}, from {tried} starts. Within the '
+                      f'{chain.reach * 1000:.0f} mm of reach, so it is the '
+                      'joint limits' + (' and the pointing' if want is not None else '')
+                      + ' that the solver could not satisfy')
+
+
+#: How much the pointing error weighs against position, metres per unit
+#: of direction: a degree off counts like about a millimetre.
+POINTING_WEIGHT = 0.05
+
+
+def _descend(chain, q, goal, want, tolerance, angle_tolerance, iterations):
+    """
+    Damped least squares from `q`: (solution, None), or (None, (miss, angle, where it stopped)).
+
+    Each step solves J dq = e for the smallest dq, damped so a step near
+    a singularity -- the arm straight, where some direction cannot be
+    moved in -- stays small instead of flinging the joints. Every step
+    is taken, even one that makes the error worse for a moment: insisting
+    on improvement at every step was tried, and it settled into local
+    minima this lets the arm swing out of. Limits are enforced by
+    clamping after every step.
+    """
+    damping = 1e-3
+    best = float('inf')
+    stalled = 0
+    miss = angle = float('inf')
+    for _ in range(iterations):
+        tool, jp, jz = chain.jacobian(q)
+        error = goal - tool[:3, 3]
+        miss = float(np.linalg.norm(error))
+        rows, residual = [jp], [error]
+        if want is not None:
+            z = tool[:3, 2]
+            angle = float(math.acos(max(-1.0, min(1.0, float(z @ want)))))
+            rows.append(POINTING_WEIGHT * jz)
+            residual.append(POINTING_WEIGHT * (want - z))
+        if miss < tolerance and (want is None or angle < angle_tolerance):
+            return q, None
+        jac = np.vstack(rows)
+        err = np.concatenate(residual)
+        cost = float(err @ err)
+        # The stopping rule's second half: eight steps that do not beat
+        # the best so far by a hundredth is a local minimum or a wall,
+        # not slow convergence -- this converges quickly when it
+        # converges at all.
+        stalled = stalled + 1 if cost > best * 0.99 else 0
+        if stalled >= 8:
+            break
+        best = min(best, cost)
+        step = jac.T @ np.linalg.solve(jac @ jac.T + damping ** 2 * np.eye(len(err)), err)
+        largest = float(np.max(np.abs(step)))
+        if largest > 0.3:          # radians: stay where the Jacobian holds
+            step *= 0.3 / largest
+        q = np.clip(q + step, chain.lower, chain.upper)
+    return None, (miss, angle, q)

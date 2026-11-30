@@ -83,27 +83,73 @@ lessons:
       - manipulation.md
       - so101-spike.md
     lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [ik-round-trip]
       brief: >-
-        Game mode is a numerical solver you can feel: press `G`, and while an
-        arrow is held the gripper moves along base X/Y/Z, each frame a small
-        step of differential IK, the same idea as the solver this lesson builds. Use
-        it to reach the cube, then find two places it cannot go. The SO-101
-        solver itself, with its stopping rule and its out-of-reach answer, is
-        planned.
+        Game mode is the same idea as this lesson's solver, felt by hand:
+        each frame, a small damped-least-squares step towards where the keys
+        ask. Reach the cube that way, then type in the answer the solver
+        gives for it: a different set of five angles, the same point. Then
+        find the two kinds of no: under the bench, and past the side.
       tasks:
         - do: Click the 3D view, press `G`, and bring the jaw down onto the cube, within 6 cm of the bench.
           hint: Arrows move the gripper in X and Y, `W`/`S` move it up and down; the cube is ahead and to the left.
           check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
-        - do: Open **Inspect**, then **/joint_states**, and read the five angles that put the jaw there. They are one answer of many; the wrist roll is free.
-          check: {view: states, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
-        - do: Ask for a point under the bench. Drive the tool down until a link turns red. A solver must say out of reach here, not nearly.
+        - do: >-
+            Now the solver's answer for the cube, jaw straight down, from the
+            steps below. In **Joints**, set shoulder_pan to −23.7°,
+            shoulder_lift +36.7°, elbow_flex −34.0°, wrist_flex +87.4° and
+            wrist_roll −94.8° (the solver prints radians: −0.414, +0.640,
+            −0.594, +1.525, −1.654). Other angles, the same point.
+          hint: '`make workspace AT="0.27 0.11 0.03"` prints these. The roll is the giveaway: Game mode never turned it.'
+          check: {joint: wrist_roll, below: -1.4, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.13, z_below: 0.05}}
+        - do: 'Under the bench is the solver''s "no solution found": drive the tool down until a link turns red.'
           check: {contact: true}
-        - do: Find the edge of the workspace to the side. Swing `shoulder_pan` to its upper limit, with the tool more than 25 cm to the arm's right.
+        - do: 'Past the side is the other no. Swing `shoulder_pan` to its upper limit, with the tool more than 25 cm to the arm''s right: the edge of the map.'
           check: {joint: shoulder_pan, at: upper, tool: {y_below: -0.25}}
-    planned: >-
-      Needs a numerical solver. The closed form this project wrote refuses
-      five joints, correctly, and says why; the solver is the next code to
-      build on the virtual arm, against the existing IK test cases.
+    steps:
+      - do: Ask the closed form first, and map where the jaw can point straight down. It refuses, says why, and the numerical solver maps it instead. The map takes about a minute and a half.
+        run: make workspace
+        expect: '`closed form refuses: closed-form IK needs exactly 4 driven joints between ''base_link'' and ''gripper_frame_link''; this chain has 5`. Then the map, and `at 180 deg: radius 60-280 mm, height -40 to +80 mm` and `17% of the reachable area can be picked from at 180 deg`.'
+      - do: The same question for the arm the closed form was written for.
+        run: make workspace PROFILE=threevn_arm_v1
+        expect: '`at 180 deg: radius 200-200 mm, height -50 to -40 mm` and `1%`: one ring below its own base. The SO-101''s top-down workspace is larger, as the body predicted, and now it is a measurement.'
+      - do: Read the solver's contract, and its stopping rule.
+        run: sed -n '/^def solve/,/^    chain = /p' src/threevn_control/threevn_control/kinematics.py
+        expect: 'Converged means within `tolerance` metres, and the jaw within `angle_tolerance` when `pointing` is given; anything else raises `Unreachable` with the closest the tool got.'
+      - do: Solve the cube's position, three centimetres up, jaw down and position only.
+        run: make workspace AT="0.27 0.11 0.03"
+        expect: 'Two answers for one point: jaw at 180 deg, `shoulder_pan -0.414 ... wrist_roll -1.654`, and position only, a different five, `shoulder_pan -0.444 ... wrist_roll -0.012`. Many answers, and the solver picks the one nearest where it started.'
+      - do: Ask for two points it cannot reach, and read how differently it refuses.
+        run: "make workspace AT=\"0.6 0 0.2\"\nmake workspace AT=\"0.05 0 -0.2\"\n"
+        expect: 'The first: `578 mm from ''shoulder_pan''; the arm reaches at most 478 mm`, a proof, without iterating. The second: `no solution found: the closest was 7.9 mm away`, evidence from every start tried, and it says so.'
+      - do: Run the solver's tests.
+        run: "make shell\ncd /ws/src/threevn_control\npython3 -m pytest test/test_numerical_ik.py -q\n"
+        expect: '`23 passed`: round trips on every arm profile, with and without the jaw''s direction, the nearest-answer rule, both refusals, and the closed form refusing the SO-101.'
+    checkpoint: >-
+      `make workspace` reports the closed form's refusal and the SO-101's
+      top-down map, `make workspace AT="0.27 0.11 0.03"` gives two
+      different answers for one point, and the solver's 23 tests pass.
+    pitfalls:
+      - symptom: '`make workspace` sits there for a minute or more.'
+        cause: The map solves every cell twice, numerically, and a cell with no answer costs every restart before the solver gives up on it.
+        fix: Wait for it; `AT="x y z"` solves one point in a moment.
+      - symptom: The tests say `skipped`, or `make workspace` says the description is not fetched.
+        cause: The SO-101's description is upstream's, fetched rather than committed.
+        fix: '`make so101-fetch`, once.'
+      - symptom: The sliders are set to the solver's answer and the jaw is not on the cube.
+        cause: A sign dropped, or radians read as degrees. The solver prints radians, the sliders show degrees; −1.654 rad is −94.8°.
+        fix: Check each slider against the five values, signs first.
+    quiz:
+      - q: Why does the closed form refuse the SO-101 instead of returning an answer?
+        a: It was derived for four driven joints with the shoulder turning about Z. On five joints it would not fail; it would return angles that are wrong. The guard checks the structure first and refuses, with the reason.
+      - q: Why are "578 mm from shoulder_pan" and "no solution found" different kinds of answer?
+        a: The first is a proof, the links laid end to end cannot get there. The second is a numerical solver failing to find an answer from every start it tried, which is evidence, not proof, and the message says which it is.
+      - q: The solver returns one answer for a point that has many. Which one, and why that one?
+        a: The one nearest where it started, because each damped-least-squares step takes the smallest joint change. On a robot, that is the answer that moves the arm least from where it is.
+    exercise:
+      task: Find what the solver does when a descent ends with a joint pressed against its limit, and why. Then pick a point near the cube and solve it with `make workspace AT=...` from the default start and from a seed of your choice in the shell, and compare the two answers.
+      hint: Search `kinematics.py` for `pressed`; the wrist roll is the joint it is usually about.
   - id: prove-the-grasp
     title: Prove the grasp — and what is still open
     tags: [motion, testing, simulation]
@@ -146,8 +192,8 @@ lessons:
         Go through the grasp by hand, the control included. The page has no
         contact: its jaw closes straight through the cube, and nothing rises
         with it. That is the point. Moving through poses and closing the jaw
-        proves nothing; the two checks need the solver and mesh-shaped jaws in
-        Gazebo, which are planned.
+        proves nothing; the two checks need mesh-shaped jaws in Gazebo,
+        which are planned.
       tasks:
         - do: Open the jaw fully, with `[` four times (or the jaw's **+** button), or `Space` in Game mode.
           check: {joint: gripper, above: 1.39}
@@ -156,8 +202,8 @@ lessons:
         - do: 'The control: move to the empty bench on the other side, y below −0.08, low, and close the jaw fully. A real verifier must say no here.'
           check: {joint: gripper, below: 0.05, tool: {y_below: -0.08, z_below: 0.06}}
     planned: >-
-      Needs the solver from the lesson before, and the jaws switched back
-      from boxes to meshes for contact, at a cost the lesson will measure.
+      Needs the jaws switched back from boxes to meshes for contact, at a
+      cost the lesson will measure. The solver it uses is the lesson before.
   - id: leader-and-follower
     title: 'Two arms, one motion: leader and follower'
     tags:
@@ -588,4 +634,4 @@ project:
     - data-pipeline.md
     - machine-learning.md
     - mlops.md
-  planned: Waits on the solver, the grasp and the camera lessons.
+  planned: Waits on the grasp and the camera lessons.
