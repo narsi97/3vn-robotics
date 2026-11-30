@@ -2174,7 +2174,7 @@ def project_page(stage, sequence, position):
     return '\n'.join(parts)
 
 
-def stage_page(stage, sequence, vocab):
+def stage_page(stage, sequence, vocab, sim=''):
     """Render a stage overview: outcomes, prerequisites, syllabus, project."""
     lessons = stage['lessons']
     parts = [
@@ -2188,6 +2188,9 @@ def stage_page(stage, sequence, vocab):
     ]
     parts.extend(f'<li>{inline(o)}</li>' for o in stage['outcomes'])
     parts.append('</ul>')
+    # The stage as it leaves the arm: its finished scene, free play.
+    if sim:
+        parts.append(sim)
 
     if stage.get('prerequisites'):
         parts.append('<h2>Before you start</h2><ul>')
@@ -2388,7 +2391,7 @@ def how_it_works():
             f'<ol class="anatomy">{tiles}</ol>{render(HOW_IT_WORKS)}')
 
 
-def index_html(stages, meta, counts, vocab):
+def index_html(stages, meta, counts, vocab, sim=None):
     """Render the course's front page: what it is, and how far it has got."""
     robot = meta['robot']
     tracks = [st for st in stages if is_track(st)]
@@ -2431,8 +2434,8 @@ def index_html(stages, meta, counts, vocab):
                  f'they teach is here, their steps on the {esc(robot["name"])} '
                  f'are not written yet.')
     parts.append(note + '</div>')
-    parts.append(build_lab.lab_callout('lab.html', len(build_lab.lab_lessons(stages)),
-                                       esc(robot['name'])))
+    parts.append(sim or build_lab.lab_callout('lab.html', len(build_lab.lab_lessons(stages)),
+                                              esc(robot['name'])))
 
     parts.append(how_it_works())
     parts.append('<h2>The course</h2>')
@@ -2528,7 +2531,7 @@ def reference_page(groups):
         reference_list(groups)])
 
 
-def home_html(meta, view, counts):
+def home_html(meta, view, counts, sim=None):
     """
     The site's front page: 3VN Robotics, and the courses it offers.
 
@@ -2576,9 +2579,9 @@ def home_html(meta, view, counts):
         f'&rarr;</a><a href="{meta["id"]}/robot.html">About the '
         f'{esc(robot["name"])}</a></p></div></article>',
         '</div>',
-        build_lab.lab_callout(f'{meta["id"]}/lab.html', len(build_lab.lab_lessons(view)),
-                              esc(robot['name'])),
-        f'<h2>What is in it</h2><ol>{stage_list}</ol>',
+        sim or build_lab.lab_callout(f'{meta["id"]}/lab.html', len(build_lab.lab_lessons(view)),
+                                     esc(robot['name'])),
+        '' if sim else f'<h2>What is in it</h2><ol>{stage_list}</ol>',
         how_it_works(),
         '<h2>Reference</h2>',
         render('The project the course is taught on is real and still being '
@@ -2658,7 +2661,7 @@ def build(root, out, stages, meta, tags):
     groups = reference_groups(docs, written)
     order = [(name, label, heading) for heading, items in groups for name, label in items]
 
-    def shared(name, title, body, side=None, active='reference', label='Reference'):
+    def shared(name, title, body, side=None, active='reference', label='Reference', **extra):
         # The pages at the top level: the reference and the front page.
         # side=None is a reference page, with the reference's map; side=''
         # is no map at all (the front page), at reading width.
@@ -2668,7 +2671,7 @@ def build(root, out, stages, meta, tags):
         (out / name).write_text(page(
             title, body, tabs=tabs_html(active, meta['id'] + '/index.html',
                                         'reference.html', meta['id'] + '/lab.html'),
-            side=side, label=label, toc=toc))
+            side=side, label=label, toc=toc, **extra))
 
     for position, (name, label, _) in enumerate(order):
         html = rewrite_links(render((docs / name).read_text()))
@@ -2737,6 +2740,20 @@ def build(root, out, stages, meta, tags):
                  'extra_style': build_lab.LAB_STYLE,
                  'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
 
+    def front(lab_href, stage_href=''):
+        if lab_model is None:
+            return ''
+        return build_lab.front_block(view, meta, lab_model, esc, lab_inline, lab_href,
+                                     len(build_lab.lab_lessons(view)), stage_name, stage_href)
+    finished = build_lab.stage_scenes(view)
+
+    def stage_sim(stage):
+        if lab_model is None:
+            return ''
+        return ('<h2>In the simulation</h2>'
+                + build_lab.stage_sim(stage, finished[stage['id']], meta, lab_model, esc,
+                                      lab_inline, stage_name))
+
     for position, (kind, obj) in enumerate(sequence):
         if kind == 'lesson':
             fwrite(f'lesson-{obj["id"]}.html', obj['title'],
@@ -2746,14 +2763,15 @@ def build(root, out, stages, meta, tags):
                    project_page(obj['stage'], sequence, position))
     for stage in view:
         fwrite(f'stage-{stage["id"]}.html', stage['title'],
-               stage_page(stage, sequence, vocab))
+               stage_page(stage, sequence, vocab, stage_sim(stage)), **sim_page)
     for tag in tags:
         fwrite(tag_href(tag['slug']), f'Topic: {tag["label"]}',
                tag_page(tag, view, vocab))
     fwrite('tags/index.html', 'Topics', tags_index(view, vocab))
     fwrite('glossary.html', 'Glossary', glossary_page(view))
     fwrite('robot.html', meta['robot']['name'], robot_page(meta, view, counts))
-    fwrite('index.html', 'The course', index_html(view, meta, counts, vocab))
+    fwrite('index.html', 'The course', index_html(view, meta, counts, vocab, front('lab.html')),
+           **sim_page)
 
 
     # Old addresses keep working. The course was once one copy per robot
@@ -2775,8 +2793,12 @@ def build(root, out, stages, meta, tags):
         redirect(out / name, f'{up}{meta["id"]}/{target}')
 
     # PAGE already appends " — 3VN Robotics" to every title.
-    shared('index.html', 'Courses', home_html(meta, view, counts),
-           side='', active='course')
+    home_sim = ({'module': f'{meta["id"]}/lab/lab.js?v={lab_model["version"]}',
+                 'extra_style': build_lab.LAB_STYLE,
+                 'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
+    shared('index.html', 'Courses',
+           home_html(meta, view, counts, front(f'{meta["id"]}/lab.html', f'{meta["id"]}/')),
+           side='', active='course', **home_sim)
     (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
     (out / 'nav.js').write_text(NAV_JS)
     (out / 'theme.js').write_text(THEME_JS)
