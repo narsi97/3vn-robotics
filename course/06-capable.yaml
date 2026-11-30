@@ -23,6 +23,14 @@ prerequisites:
   - Docker with 8 GB if you can spare it — a simulated camera is the heaviest thing in the course.
   - For the last lesson, a GPU to train on, your own or rented.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: [cube, camera, dataset]
+  caption: >-
+    A world around the arm: a cube to reach for, an overhead camera and what it sees, and recordings kept as a dataset. Whatever would need a trained model is marked planned.
+
 lessons:
   - id: solve-the-arm
     title: Solve the kinematics, and find out what the arm cannot do
@@ -74,6 +82,24 @@ lessons:
     read:
       - manipulation.md
       - so101-spike.md
+    lab:
+      brief: >-
+        Game mode is a numerical solver you can feel: press `G`, and while an
+        arrow is held the gripper moves along base X/Y/Z, each frame a small
+        step of differential IK, the same idea as the solver this lesson builds. Use
+        it to reach the cube, then find two places it cannot go. The SO-101
+        solver itself, with its stopping rule and its out-of-reach answer, is
+        planned.
+      tasks:
+        - do: Click the 3D view, press `G`, and bring the jaw down onto the cube, within 6 cm of the bench.
+          hint: Arrows move the gripper in X and Y, `W`/`S` move it up and down; the cube is ahead and to the left.
+          check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
+        - do: Open **Inspect**, then **/joint_states**, and read the five angles that put the jaw there. They are one answer of many; the wrist roll is free.
+          check: {view: states, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
+        - do: Ask for a point under the bench. Drive the tool down until a link turns red. A solver must say out of reach here, not nearly.
+          check: {contact: true}
+        - do: Find the edge of the workspace to the side. Swing `shoulder_pan` to its upper limit, with the tool more than 25 cm to the arm's right.
+          check: {joint: shoulder_pan, at: upper, tool: {y_below: -0.25}}
     planned: >-
       Needs a numerical solver. The closed form this project wrote refuses
       five joints, correctly, and says why; the solver is the next code to
@@ -115,6 +141,20 @@ lessons:
     read:
       - manipulation.md
       - gazebo.md
+    lab:
+      brief: >-
+        Go through the grasp by hand, the control included. The page has no
+        contact: its jaw closes straight through the cube, and nothing rises
+        with it. That is the point. Moving through poses and closing the jaw
+        proves nothing; the two checks need the solver and mesh-shaped jaws in
+        Gazebo, which are planned.
+      tasks:
+        - do: Open the jaw fully, with `[` four times (or the jaw's **+** button), or `Space` in Game mode.
+          check: {joint: gripper, above: 1.39}
+        - do: With the jaw open, put the tool at the cube, within 6 cm of the bench.
+          check: {joint: gripper, above: 1.0, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
+        - do: 'The control: move to the empty bench on the other side, y below −0.08, low, and close the jaw fully. A real verifier must say no here.'
+          check: {joint: gripper, below: 0.05, tool: {y_below: -0.08, z_below: 0.06}}
     planned: >-
       Needs the solver from the lesson before, and the jaws switched back
       from boxes to meshes for contact, at a cost the lesson will measure.
@@ -163,6 +203,19 @@ lessons:
         meaning: The arm that copies a leader. The one that does the work.
     read:
       - so101.md
+    lab:
+      brief: >-
+        There is one arm here, so you are the leader: Record captures what
+        your hand does, and Replay is the follower copying it. The **servo bus**
+        view shows the goal counts the follower would be sent. A leader-arm
+        reader node, and the lag measured between two arms, are planned.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**, and swing `shoulder_pan` to its upper limit. Its goal reads 3300. A leader pushed further than this is clipped here; the follower's limits decide.
+          check: {view: bus, joint: shoulder_pan, at: upper}
+        - do: Press **Record**, move the arm by hand through a few joints, and press **Record** again to stop.
+          check: {did: record}
+        - do: Press **Replay** and watch the arm copy the motion you made.
+          check: {did: replay}
     planned: >-
       Waits on a leader-arm reader node, rehearsed against a second
       simulated bus, and on the physical leader arm to record lag for real.
@@ -203,6 +256,20 @@ lessons:
           ray.
     read:
       - perception.md
+    lab:
+      brief: >-
+        A fixed overhead camera looks straight down at the bench; its
+        picture is inset in the view and its frustum is drawn. Move the jaw
+        through it and compare the picture with what **tf** says. Turning the
+        picture into metres, and measuring that error, is planned.
+      tasks:
+        - do: Open **Inspect**, then **tf**, and move the tool to the centre of the camera's picture, x 0.20 to 0.25, y within 2.5 cm of zero.
+          hint: The camera looks down over about (0.226, 0, 0). Game mode (`G`) moves the tool along X and Y directly.
+          check: {view: tf, tool: {x_above: 0.20, x_below: 0.25, y_above: -0.025, y_below: 0.025}}
+        - do: Lower it, still centred, to below 8 cm. Same pixel, different depth; one pixel is a ray, not a point.
+          check: {tool: {x_above: 0.20, x_below: 0.25, y_above: -0.025, y_below: 0.025, z_below: 0.08}}
+        - do: Put the tool on the cube. **tf** now gives the ground truth a pixel estimate would be measured against.
+          check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
     planned: >-
       Needs a camera in the SO-101's description and world. Upstream
       published a wrist-camera variant in September 2026; whether to use it
@@ -245,6 +312,19 @@ lessons:
           world and method.
     read:
       - data-pipeline.md
+    lab:
+      brief: >-
+        Record episodes and look at them as data. The **dataset** view shows
+        the last recording as 30 fps episode rows and downloads them as JSON.
+        Splitting by episode, the manifest and the camera frames are planned;
+        an episode as a unit is here now.
+      tasks:
+        - do: Open **Inspect**, then **dataset**. It is empty until there is a recording.
+          check: {view: dataset}
+        - do: Press **Record**, drive the tool to the cube, on the arm's left, and press **Record** again to stop. That is one episode; its rows appear, 1/30 s apart, which is why frames must not be split at random.
+          check: {did: record, tool: {y_above: 0.05}}
+        - do: 'Record a second, different episode: end it with the tool on the arm''s right, y below −0.08.'
+          check: {did: record, tool: {y_below: -0.08}}
     planned: >-
       Waits on the camera lesson before it, and on the leader arm, which
       records the demonstrations this dataset will hold.
@@ -283,6 +363,20 @@ lessons:
           cannot quietly feed it something else.
     read:
       - machine-learning.md
+    lab:
+      brief: >-
+        Before any model, find the shape of the geometry's error. Hold the
+        jaw over the cube high, then low, and watch it in the camera's
+        picture: x and y do not change, but the image does. A position
+        estimated from the picture alone gets height wrong in a way you can
+        name. The model that corrects it is planned.
+      tasks:
+        - do: Open **Inspect**, then **tf**, and hold the tool over the cube, more than 12 cm up. Note where the jaw is in the camera's picture.
+          check: {view: tf, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_above: 0.12}}
+        - do: Lower it, same x and y, to below 5 cm. The jaw moves in the picture although it has not moved across the bench.
+          check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.05}}
+        - do: Open the **dataset** view. Its learned model is labelled planned; until it exists, geometry is the answer.
+          check: {view: dataset}
     planned: Waits on the SO-101's camera and dataset.
   - id: mlops
     title: Shipping a model like software
@@ -339,6 +433,19 @@ lessons:
     read:
       - mlops.md
 
+    lab:
+      brief: >-
+        The registry is software and runs in the repository, not here. Its
+        robot-side counterpart: a recording is an artefact that does exactly
+        what it did when made, and going back to a known-good state is one
+        move. The model the registry would manage is planned.
+      tasks:
+        - do: Press **Record**, move the arm to a pose of your choice, and press **Record** again to stop. That is the artefact.
+          check: {did: record}
+        - do: Press **Replay**. What runs is the recorded thing, not a fresh guess, as production runs the promoted version.
+          check: {did: replay}
+        - do: 'Roll back: press `h` (or **home**). One move to a known-good state.'
+          check: {did: home, pose: home}
     planned: >-
       The registry is robot-agnostic and works today, but the model it
       manages comes from the two lessons before this one, which are not
@@ -394,6 +501,19 @@ lessons:
     read:
       - mlops.md
 
+    lab:
+      brief: >-
+        Drift is a question the training data never asked. Record a
+        demonstration near the cube, read its range, then take the arm where
+        it never went. The **tf** view is the physics' answer, the shadow
+        baseline; the served model and its monitor are planned.
+      tasks:
+        - do: Press **Record**, drive the tool to the cube on the left, and press **Record** again to stop.
+          check: {did: record}
+        - do: Open **Inspect**, then **dataset**, and read the range `shoulder_pan` covered in the rows.
+          check: {view: dataset}
+        - do: Swing `shoulder_pan` above +1.0 rad, far outside that range. A monitor would name this joint as out of range.
+          check: {joint: shoulder_pan, above: 1.0}
     planned: Waits on the SO-101's model.
   - id: learn-from-demonstration
     title: Learn from demonstration, and find what it was never shown
@@ -439,6 +559,19 @@ lessons:
     read:
       - machine-learning.md
       - mlops.md
+    lab:
+      brief: >-
+        Record a demonstration and replay it: a replay is the narrowest
+        possible policy, one that has seen exactly one episode. Then move
+        the target a few centimetres and see that the replay does not follow.
+        The trained policy and the leader arm are planned.
+      tasks:
+        - do: Press **Record**, open the jaw and bring it down onto the cube, then press **Record** again to stop.
+          check: {did: record}
+        - do: Press **Replay** and watch it repeat the demonstration exactly.
+          check: {did: replay}
+        - do: 'Suppose the cube moved 5 cm to the right: put the tool there, y 0.04 to 0.08, low. The replay would still go to the old spot.'
+          check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.04, y_below: 0.08, z_below: 0.06}}
     planned: >-
       Waits on the leader arm and the dataset lessons. Training a policy
       needs a GPU, your own or rented; the lesson will say how much.

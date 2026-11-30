@@ -974,7 +974,7 @@ def load_course(root):
     if not course.is_dir():
         return []
     stages = [yaml.safe_load(f.read_text()) for f in sorted(course.glob('*.yaml'))
-              if f.name not in (TAGS_FILE, COURSE_FILE)]
+              if f.name not in (TAGS_FILE, COURSE_FILE, pathlib.Path(build_lab.TRACES).name)]
     number = 0
     for stage in stages:
         lessons = stage.get('lessons') or []
@@ -1137,6 +1137,10 @@ def validate(stages, root, tags=None, meta=None):
     # What a lab task may name: the robot's joints and poses, from its
     # profile. A checkout without the profile skips that part of the check.
     lab_facts = build_lab.lab_facts(root)
+    # The code behind the lab's actions: every symbol it names must exist.
+    lab_traces = build_lab.load_traces(root)
+    errors.extend(build_lab.validate_traces(root, lab_traces, lab_facts))
+    scene_have = []  # the simulation's features so far, in stage order
     seen_ids, seen_terms = {}, {}
     order = {le.get('id'): le.get('index')
              for st in stages for le in (st.get('lessons') or [])}
@@ -1295,6 +1299,14 @@ def validate(stages, root, tags=None, meta=None):
             if stage.get('number') != expected:
                 errors.append(f'{where}: numbered {stage.get("number")}, '
                               f'but it is stage {expected} in file order')
+        # The simulation grows stage by stage: what this stage adds is
+        # kept by every lesson after it.
+        if stage.get('scene') is not None:
+            errors.extend(build_lab.validate_scene(where, stage['scene']))
+            adds = stage['scene'].get('adds') if isinstance(stage['scene'], dict) else None
+            for name in adds if isinstance(adds, list) else []:
+                if name in build_lab.FEATURES and name not in scene_have:
+                    scene_have.append(name)
         price = str(stage.get('price', ''))
         if price != 'free' and not re.fullmatch(r'\$\d+', price):
             errors.append(f'{where}: price {price!r} is neither "free" nor "$N"')
@@ -1310,7 +1322,8 @@ def validate(stages, root, tags=None, meta=None):
             check_retired(lwhere, lesson)
             lab = lesson.get('lab')
             if lab is not None:
-                errors.extend(build_lab.validate_lab(lwhere, lab, lab_facts))
+                errors.extend(build_lab.validate_lab(lwhere, lab, lab_facts, scene_have))
+                errors.extend(build_lab.validate_code_refs(lwhere, lab, lab_traces, scene_have))
                 # Its text is lesson text: a Make target it names must
                 # exist and a doc it links must be there, like a step's.
                 texts = [lab.get('brief')] if isinstance(lab, dict) else []
@@ -2006,7 +2019,7 @@ def outline(html, least=3):
 
 # ------------------------------------------------------------------ pages
 
-def lesson_page(lesson, sequence, position, vocab, by_id):
+def lesson_page(lesson, sequence, position, vocab, by_id, sim=None):
     """
     Render one lesson.
 
@@ -2044,9 +2057,17 @@ def lesson_page(lesson, sequence, position, vocab, by_id):
     parts.append(rewrite_links(render(lesson.get('body', ''))))
     parts.extend(notes(lesson))
 
+    # The lesson's simulation: its stage's scene, with its tasks if it has
+    # them. Without a built lab, a lesson with tasks still lists them.
+    block = sim(lesson) if sim else ''
+    if not block and lesson.get('lab') and lesson.get('status') != 'planned':
+        block = build_lab.lesson_card(lesson, inline, lambda t: rewrite_links(render(t)))
+
     if lesson.get('status') == 'planned':
         # The idea is real and shown; the steps, checks and pitfalls do
         # not exist yet, and a half-written step is worse than none.
+        if block:
+            parts.append(block)
         if lesson.get('concepts'):
             parts.append('<h2>Terms</h2><dl class="terms">')
             parts.extend(f'<dt id="{slug(c["term"])}">{esc(c["term"])}</dt>'
@@ -2055,9 +2076,8 @@ def lesson_page(lesson, sequence, position, vocab, by_id):
         parts.append(pager(sequence, position))
         return '\n'.join(parts)
 
-    if lesson.get('lab'):
-        parts.append(build_lab.lesson_card(lesson, inline,
-                                           lambda t: rewrite_links(render(t))))
+    if block:
+        parts.append(block)
 
     parts.append('<h2>Do it</h2><ol class="steps">')
     for step in lesson['steps']:
@@ -2411,7 +2431,8 @@ def index_html(stages, meta, counts, vocab):
                  f'they teach is here, their steps on the {esc(robot["name"])} '
                  f'are not written yet.')
     parts.append(note + '</div>')
-    parts.append(build_lab.lab_callout('lab.html', len(build_lab.lab_lessons(stages))))
+    parts.append(build_lab.lab_callout('lab.html', len(build_lab.lab_lessons(stages)),
+                                       esc(robot['name'])))
 
     parts.append(how_it_works())
     parts.append('<h2>The course</h2>')
@@ -2555,7 +2576,8 @@ def home_html(meta, view, counts):
         f'&rarr;</a><a href="{meta["id"]}/robot.html">About the '
         f'{esc(robot["name"])}</a></p></div></article>',
         '</div>',
-        build_lab.lab_callout(f'{meta["id"]}/lab.html', len(build_lab.lab_lessons(view))),
+        build_lab.lab_callout(f'{meta["id"]}/lab.html', len(build_lab.lab_lessons(view)),
+                              esc(robot['name'])),
         f'<h2>What is in it</h2><ol>{stage_list}</ol>',
         how_it_works(),
         '<h2>Reference</h2>',
@@ -2673,7 +2695,7 @@ def build(root, out, stages, meta, tags):
         names.update(f'lesson-{le["id"]}.html' for le in stage['lessons'])
     names.update(tag_href(tag['slug']) for tag in tags)
 
-    def fwrite(name, title, body):
+    def fwrite(name, title, body, **extra):
         # Topic pages sit in tags/<slug>/ inside the course's folder. Doc
         # links are pointed up at the shared docs first, then the whole
         # page is re-rooted for its depth.
@@ -2685,15 +2707,40 @@ def build(root, out, stages, meta, tags):
                     tabs=rebase(tabs_html('course', 'index.html', '../reference.html',
                                           'lab.html'), prefix),
                     side=rebase(course_nav(meta, view, name, counts), prefix),
-                    label='Course map', toc=toc)
+                    label='Course map', toc=toc, **extra)
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(html)
 
+    # The lab page sits in the course's folder, like a lesson, so its doc
+    # links point up a level the same way, and so do those in the task
+    # text it writes into lab.json for the script to show. It is built
+    # before the lessons, which carry its simulation inline when it is there.
+    def lab_page(title, body, body_class='', extra_style='', module='', head_extra=''):
+        return page(title, relink_docs(body, doc_pages), home='../index.html',
+                    tabs=tabs_html('lab', 'index.html', '../reference.html', 'lab.html'),
+                    body_class=body_class, extra_style=extra_style, module=module,
+                    head_extra=head_extra)
+    lab_inline = lambda t: relink_docs(inline(t), doc_pages)  # noqa: E731
+    lab_render = lambda t: relink_docs(rewrite_links(render(t)), doc_pages)  # noqa: E731
+    summary, lab_model = build_lab.build_lab(root, folder, view, meta, lab_page, esc,
+                                             lab_inline, lab_render)
+    print('  ' + summary)
+    lesson_scenes = build_lab.scenes(view)
+
+    def sim(lesson):
+        if lab_model is None:
+            return ''
+        return build_lab.sim_block(lesson, lesson_scenes[lesson['id']], meta, lab_model,
+                                   esc, lab_inline, lab_render)
+    sim_page = ({'module': f'lab/lab.js?v={lab_model["version"]}',
+                 'extra_style': build_lab.LAB_STYLE,
+                 'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
+
     for position, (kind, obj) in enumerate(sequence):
         if kind == 'lesson':
             fwrite(f'lesson-{obj["id"]}.html', obj['title'],
-                   lesson_page(obj, sequence, position, vocab, by_id))
+                   lesson_page(obj, sequence, position, vocab, by_id, sim), **sim_page)
         else:
             fwrite(f'project-{obj["stage"]["id"]}.html', f'Project: {obj["title"]}',
                    project_page(obj['stage'], sequence, position))
@@ -2708,18 +2755,6 @@ def build(root, out, stages, meta, tags):
     fwrite('robot.html', meta['robot']['name'], robot_page(meta, view, counts))
     fwrite('index.html', 'The course', index_html(view, meta, counts, vocab))
 
-    # The lab page sits in the course's folder, like a lesson, so its doc
-    # links point up a level the same way, and so do those in the task
-    # text it writes into lab.json for the script to show.
-    def lab_page(title, body, body_class='', extra_style='', module='', head_extra=''):
-        return page(title, relink_docs(body, doc_pages), home='../index.html',
-                    tabs=tabs_html('lab', 'index.html', '../reference.html', 'lab.html'),
-                    body_class=body_class, extra_style=extra_style, module=module,
-                    head_extra=head_extra)
-    print('  ' + build_lab.build_lab(
-        root, folder, view, meta, lab_page, esc,
-        lambda t: relink_docs(inline(t), doc_pages),
-        lambda t: relink_docs(rewrite_links(render(t)), doc_pages)))
 
     # Old addresses keep working. The course was once one copy per robot
     # under site/<robot>/, and before that at the top level. A refresh

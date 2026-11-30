@@ -19,6 +19,14 @@ prerequisites:
   - Docker Desktop (or Docker Engine on Linux) with at least 6 GB of memory and about 10 GB of free disk.
   - Comfort with a terminal, Git and Make. No ROS and no robotics experience needed.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: []
+  caption: >-
+    The robot this course builds up, to turn and look at from any side. This stage builds the environment it runs in; its joints arrive in the next.
+
 lessons:
   - id: docker-and-nothing-else
     title: Docker, and nothing else
@@ -50,6 +58,20 @@ lessons:
 
       Read its output even when it passes. What it checks is a list of what
       usually goes wrong.
+    lab:
+      brief: >-
+        The arm in this page is drawn from the same SO-101 description
+        `make so101-fetch` downloads: its links, meshes and joint limits.
+        The page is a kinematic drawing, not the container; drive it to
+        see what the fetched file says the arm can do.
+      scene: [sliders]
+      tasks:
+        - do: Drag `shoulder_pan` to its upper limit. The slider stops at +110°, the limit written in the URDF you fetched.
+          check: {joint: shoulder_pan, at: upper}
+        - do: Now drag `shoulder_lift` to its lower limit, −100°.
+          check: {joint: shoulder_lift, at: lower}
+        - do: Press `h` (or the **home** button) to put every joint back at 0.
+          check: {did: home, pose: home}
     steps:
       - do: Get the code, and work from inside it for the rest of the course.
         run: git clone https://github.com/narsi97/3vn-robotics.git && cd 3vn-robotics
@@ -185,6 +207,23 @@ lessons:
       discovers other nodes automatically across the network, which is
       convenient until two developers on one Wi-Fi network silently join
       each other's robot. The container limits discovery to itself.
+    lab:
+      brief: >-
+        The named poses under the joints panel come from the profile,
+        `config/so101_follower.yaml`, which `--symlink-install` links
+        rather than copies: edit a pose there and it applies on relaunch,
+        with no rebuild. Send the arm to them and read the numbers the
+        file holds.
+      scene: [sliders, states]
+      tasks:
+        - do: Open **Inspect**, on its **/joint_states** view.
+          check: {view: states}
+        - do: 'Press the **ready** pose button. Compare the positions with the profile''s line: `ready: [0.0, -0.6, 0.8, 0.5, 0.0]`.'
+          check: {pose: ready, view: states}
+        - do: Send it to **rest**, the folded pose.
+          check: {pose: rest}
+        - do: Now home it with `h` (or the **home** button).
+          check: {did: home, pose: home}
     steps:
       - do: Open a shell inside the container.
         run: make shell
@@ -322,6 +361,24 @@ lessons:
       profiles of the 3VN Arm 1, the arm this project was first built
       on, which the suite still checks. Add a profile and the matrix
       widens by itself.
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [limits-match]
+      brief: >-
+        One check in the suite is consistency: the limits in the generated
+        model equal the limits in the source data, across a unit
+        conversion. On the 3VN Arm 1's profiles that source is written in
+        degrees; the SO-101's limits are upstream's, in radians, so do the
+        conversion the other way: drive a joint to its limit and turn the
+        radians the inspector prints into degrees.
+      scene: [sliders, states]
+      tasks:
+        - do: Open **Inspect**, on its **/joint_states** view.
+          check: {view: states}
+        - do: Drag `elbow_flex` to its lower limit. Its position should read about −1.69 rad, which is −97°.
+          check: {joint: elbow_flex, at: lower, view: states}
+        - do: Drag `wrist_flex` to its upper limit and read it, about 1.658 rad, +95°.
+          check: {joint: wrist_flex, at: upper, view: states}
     steps:
       - do: Run the suite, and time it.
         run: time make test
@@ -485,6 +542,23 @@ lessons:
       Everything later in this course — Gazebo, a simulated servo bus,
       the real arm — plugs into this seam. Get it now and the rest is
       substitution.
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [pose]
+      brief: >-
+        Behind the seam, `mock`, `gz` or `feetech`, the application sees
+        the same thing: the same joints, and the same /joint_states. This
+        page is a kinematic stand-in, not any of the three, but what it
+        prints is that shared interface. Command poses and watch only the
+        interface, as your code would.
+      scene: [sliders, states]
+      tasks:
+        - do: Open **Inspect**, on its **/joint_states** view. These names and units are the same whatever the target.
+          check: {view: states}
+        - do: Send the arm to **pick**. Read `shoulder_pan`, −0.6 rad.
+          check: {pose: pick, view: states}
+        - do: Now send it to **place**, the mirror pose. Only the sign of `shoulder_pan` changes.
+          check: {pose: place, view: states}
     steps:
       - do: Expand the SO-101's description for Gazebo and count the simulator plugin.
         run: make urdf TARGET=gz 2>/dev/null | grep -c GazeboSimSystem
@@ -601,6 +675,20 @@ lessons:
       handshake showed the server offering only an authentication type the
       client refuses. The socket was fine; the conversation never started.
       A theory is a starting point, not an answer.
+    lab:
+      brief: >-
+        A joint that stops short looks like a fault. Here it is a limit,
+        and the habit is the same as in the table: confirm with a number,
+        not a theory. `wrist_roll` is not symmetric, and the inspector
+        says so.
+      scene: [sliders, states]
+      tasks:
+        - do: Open **Inspect**, on its **/joint_states** view.
+          check: {view: states}
+        - do: Drag `wrist_roll` as far negative as it goes. It stops at −157°, not −180°; read −2.744 rad.
+          check: {joint: wrist_roll, at: lower, view: states}
+        - do: Now as far positive. It stops at +163°, 2.841 rad. Different from the other end, and correct.
+          check: {joint: wrist_roll, at: upper, view: states}
     steps:
       - do: Skim the symptoms this project has already paid for.
         run: grep "^## " docs/troubleshooting.md

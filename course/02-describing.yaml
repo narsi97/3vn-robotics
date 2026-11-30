@@ -18,6 +18,14 @@ outcomes:
 prerequisites:
   - Stage 1 complete — `make setup` and `make test` both pass.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: [sliders, frames, states, tf]
+  caption: >-
+    The arm as a description: drag a joint, turn on its frames, and read its limits and where the tool ends up.
+
 lessons:
   - id: links-and-joints
     title: A robot is a tree
@@ -241,6 +249,22 @@ lessons:
       servo's calibration as an assumption, because those are facts about an
       assembled arm and none has been measured yet. The file says so in the
       data, rather than in a comment nobody reads.
+    lab:
+      brief: >-
+        This page follows the same rule. It reads upstream's URDF for the
+        joints and their limits, and the profile for the named poses and the
+        jaw, and types none of them itself. The pose buttons are the
+        overlay; where each slider stops is upstream.
+      tasks:
+        - do: Send the arm to `ready` with its button under the joints. Those five numbers live in the overlay, nowhere else.
+          check: {pose: ready}
+        - do: Drag `shoulder_lift` to its upper limit, +100°. That stop is upstream's `upper`, which the overlay never restates.
+          check: {joint: shoulder_lift, at: upper}
+        - do: Send it to `place`, another pose from the profile.
+          check: {pose: place}
+        - do: Open **Inspect**, on its **/joint_states** view, and read `place` back as five positions in radians.
+          hint: 'They match the profile''s `place`: 0.6, −0.2, 0.5, 0.9, 0.'
+          check: {view: states, pose: place}
     steps:
       - do: >-
           Open the overlay and find three things: the list of arm
@@ -368,6 +392,21 @@ lessons:
       generates itself, but not yet on the SO-101's, so here you run them by
       hand. Catching a wrong tensor in a check that takes a second is the
       cheapest place it will ever be caught.
+    lab:
+      brief: >-
+        This page has no masses, no inertia and no gravity: it moves joints
+        at their speed limit, so a bad tensor could never make it explode.
+        What it can show is the one link that failed the checks,
+        `gripper_frame_link`, and that it is a frame, not a body.
+      tasks:
+        - do: Open **Inspect**, then its **tf** view. It prints where `gripper_frame_link` is in `base_link`.
+          check: {view: tf}
+        - do: Roll the wrist past +90°. The tool frame turns with the gripper link, because a fixed joint gives it no motion of its own.
+          check: {joint: wrist_roll, above: 1.5708}
+        - do: Turn on **Frames** and find the tool frame's axes at the tip of the fixed jaw. That is all it is.
+          check: {view: frames}
+        - do: Switch the inspector to **/joint_states**. `effort` is empty; here nothing has mass to push against.
+          check: {view: states}
     steps:
       - do: Look at upstream's inertia tensors.
         run: make urdf 2>/dev/null | grep "<inertia " | head -8
@@ -635,6 +674,21 @@ lessons:
       parametrised over the same set, so the SO-101's overlay is skipped by
       both. That is a gap. This lesson has you run the second parser by hand
       and look at the gap, rather than pretend it is closed.
+    lab:
+      brief: >-
+        This page reads upstream's URDF with a parser of its own, written
+        for the site and neither `urdf_parser_py` nor `check_urdf`. Where its
+        numbers agree with the ones `tf2_echo` prints from the running
+        description, that is a third independent reading agreeing.
+      tasks:
+        - do: Open **Inspect**, then its **tf** view.
+          check: {view: tf}
+        - do: 'Send the arm to `ready`. The tool should read about x 0.279, z 0.095: the same as `tf2_echo` on the real stack.'
+          check: {pose: ready, view: tf}
+        - do: Drag `shoulder_pan` to its lower limit. The page found that stop in the same `<limit>` line `check_urdf` reads.
+          check: {joint: shoulder_pan, at: lower}
+        - do: Switch to **/joint_states** and read `shoulder_pan`, −1.9199. One number, two readers, the same answer.
+          check: {view: states, joint: shoulder_pan, at: lower}
     steps:
       - do: See why the automatic check skips this robot.
         run: grep -n "threevn_\*" scripts/check_description.sh

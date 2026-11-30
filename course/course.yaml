@@ -21,6 +21,9 @@ summary: >-
 robot:
   id: so101
   name: SO-101
+  # The robot profile the lab draws and drives: config/<profile>.yaml in
+  # threevn_robot_description. Another robot is another profile here.
+  profile: so101_follower
   price: "about US$130–140"
   price_note: >-
     One follower arm: six Feetech STS3215 bus servos, a servo driver

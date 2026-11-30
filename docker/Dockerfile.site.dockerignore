@@ -17,8 +17,11 @@
 !scripts/lab
 !scripts/fetch_so101.sh
 !scripts/fetch_lab.sh
-!src/threevn_robot_description/config/so101_follower.yaml
-!src/threevn_control/threevn_control/teleop.py
+# The source tree: the lab reads the robot's profile and the teleop's jog
+# steps from it, and the Code view extracts snippets from anywhere in it
+# (course/traces.yaml names them).
+!src
+**/__pycache__
 # Served beside the repacked meshes, which are Apache-2.0.
 !LICENSE
 # Lessons name Make targets; the build checks each one exists.

@@ -23,6 +23,14 @@ prerequisites:
   - Tier 4 complete.
   - No hardware. Everything here runs on a laptop; where a step would need a device, the lesson says so.
 
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: [bus]
+  caption: >-
+    The arm as six servos: every move becomes the packet the hardware interface writes to the bus.
+
 lessons:
   - id: the-servo-is-the-driver
     title: The servo is the driver
@@ -82,6 +90,8 @@ lessons:
       - architecture.md
       - decisions/0003-hardware-seam.md
     lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [jog, home]
       brief: >-
         The bytes this lesson counts, live. The inspector's **servo bus**
         view builds the packet `FeetechSystemInterface` writes every cycle,
@@ -199,6 +209,25 @@ lessons:
     read:
       - so101.md
       - testing.md
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [jog]
+      brief: >-
+        Work packets out by hand, then check them against the **servo bus**
+        view, which builds the sync write from the profile: goal count =
+        2048 + radians × 651.9, little-endian, low byte first. This is the
+        hand-worked test, done in the page.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**. Find the broadcast id `FE`, the instruction `83` and the goal register `2A`.
+          check: {view: bus}
+        - do: 'Home the arm with `h` and read servo 1''s two goal bytes. Before you look: count 2048 is `0x0800`, so which byte comes first?'
+          hint: Low byte first. 2048 goes on the wire as `00 08`.
+          check: {view: bus, did: home, pose: home}
+        - do: Work out `elbow_flex`'s goal at its lower limit, −1.69 rad, as a count and as two bytes. Then drive it there and check.
+          hint: 2048 − 1.69 × 651.9 is about 946, `0x03B2`, so `B2 03`.
+          check: {view: bus, joint: elbow_flex, at: lower}
+        - do: Take `shoulder_lift` past −90°, where its goal falls below 1024 and its high byte below `04`.
+          check: {view: bus, joint: shoulder_lift, below: -1.5708}
     steps:
       - do: Read the wire format, as the header writes it down.
         run: sed -n 16,50p src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
@@ -294,6 +323,19 @@ lessons:
     read:
       - so101.md
       - safety.md
+    lab:
+      brief: >-
+        The simulation cannot pull a bus or crash a host, but it shows the two
+        rows that decide what the arm does: the last goal written is what a
+        servo holds if the host stops, and when the stack stops the arm goes
+        limp where it is, which is why it is driven to `rest` first.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**, and send the arm to `ready` with its button.
+          check: {view: bus, pose: ready}
+        - do: Read the six goals. If the host hung now, these are the counts the servos would go on holding, rigid, in the air. Then send the arm to `rest`, the pose it can be left in limp.
+          check: {view: bus, pose: rest}
+        - do: Press `4` for `wrist_flex`, jog it once with `.`, and watch only its goal and the checksum change. Then press **rest** again before you would stop anything.
+          check: {view: bus, did: jog, pose: rest}
     steps:
       - do: 'Start a bus with one servo missing: no id 3, the elbow.'
         run: make fake-bus IDS=1,2,4,5,6
@@ -383,6 +425,21 @@ lessons:
       The transferable habit is the one you already have about input
       validation: do not assume a lower layer enforces a constraint because
       the constraint is written down near it. Find out.
+    lab:
+      brief: >-
+        Drag a slider past a joint's end and the simulation clamps it there
+        silently, as the controller manager does. Read where the clamp leaves a joint, the count
+        a servo's own angle-limit register would hold, and then find what no
+        software layer here stops at all.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**, and drag `shoulder_pan`'s slider as far as it will go. It stops at 1.9199, its 110° limit, and nothing complains. (A jog would say "at its limit"; the controller manager's clamp would not.)
+          check: {view: states, joint: shoulder_pan, at: upper}
+        - do: 'Switch to **servo bus** and take `shoulder_pan` to its other limit. Predict its count first: this is the number a minimum-angle register would need.'
+          hint: 2048 − 1.91986 × 651.9 is about 796.
+          check: {view: bus, joint: shoulder_pan, at: lower}
+        - do: Now drive the arm into the bench. Every joint is inside its limits, and no layer stops it.
+          hint: Tilt `shoulder_lift` forward, towards its upper limit, and bend `elbow_flex` down.
+          check: {contact: true}
     steps:
       - do: Start the mock and run the safety scenario against it.
         run: |
@@ -510,6 +567,20 @@ lessons:
           forward.
     read:
       - so101.md
+    lab:
+      brief: >-
+        Rehearse the two numbers before there is an arm. Home is the zero
+        pose, where a perfectly centred servo reads 2048; the frames' arrows
+        show which way each joint's axis calls positive, and with direction
+        +1 a positive angle must raise the count.
+      tasks:
+        - do: Press `f` to show the frames, and select `shoulder_pan`. Its arrow is the direction the profile's +1 assumes.
+          check: {view: frames}
+        - do: 'Open **Inspect**, then **servo bus**. Predict which way the gripper swings for a positive pan, then turn `shoulder_pan` positive until the tool is 10 cm to one side.'
+          hint: Positive pan swings the tool to negative y, the arm's right, and the count rises above 2048.
+          check: {view: bus, joint: shoulder_pan, above: 0.2, tool: {y_below: -0.1}}
+        - do: Home the arm with `h`. This is the pose you would hold the real arm in while reading each servo's count.
+          check: {view: bus, did: home, pose: home}
     planned: >-
       Waits on the physical arm: the procedure is the second recorded
       session. What can be rehearsed now, `make view` at zero and the
@@ -550,6 +621,19 @@ lessons:
       its scenarios passing, while its reporter logged a single, throttled
       warning. Losing the network degrades what you can see. It must never
       degrade what the robot can do.
+    lab:
+      brief: >-
+        The robot-side counterpart of a pull: **Record** keeps a motion
+        exactly as it ran, and **Replay** brings that same motion back without
+        working anything out again. Nothing is rebuilt, so what you return to
+        is what you saw.
+      tasks:
+        - do: Press **Record**, send the arm to `ready` with its button, and press **Record** again there to stop.
+          check: {did: record, pose: ready}
+        - do: Move on to something else. Send the arm to `rest`.
+          check: {pose: rest}
+        - do: Roll back. Press **Replay** and let it finish at `ready`, the version you recorded.
+          check: {did: replay, pose: ready}
     steps:
       - do: Build the robot image if you have not, and read what it says about itself.
         run: |
@@ -659,6 +743,20 @@ lessons:
       exempt from the first, because a gripper holding something is meant to
       push. In Gazebo the load comes from the physics engine and there is no
       temperature; on the real arm both come from the servos.
+    lab:
+      brief: >-
+        Reproduce the lesson's push into the bench. The simulation is
+        kinematic, with no effort to measure, so it cannot say "straining";
+        the bench check plays the part `/readyz` plays here: a move the arm
+        accepted, reported as wrong.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**. Effort is empty here; on the real arm it is what the strain check reads.
+          check: {view: states}
+        - do: 'Send `shoulder_lift` towards the lesson''s goal of 1.2 rad, and bend `elbow_flex`, until a link goes below the bench.'
+          hint: Nothing refuses the move. The link turns red, and that is the only sign.
+          check: {contact: true, joint: shoulder_lift, above: 0.8}
+        - do: Send it back to `ready`. Nothing latches; the warning goes when the arm leaves the bench.
+          check: {pose: ready}
     steps:
       - do: Start the SO-101 in Gazebo, then the dashboard in a second terminal.
         run: |
@@ -818,6 +916,19 @@ lessons:
       robot whose normal behaviour is known. Alerting on a system with no
       baseline mostly produces noise, and an alarm that cries wolf gets
       switched off. When it comes, it will watch readiness, not liveness.
+    lab:
+      brief: >-
+        No metrics leave this page, but the idea is the same: what happened
+        is only knowable later if it was kept while it happened. Watch the
+        readings a dashboard would turn into metrics, record a run, and play
+        it back after you have looked away.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**. These positions and velocities are what the robot reports about itself.
+          check: {view: states}
+        - do: Press **Record**, jog a few joints, and press **Record** again to stop.
+          check: {did: record}
+        - do: Home the arm, then press **Replay** and watch the run you were not watching come back.
+          check: {did: replay}
     steps:
       - do: Bring the monitoring stack up locally.
         run: |
@@ -972,6 +1083,18 @@ lessons:
       collector has never faced the internet, there is no robot, and nothing
       here has been penetration-tested. What you can check is the design,
       and the tests that hold it in place.
+    lab:
+      brief: >-
+        One more row for the table, below every port: the servo bus. It has
+        no authenticator at all. Whatever holds the adapter is obeyed, and a
+        packet sent to the broadcast id `FE` moves every servo on it.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**, and look for anything in the 26 bytes that says who sent them.
+          check: {view: bus}
+        - do: Jog any joint and watch which bytes change. Only a goal and the checksum; no token, no sender.
+          check: {view: bus, did: jog}
+        - do: Open the gripper all the way with its slider, past where the jaw keys stop. Any host on the bus could send this.
+          check: {view: bus, joint: gripper, at: upper}
     steps:
       - do: List every published port in the dev and monitoring stacks, and the address each is bound to.
         run: grep -n -E '127\.0\.0\.1:[0-9]+:|"4318' docker/compose.yml monitoring/compose.yml

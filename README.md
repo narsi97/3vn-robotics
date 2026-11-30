@@ -42,11 +42,11 @@ make drive       # SECOND terminal: jog its joints from the keyboard
 Everything runs in a container. You need **Docker and nothing else** — no
 ROS, no colcon, no Gazebo, no Python on your machine.
 
-No Docker yet either? The course site, at
-[3vnsystems.com/robotics](https://3vnsystems.com/robotics/), has a
-**Lab** tab: the SO-101 in your browser, its real meshes and joint
-limits on the keys of `make drive`, with tasks from the lessons it
-checks as you go. Nothing to install. It is kinematic only; Gazebo is
+No Docker yet either? On the course site, at
+[3vnsystems.com/robotics](https://3vnsystems.com/robotics/), every
+lesson has the SO-101 simulated beside it: its real meshes and joint
+limits, a world that grows stage by stage, and the lesson's tasks
+checked as you go. Nothing to install. It is kinematic only; Gazebo is
 still where the physics is. How it is built:
 [`docs/course-site.md`](docs/course-site.md#the-lab).
 
