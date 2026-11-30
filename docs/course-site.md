@@ -493,6 +493,48 @@ along each axis. A lesson's tasks name the course robot's joints and
 poses, so they are checked against its profile: a course on another
 robot writes its own.
 
+### A real arm, from the page
+
+The Lab page has an **Arm** panel: connect a real SO-101's bus adapter
+over USB, in Chrome or Edge on a computer (Web Serial; it needs HTTPS or
+localhost). It speaks the same packets as the C++ driver
+(`scripts/lab/serial.js` against `feetech_protocol.hpp`, byte for byte),
+at the profile's baud, and is loaded only when the panel connects.
+Lessons never show it.
+
+Driving a motor from a page skips every layer the course builds between
+a command and a servo, so the page has its own gate, in the course's
+order:
+
+1. **Connect is read only.** The sim follows the arm; nothing is
+   written.
+2. **It drives only on a calibration measured in the page.** The
+   profile's zero counts and directions are labelled assumed, and a wrong
+   direction drives a joint the wrong way the first time anything moves
+   (*Find zero*). With the arm limp: **Record zero** in the zero pose,
+   then each joint's **±?** and a small move by hand the way its arrow
+   points. The numbers are kept in the browser, per robot, and printed as
+   the profile's `joints:` lines, because measured numbers belong in the
+   profile.
+3. **Arming is a typed word, MOVE**, as the deploy gate is `DEPLOY`. The
+   first goal is where the arm already is, then torque on. The arm then
+   follows the sim, every goal clamped to the URDF's limits and to
+   0.5 rad/s a joint, whatever the sim does.
+4. **Anything else holds.** Esc, the Hold button, the tab hidden, the
+   window losing focus, a servo silent for three cycles, or a servo more
+   than 0.25 rad behind its goal for 0.6 s (blocked, or turning the wrong
+   way): it stops following and holds where the arm is, torque on.
+   **Release torque** is separate and takes two presses, because the arm
+   falls when it goes limp.
+
+Nothing in the page stops the arm hitting the bench or a person: it is a
+kinematic gate, not a collision check, and the panel says so before it
+arms. Tested headless against a simulated bus with a calibration unlike
+the profile's (read-only connect, arming refused uncalibrated, the
+calibration recovered, the first goal equal to the present counts, the
+speed cap, a jammed joint held, Esc, focus loss, the two-step release).
+No real servo has answered it yet.
+
 ### What it is not
 
 It is **kinematic**. Joints move towards their last target at no more
