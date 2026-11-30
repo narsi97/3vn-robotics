@@ -405,6 +405,11 @@ async function main() {
   let gripTarget = model.gripper.closed;
   let player = null;
   let cue = null;  // a recording waiting for the arm to reach its first sample
+  // The sorting scene's scripted policy, while it runs; a goal it sends
+  // is marked, so any other goal (a key, a slider, the leader) stops it.
+  let policy = null;
+  let policyDriving = false;
+  let takeBack = () => {};
 
   // On s in 0..1: H rises 0 -> 1 from rest to rest; G starts at slope 1
   // and ends at 0, at rest, carrying the starting velocity in.
@@ -421,6 +426,7 @@ async function main() {
             c.dur > 0 ? (d * dH(x)) / c.dur + v0 * dG(x) : 0];
   }
   function command(group, goal, seconds) {
+    if (policy && !policyDriving) takeBack();
     const replaying = player;
     player = null;
     cue = null;
@@ -696,6 +702,7 @@ async function main() {
 
   function setGame(on) {
     game = on && has('teleop');
+    if (game && policy) takeBack();
     held.clear();
     boost = false;
     toolV.x = toolV.y = toolV.z = 0;
@@ -1292,9 +1299,9 @@ async function main() {
     const wall = 0.006 * SCALE;
     const tray = { w: 0.20 * REACH, d: 0.30 * REACH, h: 0.022 * SCALE, floor: 0.004 * SCALE };
     const trays = {};
-    for (const [name, l] of [['left', 0.5], ['right', -0.5]]) {
+    for (const [name, l] of [['left', 0.45], ['right', -0.45]]) {
       const g = new THREE.Group();
-      g.position.copy(at(0.55, l));
+      g.position.copy(at(0.5, l));
       g.rotation.z = yaw;
       const mat = new THREE.MeshStandardMaterial({ color: 0x8a8f98, roughness: 0.8 });
       const floor = new THREE.Mesh(new THREE.BoxGeometry(tray.d, tray.w, tray.floor), mat);
@@ -1327,7 +1334,7 @@ async function main() {
     function reset() {
       if (held) { scene.attach(held); held = null; }
       blocks.forEach((b, i) => {
-        b.position.copy(at(0.68, start[i][1], side / 2));
+        b.position.copy(at(0.6, start[i][1], side / 2));
         b.rotation.set(0, 0, yaw);
       });
       dirty = true;
@@ -1347,39 +1354,316 @@ async function main() {
     const shut = () => (J[GRIP].q - open) / ((closed - open) || 1);
     const tip = new THREE.Vector3();
     const where = new THREE.Vector3();
+    // What the prompt asks: {red: 'left', blue: 'right'}, a tray per
+    // colour it names. An example's comes from the course's YAML; a typed
+    // one from parsePrompt().
     let prompt = 0;
+    let want = { ...model.prompts[0] };
+    delete want.say;
+    let said = model.prompts[0].say;
     let done = false;
+    let note = '';   // how the last run ended, until the next prompt or run
     // The prompt, over the view.
     const box = document.createElement('div');
     box.className = 'sort-prompt';
-    box.innerHTML = '<div class="lbl">Prompt</div><q></q><div class="row"><span></span>' +
-                    '<button type="button" data-next>New prompt</button>' +
-                    '<button type="button" data-again>Reset</button></div>';
+    box.innerHTML = '<div class="lbl">Prompt</div><q></q>' +
+      '<form><input aria-label="Type a prompt" placeholder="Type a prompt: red to the left…" ' +
+      'maxlength="120" autocomplete="off" spellcheck="false"><button type="submit" class="go">Run</button></form>' +
+      '<div class="plan"></div>' +
+      '<div class="row"><span></span><button type="button" data-next>Example</button>' +
+      '<button type="button" data-again>Reset</button></div>' +
+      '<div class="who">Run uses a scripted policy: a parser and the arm\'s solver. Not a trained model.</div>';
     host.parentElement.appendChild(box);
     const text = $('q', box);
     const count = $('.row span', box);
+    const plan = $('.plan', box);
+    const form = $('form', box);
+    const input = $('input', box);
+    const go = $('button.go', box);
+    // Typing in the box is typing, not driving: the lab's keys stay out.
+    input.addEventListener('keydown', (e) => e.stopPropagation());
+    function readAs(w) {
+      const parts = COLOURS.filter((c) => w[c]).map((c) => `${c} → ${w[c]} tray`);
+      return parts.length ? `read as: ${parts.join(', ')}` : '';
+    }
     $('[data-next]', box).addEventListener('click', () => {
+      stopPolicy('a new prompt');
       prompt = (prompt + 1) % model.prompts.length;
+      want = { ...model.prompts[prompt] };
+      delete want.say;
+      said = model.prompts[prompt].say;
+      note = '';
+      input.value = '';
       reset();
       show();
     });
-    $('[data-again]', box).addEventListener('click', () => { reset(); show(); });
+    $('[data-again]', box).addEventListener('click', () => { stopPolicy('reset'); reset(); show(); });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (policy) { stopPolicy('Stop pressed'); return; }
+      const typed = input.value.trim();
+      if (typed) {
+        const got = parsePrompt(typed);
+        if (got.error) { plan.textContent = got.error; plan.classList.add('bad'); return; }
+        want = got.want;
+        said = typed;
+        note = '';
+      }
+      plan.classList.remove('bad');
+      show();
+      runPolicy();
+    });
+    const targeted = () => blocks.filter((b) => want[b.userData.colour]);
     function placed() {
-      const want = model.prompts[prompt];
-      return blocks.filter((b) => b !== held &&
+      return targeted().filter((b) => b !== held &&
         trayUnder(b.getWorldPosition(where)) === want[b.userData.colour]).length;
     }
     function show() {
-      text.textContent = model.prompts[prompt].say;
+      text.textContent = said;
+      if (!policy) plan.textContent = note || readAs(want);
       const n = placed();
-      const all = n === blocks.length;
+      const total = targeted().length;
+      const all = total > 0 && n === total;
       count.textContent = all ? `done: all ${n} blocks where the prompt says`
-                              : `${n} of ${blocks.length} blocks where the prompt says` +
+                              : `${n} of ${total} blocks where the prompt says` +
                                 (held ? ` · holding a ${held.userData.colour} block` : '');
       count.parentElement.classList.toggle('done', all);
       if (all && !done) say('sorted: every block is where the prompt says');
       done = all;
+      go.textContent = policy ? 'Stop' : 'Run';
     }
+
+    // ---- the parser: words it knows, nothing it guesses.
+    // A colour waits for the next side named; a side named first waits
+    // for the colours after it, up to a comma or a full stop. "all",
+    // "everything", "both" or "clear" stand for every colour; "the rest"
+    // or "others" for the colours not yet given a side.
+    const COLOURS = ['red', 'blue'];
+    function parsePrompt(typed) {
+      const words = typed.toLowerCase().match(/[a-z]+|[,.;!?]/g) || [];
+      const out = {};
+      let waiting = [];
+      let side = null;
+      const give = (cs, where) => { for (const c of cs) out[c] = where; };
+      for (const w of words) {
+        if (/^[,.;!?]$/.test(w)) { side = null; continue; }
+        if (w === 'left' || w === 'right') {
+          if (waiting.length) { give(waiting, w); waiting = []; side = null; } else side = w;
+          continue;
+        }
+        let cs = null;
+        if (COLOURS.includes(w)) cs = [w];
+        else if (['all', 'every', 'everything', 'both', 'clear'].includes(w)) cs = COLOURS.slice();
+        else if (['rest', 'others', 'other'].includes(w)) cs = COLOURS.filter((c) => !out[c] && !waiting.includes(c));
+        else if (['green', 'yellow', 'orange', 'black', 'white', 'purple'].includes(w)) {
+          return { error: `there are no ${w} blocks: the bench has red and blue` };
+        }
+        if (!cs) continue;
+        if (side) give(cs, side);
+        else waiting.push(...cs.filter((c) => !waiting.includes(c)));
+      }
+      if (!Object.keys(out).length) {
+        return { error: 'the policy did not read a colour and a tray in that: it knows red, blue, ' +
+                        'all, the rest, left and right' };
+      }
+      return { want: out };
+    }
+
+    // ---- the solver: joint angles that put the tool at a point, its jaw
+    // pointing down as far as the arm allows. Damped least squares on the
+    // solve joints and the wrist's pitch, the tool's position weighted
+    // over its pointing: where the arm cannot reach down vertically it
+    // tilts, and a point it cannot reach at all is refused.
+    const IK = ARM.filter((n) => SOLVE.includes(n) || n === DIRECT[0]);
+    // Which way the tool's own axes point the jaw: the one along FORWARD
+    // at home, where the profile says the gripper points forward.
+    const approach = (() => {
+      const saved = ALL.map((n) => J[n].q);
+      ALL.forEach((n) => { J[n].q = 0; });
+      pose();
+      const qt = tool.getWorldQuaternion(new THREE.Quaternion());
+      let best = null;
+      let most = -2;
+      for (const v of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const a = new THREE.Vector3(...v).applyQuaternion(qt);
+        const d = a.x * FORWARD.x + a.y * FORWARD.y;
+        if (d > most) { most = d; best = new THREE.Vector3(...v); }
+      }
+      ALL.forEach((n, k) => { J[n].q = saved[k]; });
+      pose();
+      return best;
+    })();
+    const qtmp = new THREE.Quaternion();
+    function residual(goal, wPoint) {
+      const p = toolWorld();
+      const a = approach.clone().applyQuaternion(tool.getWorldQuaternion(qtmp));
+      return [goal.x - p.x, goal.y - p.y, goal.z - p.z,
+              wPoint * (0 - a.x), wPoint * (0 - a.y), wPoint * (-1 - a.z)];
+    }
+    function solveSmall(A, b) {  // n x n, Gaussian elimination with pivoting
+      const n = b.length;
+      const M = A.map((row, i) => [...row, b[i]]);
+      for (let c = 0; c < n; c += 1) {
+        let piv = c;
+        for (let r = c + 1; r < n; r += 1) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+        if (Math.abs(M[piv][c]) < 1e-14) return null;
+        [M[c], M[piv]] = [M[piv], M[c]];
+        for (let r = 0; r < n; r += 1) {
+          if (r === c) continue;
+          const f = M[r][c] / M[c][c];
+          for (let k = c; k <= n; k += 1) M[r][k] -= f * M[c][k];
+        }
+      }
+      return M.map((row, i) => row[n] / row[i]);
+    }
+    // Pointing weighs less each pass until the position lands: the jaw
+    // points down where the arm has room, and tilts where it has not.
+    function solveFor(goal) {
+      const saved = ALL.map((n) => J[n].q);
+      let out = null;
+      for (const w of [0.03, 0.01, 0.003, 0]) {
+        out = solvePass(goal, w * SCALE, w === 0.03);
+        if (out.miss < 0.003 * SCALE) break;
+      }
+      ALL.forEach((n, k) => { J[n].q = saved[k]; });
+      pose();
+      return out.miss < 0.012 * SCALE ? out.q : null;
+    }
+    function solvePass(goal, wPoint, first) {
+      // From the arm as it is, turned to face the goal: the pan is found,
+      // not searched for.
+      const pan = ARM[0];
+      if (first && IK.includes(pan)) {
+        J[pan].q = clamp(Math.atan2(goal.y - homeBase.y, goal.x - homeBase.x) - Math.atan2(FORWARD.y, FORWARD.x),
+                         J[pan].lower, J[pan].upper);
+      }
+      pose();
+      let r = residual(goal, wPoint);
+      const h = 1e-4;
+      for (let it = 0; it < 120; it += 1) {
+        const cols = IK.map((n) => {
+          const q0 = J[n].q;
+          J[n].q = q0 + h;
+          pose();
+          const rk = residual(goal, wPoint);
+          J[n].q = q0;
+          return rk.map((v, i) => -(v - r[i]) / h);
+        });
+        pose();
+        const m = IK.length;
+        const lambda = 0.01 * SCALE;
+        const A = Array.from({ length: m }, (_, i) => Array.from({ length: m }, (_, k) =>
+          cols[i].reduce((t, v, row) => t + v * cols[k][row], 0) + (i === k ? lambda * lambda : 0)));
+        const g = cols.map((c) => c.reduce((t, v, row) => t + v * r[row], 0));
+        const dq = solveSmall(A, g);
+        if (!dq) break;
+        IK.forEach((n, k) => { J[n].q = clamp(J[n].q + clamp(dq[k], -0.3, 0.3), J[n].lower, J[n].upper); });
+        pose();
+        const next = residual(goal, wPoint);
+        const small = Math.hypot(...next.slice(0, 3)) < 0.002 * SCALE &&
+                      Math.abs(Math.hypot(...next) - Math.hypot(...r)) < 1e-7;
+        r = next;
+        if (small) break;
+      }
+      // Left posed where it got to: the next, lighter pass starts there.
+      return { miss: Math.hypot(...r.slice(0, 3)), q: Object.fromEntries(ARM.map((n) => [n, J[n].q])) };
+    }
+
+    // ---- the policy: for each block the prompt sends somewhere it is
+    // not, nearest first: open, over it, down, close, up, over its tray,
+    // down, open, up. Every move is a goal to the arm's own controller,
+    // so it keeps every joint's speed limit. Any key, slider or button
+    // that moves the arm takes the controls back, and stops it.
+    const settle = () => new Promise((resolve, reject) => {
+      const t0 = performance.now();
+      const wait = () => {
+        if (!policy || !lab.isConnected) { reject(new Error('stopped')); return; }
+        if (!ctl.arm && !ctl.gripper) { resolve(); return; }
+        if (performance.now() - t0 > 20000) { reject(new Error('a move did not finish')); return; }
+        setTimeout(wait, 50);
+      };
+      wait();
+    });
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function moveTo(point, what) {
+      const goal = solveFor(point);
+      if (!goal) throw new Error(`${what} is out of the arm's reach`);
+      policyDriving = true;
+      ARM.forEach((n) => { target[n] = goal[n]; });
+      command('arm', goal, 0.6);
+      policyDriving = false;
+      await settle();
+    }
+    async function grip(open) {
+      policyDriving = true;
+      gripTarget = open ? model.gripper.open : model.gripper.closed;
+      command('gripper', { [GRIP]: gripTarget }, 0.4);
+      policyDriving = false;
+      await settle();
+      // The grasp (and the drop) is looked for ten times a second, on the
+      // frame: wait for it to be seen, not for a fixed time.
+      const t0 = performance.now();
+      while (performance.now() - t0 < 1500 && policy) {
+        update();
+        if (open ? !held : held) break;
+        await pause(50);
+      }
+    }
+    function stopPolicy(why) {
+      if (!policy) return;
+      policy = null;
+      note = `policy stopped: ${why}`;
+      say(`policy stopped: ${why}`);
+      show();
+    }
+    async function runPolicy() {
+      if (game) setGame(false);
+      const run = {};
+      note = '';
+      policy = run;
+      show();
+      const filled = { left: 0, right: 0 };
+      const spots = [-0.22, 0.22, 0, -0.11, 0.11];
+      try {
+        for (;;) {
+          if (policy !== run) return;
+          tool.getWorldPosition(tip);
+          const todo = targeted().filter((b) => trayUnder(b.getWorldPosition(where)) !== want[b.userData.colour])
+            .sort((a, b) => a.getWorldPosition(where).distanceTo(tip) - b.getWorldPosition(new THREE.Vector3()).distanceTo(tip));
+          if (!todo.length) break;
+          const b = todo[0];
+          const colour = b.userData.colour;
+          const dest = want[colour];
+          const at = b.getWorldPosition(new THREE.Vector3());
+          plan.textContent = `policy: ${colour} block to the ${dest} tray (${todo.length} to go)`;
+          await grip(true);
+          await moveTo(new THREE.Vector3(at.x, at.y, at.z + 0.05 * SCALE), `the ${colour} block`);
+          await moveTo(new THREE.Vector3(at.x, at.y, at.z + 0.1 * side), `the ${colour} block`);
+          await grip(false);
+          if (held !== b) throw new Error(`the jaw closed but did not get the ${colour} block`);
+          await moveTo(new THREE.Vector3(at.x, at.y, at.z + 0.05 * SCALE), 'the lift');
+          const g = trays[dest];
+          const drop = new THREE.Vector3(spots[filled[dest] % spots.length] * tray.d, 0, 0);
+          g.localToWorld(drop);
+          filled[dest] += 1;
+          await moveTo(new THREE.Vector3(drop.x, drop.y, 0.1 * SCALE), `the ${dest} tray`);
+          await moveTo(new THREE.Vector3(drop.x, drop.y, 0.06 * SCALE), `the ${dest} tray`);
+          await grip(true);
+          await moveTo(new THREE.Vector3(drop.x, drop.y, 0.1 * SCALE), 'the lift');
+        }
+        if (policy === run) {
+          policy = null;
+          note = 'policy finished';
+          say('policy finished');
+          show();
+        }
+      } catch (e) {
+        if (policy === run) stopPolicy(e.message || String(e));
+      }
+    }
+    // Taking the controls back stops it (command(), below, calls this).
+    takeBack = () => stopPolicy('you took the controls');
+
     function update() {
       const c = shut();
       if (c < 0.35) opened = true;
@@ -1796,6 +2080,9 @@ async function main() {
   //      following and holds where the arm is, torque on. Releasing the
   //      torque is a separate, two-step action: the arm falls when it
   //      goes limp, so you support it first.
+  // While a leader arm is connected and calibrated it owns the sim: the
+  // follower's panel stops copying the follower into it.
+  let leaderLive = false;
   const armBody = $('#arm-body');
   if (armBody) {
     const SLOW = 0.5;          // rad/s: the first motions are small and slow
@@ -1982,7 +2269,7 @@ async function main() {
           }
         }
         await bus.goals(goals);
-      } else if (!silent.length) {
+      } else if (!silent.length && !leaderLive) {
         mirror();
       }
       paint();
@@ -2007,7 +2294,8 @@ async function main() {
         const { Bus } = await import(`./serial.js${V}`);
         bus = await Bus.choose(model.bus.baud);
         bus.onerror = (e) => { hold('the bus failed'); show(`The bus failed: ${e.message || e}.`); };
-        show(`Connected at ${model.bus.baud} baud. Read only: the sim follows the arm, nothing is written.`);
+        show(`Connected at ${model.bus.baud} baud. Read only: ` +
+             (leaderLive ? 'the sim follows the leader arm' : 'the sim follows the arm') + ', nothing is written.');
         paint();
         loop();
       } catch (e) {
@@ -2093,6 +2381,183 @@ async function main() {
     window.addEventListener('blur', () => hold('the window lost focus'));
     window.addEventListener('pagehide', () => hold('the page closed'));
     show('Not connected.');
+    paint();
+  }
+
+  // ------------------------------------------------------------ the leader
+  // A leader arm: the same servos with their gears out, moved by hand.
+  // This panel only reads it -- it never turns a leader servo's torque on
+  // or sends it a goal -- and the sim copies what it reads, through the
+  // arm's own controllers, so every joint keeps its speed limit. With the
+  // follower connected and armed in the Arm panel, the follower copies
+  // the sim: leader, sim, follower, the chain `make teleop` will be.
+  //   1. Connect: a second port, at the profile's baud. A leader built
+  //      like the SO-101's uses the follower's servo ids.
+  //   2. Calibrate, its own numbers, kept in this browser: the leader in
+  //      the zero pose, Record zero; then each joint's direction.
+  //   3. It copies at once, calibrated or not; until its directions are
+  //      measured the panel says the copy may be mirrored.
+  const leaderBody = $('#leader-body');
+  if (leaderBody) {
+    const KEY = `3vn-lab:calibration:${model.profile}:leader`;
+    const named = ALL.filter((n) => model.servos[n]);
+    const ids = named.map((n) => model.servos[n].id);
+    const per = (2 * Math.PI) / model.counts_per_turn;
+    let bus = null;
+    let counts = {};
+    let watching = null;
+    let cal = null;
+    try { cal = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { cal = null; }
+    const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cal)); } catch (e) { /* off */ } };
+    const zeroed = () => !!(cal && named.every((n) => cal.joints && cal.joints[n] && Number.isFinite(cal.joints[n].zero_count)));
+    const directed = () => zeroed() && named.every((n) => cal.joints[n].direction === 1 || cal.joints[n].direction === -1);
+    const of = (n) => {
+      const j = cal && cal.joints && cal.joints[n];
+      return { zero_count: j && Number.isFinite(j.zero_count) ? j.zero_count : model.servos[n].zero_count,
+               direction: j && (j.direction === 1 || j.direction === -1) ? j.direction : model.servos[n].direction };
+    };
+    const toRad = (n, c) => of(n).direction * (c - of(n).zero_count) * per;
+    const supported = 'serial' in navigator && window.isSecureContext;
+    leaderBody.innerHTML =
+      '<p class="arm-state" id="leader-state" role="status"></p>' +
+      (supported ? '' : '<p class="sub">This browser has no Web Serial: it needs Chrome or Edge on a ' +
+        'computer, over HTTPS or on localhost.</p>') +
+      `<div class="arm-buttons"><button class="chip" id="leader-connect"${supported ? '' : ' disabled'}>Connect leader…</button>` +
+      '<button class="chip" id="leader-disconnect" hidden>Disconnect</button></div>' +
+      '<p class="sub">Only read: the page never turns a leader servo\'s torque on or sends it a goal. ' +
+      'The sim copies the leader at each joint\'s speed limit. To have the real follower copy it too, ' +
+      'connect the follower in the <b>Arm</b> panel, calibrate it there and arm it: it then follows the ' +
+      'sim, at that panel\'s slow cap.</p>' +
+      '<table class="arm-table"><thead><tr><th>joint</th><th>id</th><th>count</th><th>rad</th><th>dir</th></tr></thead><tbody>' +
+      named.map((n) => `<tr data-leader="${escHTML(n)}"><td>${escHTML(n)}</td><td>${model.servos[n].id}</td>` +
+        '<td class="c">–</td><td class="r">–</td>' +
+        `<td><button class="tiny" data-ldir="${escHTML(n)}" disabled title="Check which way is positive">±?</button></td></tr>`).join('') +
+      '</tbody></table>' +
+      '<p class="arm-step">Calibrate the leader</p>' +
+      '<p class="sub">Hold the leader in the zero pose -- as the sim at <b>home</b>, handle closed -- and press ' +
+      '<b>Record zero</b>. Then each joint\'s <b>±?</b>, and move that joint by hand the way its ring\'s ' +
+      'arrow points.</p>' +
+      '<div class="arm-buttons"><button class="chip" id="leader-zero" disabled>Record zero</button>' +
+      '<button class="chip" id="leader-forget" disabled>Forget</button></div>' +
+      '<p class="sub" id="leader-cal"></p>';
+    const el = (id) => document.getElementById(id);
+    const tell = (t) => { el('leader-state').textContent = t; };
+    function paint() {
+      const on = !!bus;
+      el('leader-connect').hidden = on;
+      el('leader-disconnect').hidden = !on;
+      el('leader-zero').disabled = !on;
+      el('leader-forget').disabled = !cal;
+      for (const n of named) {
+        const row = $(`tr[data-leader="${n}"]`, leaderBody);
+        const c = counts[model.servos[n].id];
+        $('.c', row).textContent = c === null || c === undefined ? (on ? 'silent' : '–') : String(c);
+        $('.r', row).textContent = Number.isFinite(c) ? fmt(toRad(n, c), 2) : '–';
+        const b = $('[data-ldir]', row);
+        b.disabled = !on || !zeroed();
+        const d = cal && cal.joints && cal.joints[n] && cal.joints[n].direction;
+        b.textContent = watching && watching.name === n ? 'move it…' : d === 1 ? '+1' : d === -1 ? '−1' : '±?';
+      }
+      el('leader-cal').textContent = directed() ? `Leader calibrated in this browser, ${cal.measured || ''}.`
+        : zeroed() ? 'Zero recorded; directions are the profile\'s until measured, so a joint may copy mirrored.'
+          : 'Not calibrated: the profile\'s follower numbers stand in, labelled assumed, and the copy may be off.';
+    }
+    // The sim takes the leader's pose, through the controllers.
+    function copy() {
+      const arm = {};
+      for (const n of named) {
+        const c = counts[model.servos[n].id];
+        if (!Number.isFinite(c)) return;
+        const q = clamp(toRad(n, c), J[n].lower, J[n].upper);
+        if (n === GRIP) gripTarget = q; else { arm[n] = q; target[n] = q; }
+      }
+      if (game) setGame(false);
+      command('arm', arm, 0.05);
+      if (named.includes(GRIP)) command('gripper', { [GRIP]: gripTarget }, 0.05);
+    }
+    async function loop() {
+      while (bus) {
+        try {
+          counts = await bus.positions(ids);
+        } catch (e) {
+          tell(`The leader's bus failed: ${e.message || e}. Disconnect and connect again.`);
+          leaderLive = false;
+          break;
+        }
+        const silent = ids.filter((id) => !Number.isFinite(counts[id]));
+        if (watching) {
+          const c = counts[model.servos[watching.name].id];
+          if (Number.isFinite(c) && Math.abs(c - watching.from) > 60) {
+            cal.joints[watching.name].direction = Math.sign(c - watching.from);
+            if (directed()) cal.measured = new Date().toISOString().slice(0, 10);
+            save();
+            say(`leader ${watching.name}: direction ${cal.joints[watching.name].direction > 0 ? '+1' : '−1'}`);
+            watching = null;
+          }
+        }
+        leaderLive = !silent.length;
+        if (leaderLive) copy();
+        paint();
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    }
+    el('leader-connect').addEventListener('click', async () => {
+      try {
+        const { Bus } = await import(`./serial.js${V}`);
+        bus = await Bus.choose(model.bus.baud);
+        bus.onerror = (e) => { tell(`The leader's bus failed: ${e.message || e}.`); leaderLive = false; };
+        tell(`Leader connected at ${model.bus.baud} baud: the sim copies it. Nothing is written to it.`);
+        say('leader arm connected');
+        paint();
+        loop();
+      } catch (e) {
+        bus = null;
+        tell(e && e.name === 'NotFoundError' ? 'No port chosen.' : `Could not connect: ${e.message || e}`);
+        paint();
+      }
+    });
+    el('leader-disconnect').addEventListener('click', async () => {
+      const b = bus;
+      bus = null;
+      leaderLive = false;
+      counts = {};
+      watching = null;
+      if (b) await b.close();
+      tell('Leader disconnected: the sim keeps its last pose.');
+      paint();
+    });
+    el('leader-zero').addEventListener('click', () => {
+      const joints = {};
+      for (const n of named) {
+        const c = counts[model.servos[n].id];
+        if (!Number.isFinite(c)) { tell(`${n} is silent: no zero recorded.`); return; }
+        joints[n] = { zero_count: c, direction: null };
+      }
+      cal = { joints, measured: null };
+      save();
+      tell('Leader zero recorded. Now each joint\'s direction: its ±?, then move it the way its arrow points.');
+      paint();
+    });
+    leaderBody.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ldir]');
+      if (!b || b.disabled) return;
+      const n = b.dataset.ldir;
+      const c = counts[model.servos[n].id];
+      if (!Number.isFinite(c)) return;
+      watching = { name: n, from: c };
+      if (framesButton && !framesOn) setFrames(true);
+      selected = Math.max(0, ARM.indexOf(n));
+      highlight();
+      tell(`Move the leader's ${n} by hand a little the way its ring's arrow points.`);
+      paint();
+    });
+    el('leader-forget').addEventListener('click', () => {
+      cal = null;
+      try { localStorage.removeItem(KEY); } catch (e) { /* off */ }
+      tell('Leader calibration forgotten.');
+      paint();
+    });
+    tell('No leader connected.');
     paint();
   }
 

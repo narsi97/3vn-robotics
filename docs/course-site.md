@@ -314,16 +314,41 @@ would need a trained model says it is planned rather than pretending.
 
 A stage's `scene:` can also name `final:` features, with a
 `final_caption`: they show only in the stage's finished scene, never in
-its lessons. That scene is the one under "In the simulation" on the
+its lessons, nor on the Lab page, whose panels own the corners the
+prompt sits in. That scene is the one under "In the simulation" on the
 stage's own page, and on the front pages, where a card per stage under
 the simulation swaps it in (`lab.js` loads a fresh copy of itself for
 the new scene, and the old one stops and gives back its WebGL context).
 Stage 6's is `sort`: two red and two blue blocks, a tray at each side,
 and the stage's `prompts`, each a sentence plus the tray each colour
-goes to. The prompt is what a trained policy would be given. That
-policy is planned, so the reader is the policy: close the jaw on a
-block and it rides with the tool; open it and the block drops straight
-down, into a tray if it is over one. No physics, as everywhere else.
+goes to. Close the jaw on a block and it rides with the tool; open it
+and the block drops straight down, into a tray if it is over one. No
+physics, as everywhere else.
+
+The reader can sort them, or type a prompt and press **Run**: a
+*scripted* policy, labelled as one, does it. A parser that knows red,
+blue, all, the rest, left and right reads the prompt (and says what it
+read, or that it read nothing); the arm's own solver turns each point
+into joint angles, the jaw pointing down as far as the arm allows; and
+every move is a goal to the same trajectory controller the keys use, so
+each joint keeps its speed limit. A key, a slider or game mode takes
+the controls back and stops it. It is geometry, not learning: a policy
+trained from demonstrations is still a planned lesson.
+
+### The leader arm
+
+The Lab page has a **Leader** panel beside **Arm**: a second Web Serial
+port for a leader arm, read only. It never turns a leader servo's
+torque on or sends it a goal. It has its own calibration, kept in the
+browser apart from the follower's (Record zero, then each joint's
+direction), and while it is connected the sim copies it through the
+controllers, at each joint's speed limit, and the Arm panel stops
+copying the follower into the sim. Arm the follower and it follows the
+sim, at that panel's slow cap: leader, sim, follower. Record captures a
+leader demonstration like any other. A leader built like the SO-101's
+uses the follower's servo ids and baud, which is what the panel
+assumes. Tested against simulated buses in the page, never a real
+leader.
 
 In a lesson the block costs nothing until it is needed: `lab.js` is
 small, and three.js and the meshes are fetched only when the block
