@@ -34,7 +34,7 @@ scene:
   # to sort into trays, and the prompts a policy would be given.
   final: [sort]
   final_caption: >-
-    The finished stage: blocks of two colours, a tray at each side, an overhead camera, and a prompt saying which block goes where, as a trained policy would be told.
+    The finished stage: blocks of two colours, a tray at each side, an overhead camera, and a prompt saying which block goes where. Type one and a scripted policy (a parser and the solver, not a trained model) sorts the blocks.
   prompts:
     - {say: "Put the red blocks in the left tray and the blue ones in the right.", red: left, blue: right}
     - {say: "Blue blocks to the left tray, red blocks to the right.", red: right, blue: left}
@@ -262,8 +262,11 @@ lessons:
       brief: >-
         There is one arm here, so you are the leader: Record captures what
         your hand does, and Replay is the follower copying it. The **servo bus**
-        view shows the goal counts the follower would be sent. A leader-arm
-        reader node, and the lag measured between two arms, are planned.
+        view shows the goal counts the follower would be sent. With a real
+        leader arm, the Lab page's **Leader** panel reads it over Web Serial
+        and the sim copies it; arm the follower in its **Arm** panel and it
+        copies the sim. A leader-arm reader node in the stack, and the lag
+        measured between two arms, are planned.
       tasks:
         - do: Open **Inspect**, then **servo bus**, and swing `shoulder_pan` to its upper limit. Its goal reads 3300. A leader pushed further than this is clipped here; the follower's limits decide.
           check: {view: bus, joint: shoulder_pan, at: upper}
@@ -619,7 +622,8 @@ lessons:
         Record a demonstration and replay it: a replay is the narrowest
         possible policy, one that has seen exactly one episode. Then move
         the target a few centimetres and see that the replay does not follow.
-        The trained policy and the leader arm are planned.
+        With a real leader arm, the Lab page's **Leader** panel drives the
+        sim and Record captures it. The trained policy is planned.
       tasks:
         - do: Press **Record**, open the jaw and bring it down onto the cube, then press **Record** again to stop.
           check: {did: record}

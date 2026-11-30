@@ -106,6 +106,8 @@ FEATURES = {
     'sort': 'blocks of two colours, a tray at each side and a prompt saying which '
             'goes where; the jaw picks up a block it closes on',
 }
+#: Features for a stage's finished scene, not the Lab page.
+FINAL_ONLY = ('sort',)
 #: The trays a `sort` prompt may send a colour to, and the colours.
 SIDES = ('left', 'right')
 COLOURS = ('red', 'blue')
@@ -1298,6 +1300,16 @@ html:not(.js) .stage-card { cursor: default; }
                     color: var(--dim); font: 11.5px/1.4 var(--mono); }
 .sort-prompt .row span { flex: 1; }
 .sort-prompt .row.done span { color: var(--ok, #3fb950); }
+.sort-prompt form { display: flex; gap: 6px; margin-top: 6px; }
+.sort-prompt input { flex: 1; min-width: 0; font: 13px/1.3 var(--sans, inherit); padding: 4px 8px;
+                     border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+.sort-prompt .plan { margin-top: 4px; color: var(--dim); font: 11.5px/1.4 var(--mono); }
+.sort-prompt .plan.bad { color: var(--warn, #d29922); }
+.sort-prompt .who { margin-top: 4px; color: var(--dim); font-size: 11.5px; }
+.sort-prompt button.go { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 650; }
+/* The status line keeps clear of the prompt beside it. */
+#lab.inline .lab-stage:has(.sort-prompt) .lab-status { max-width: calc(100% - 376px); white-space: normal; }
+@media (max-width: 640px) { #lab.inline .lab-stage:has(.sort-prompt) .lab-status { max-width: none; } }
 @media (max-width: 640px) { .sort-prompt { top: auto; bottom: 40px; left: 8px; right: 8px; width: auto; } }
 .sort-prompt button { font: inherit; padding: 2px 8px; border-radius: 999px; cursor: pointer;
                       border: 1px solid var(--line); background: var(--sunken); color: var(--ink); }
@@ -1395,6 +1407,8 @@ ICONS = {
     'code': '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
     'keys': '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
     'arm': '<path d="M9 3v6M15 3v6M7 9h10v3a5 5 0 0 1-10 0z"/><path d="M12 17v4"/>',
+    'leader': '<path d="M5 20h5M7.5 20v-6l5-5 4 2"/><circle cx="7.5" cy="14" r="1.6"/>'
+              '<circle cx="12.5" cy="9" r="1.6"/><path d="M16.5 11l2.5-2.5"/>',
     'game': '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14 14h-4l-1.6 1.8A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="13.5" r=".6"/>',
 }
 
@@ -1421,7 +1435,9 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
     """
     robot = meta['robot']
     inline_mode = mode == 'inline'
-    have = set(FEATURES) if scene is None else set(scene)
+    # The Lab page has every feature but a stage's finished-scene ones
+    # (`sort`): its panels own the corners the prompt would sit in.
+    have = set(FEATURES) - set(FINAL_ONLY) if scene is None else set(scene)
     # In a lesson the panels' headings are h3, so the page's outline lists
     # the lesson's sections, not the simulation's tabs.
     hx = 'h3' if inline_mode else 'h2'
@@ -1513,6 +1529,9 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
         if real_arm:
             buttons.append(f'<button data-toggle="p-arm" aria-pressed="false" aria-label="Real arm" '
                            f'title="Connect a real {esc(robot)} over USB">{icon("arm")}<span>Arm</span></button>')
+            buttons.append(f'<button data-toggle="p-leader" aria-pressed="false" aria-label="Leader arm" '
+                           f'title="Connect a leader arm: the sim, and an armed follower, copy it">'
+                           f'{icon("leader")}<span>Leader</span></button>')
         tools = []
         if 'teleop' in have:
             tools.append(f'<button data-game aria-pressed="false" aria-label="Game mode" '
@@ -1656,6 +1675,12 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                      '<button class="x" data-close="p-arm" aria-label="Close">&times;</button>'
                      '</header><div class="body" id="arm-body"><p class="sub">Connect a real '
                      f'{esc(robot)} over USB, in Chrome or Edge on a computer.</p></div></section>')
+        parts.append('<section class="panel" id="p-leader" aria-labelledby="h-leader" hidden>'
+                     f'<header><{hx} id="h-leader">Leader arm</{hx}>'
+                     '<button class="x" data-close="p-leader" aria-label="Close">&times;</button>'
+                     '</header><div class="body" id="leader-body"><p class="sub">Connect a leader '
+                     'arm over USB, in Chrome or Edge on a computer: the sim copies it, and an armed '
+                     'follower copies the sim.</p></div></section>')
     if code_ids:
         parts.append('<section class="panel" id="p-code" aria-labelledby="h-code" hidden>'
                      f'<header><{hx} id="h-code">Code</{hx}>'
@@ -1699,9 +1724,12 @@ def stage_sim(stage, scene, meta, model, esc, inline, name):
     features, caption = scene
     about = f'<p>{inline(caption)}</p>' if caption else ''
     if 'sort' in features:
-        about += ('<p>The prompt is what a trained policy would be given. That policy is '
-                  'planned, so for now you are the policy: drive the jaw down over a block, '
-                  'close it to pick the block up, and open it over a tray.</p>')
+        about += ('<p>Type a prompt, or take one of the examples, and press <b>Run</b>: a '
+                  '<em>scripted</em> policy reads it, plans each pick and place with the arm\'s own '
+                  'solver, and drives the arm through the same controllers your keys do. It is '
+                  'geometry, not learning: a trained policy is a planned lesson. Or be the policy '
+                  'yourself: drive the jaw down over a block, close it to pick the block up, and '
+                  'open it over a tray.</p>')
     else:
         about += '<p>Free play: nothing to tick off here.</p>'
     return (f'<div class="labintro"><p><b>{name(stage)}: {esc(stage["title"])}.</b> '
