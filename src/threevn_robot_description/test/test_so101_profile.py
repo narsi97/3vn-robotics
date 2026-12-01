@@ -314,6 +314,7 @@ def test_the_overhead_camera_looks_straight_down_with_forward_up():
     assert body.xyz[2] > 0.3, 'the camera should be well above the bench'
 
 
+@needs_description
 def test_no_full_resolution_mesh_is_left_in_the_physics():
     """
     Every collision is a primitive unless the profile asked for a mesh.

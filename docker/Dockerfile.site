@@ -54,10 +54,10 @@ FROM nginx:1.30-alpine
 # cached copy is never stale. Pages themselves are revalidated as before.
 
 # The server and its security headers are files beside this one
-# (docker/site/): default.conf, and headers.conf, which every location
+# (docker/nginx/): default.conf, and headers.conf, which every location
 # includes.
-COPY docker/site/default.conf /etc/nginx/conf.d/default.conf
-COPY docker/site/headers.conf /etc/nginx/snippets/headers.conf
+COPY docker/nginx/default.conf /etc/nginx/conf.d/default.conf
+COPY docker/nginx/headers.conf /etc/nginx/snippets/headers.conf
 # The topic pages are the only directories: tags/ and tags/<slug>/. Asked
 # for without the trailing slash, nginx's own redirect would be absolute
 # and would drop the /robotics/ prefix Caddy strips before it gets here,

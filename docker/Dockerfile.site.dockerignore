@@ -12,7 +12,7 @@
 !VERSION
 !scripts/build_site.py
 # The nginx server and its security headers.
-!docker/site
+!docker/nginx
 # The lab: its builder, its script, the fetches for the meshes and
 # three.js it draws with, and the two files it reads the robot from.
 !scripts/build_lab.py
