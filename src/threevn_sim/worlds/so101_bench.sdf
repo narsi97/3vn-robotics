@@ -1,0 +1,116 @@
+<?xml version="1.0"?>
+<!--
+  The SO-101's bench: the floor its base is clamped to, one light, and
+  the cube the browser lab draws, where the lab draws it.
+
+    make play WORLD=so101_bench           (or make sim WORLD=so101_bench)
+
+  The arm's overhead camera is NOT here. It is in the robot's
+  description (config/so101_follower.yaml, `sensors.camera`), so its
+  frames are in TF from the same file the arm is, and nothing has to
+  say twice where it is. This world only has to render it, which is what
+  gz-sim-sensors-system below does.
+
+  WHAT THE CAMERA COSTS, measured in the dev container with no GPU
+  (llvmpipe), see docs/decisions/0006-so101-overhead-camera.md: the
+  SO-101's visuals are upstream's full-resolution meshes, and rendering
+  them is most of the price. So this world turns off shadows, which on
+  a CPU renderer is a second pass over every one of those triangles.
+
+  Physics: 1 ms step at real-time factor 1.0, as every world here.
+-->
+<sdf version="1.10">
+  <world name="so101_bench">
+
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <plugin filename="gz-sim-physics-system"
+            name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system"
+            name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system"
+            name="gz::sim::systems::SceneBroadcaster"/>
+    <!-- Renders the camera. A rendering sensor is a world service: the
+         robot's description declares the sensor, the world runs it. -->
+    <plugin filename="gz-sim-sensors-system"
+            name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+
+    <scene>
+      <shadows>false</shadows>
+      <ambient>0.6 0.6 0.6 1</ambient>
+      <background>0.7 0.7 0.75 1</background>
+    </scene>
+
+    <light type="directional" name="sun">
+      <cast_shadows>false</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+          <material>
+            <ambient>0.3 0.32 0.35 1</ambient>
+            <diffuse>0.35 0.37 0.40 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!--
+      The cube. 35 mm, on the floor in front of the arm and to its left:
+      (0.271, 0.113), where the browser lab puts its cube (0.6 and 0.25
+      of the arm's home reach), so a lesson's lab task and its Gazebo
+      steps point at the same place.
+
+      GREEN, where the lab's is orange: the detector in threevn_perception
+      looks for a colour the robot does not wear, and green is that colour
+      on both arms this project has simulated.
+
+      Not static, so contact can move it, and a grasp can lift it. Its
+      pose here is what "correct" means to scripts/verify_camera.py and
+      scripts/verify_grasp.py, which read it from the simulator rather
+      than from this file.
+    -->
+    <model name="graspable_cube">
+      <pose>0.271 0.113 0.0175 0 0 0</pose>
+      <link name="link">
+        <inertial>
+          <mass>0.02</mass>
+          <inertia>
+            <ixx>4.083e-6</ixx><ixy>0</ixy><ixz>0</ixz>
+            <iyy>4.083e-6</iyy><iyz>0</iyz><izz>4.083e-6</izz>
+          </inertia>
+        </inertial>
+        <collision name="collision">
+          <geometry><box><size>0.035 0.035 0.035</size></box></geometry>
+          <surface>
+            <friction><ode><mu>1.2</mu><mu2>1.2</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.035 0.035 0.035</size></box></geometry>
+          <material>
+            <ambient>0.05 0.65 0.15 1</ambient>
+            <diffuse>0.08 0.85 0.20 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+  </world>
+</sdf>

@@ -27,6 +27,21 @@
     # what robots said moments ago — a view, not a record. Losing it on
     # restart costs one reporting interval, and a database would buy
     # durability for data whose value expires in seconds.
+    #
+    # Locked down because this is the internet-facing part of the
+    # project on a box shared with other products. The binary writes
+    # nothing to disk, binds an unprivileged port and needs no Linux
+    # capabilities, so a read-only root and an empty capability set cost
+    # it nothing and leave little to work with if it is ever exploited.
+    # The limits keep it from starving its neighbours: it holds a bounded
+    # table of a few hundred rows and idles at a few MB.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    pids_limit: 64
+    cpus: 0.25
     healthcheck:
       # 127.0.0.1, never localhost — house rule. The binary binds IPv4
       # and a container's /etc/hosts resolves localhost to ::1 first.

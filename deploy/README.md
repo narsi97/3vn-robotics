@@ -145,3 +145,59 @@ seconds for the life of the robot.
 Deploying and rolling back the robot image is in
 [`../docs/deployment.md`](../docs/deployment.md). The short version:
 pull an immutable `sha-` tag. Rolling back never requires a rebuild.
+
+## Shared VPS: learner sign-in
+
+The course works without this: the site is static and lab progress lives
+in the browser. `vps/learner` adds **Sign in with Google**, so progress
+follows a learner between devices. The Sign in button only appears where
+`/robotics/api/me` answers, so the course can deploy before it does.
+
+What it keeps, and why each defence is there, is in
+[`vps/learner/internal/httpapi/server.go`](../vps/learner/internal/httpapi/server.go)'s
+package comment; what learners are told is the site's `privacy.html`.
+Change one, change the other.
+
+### 1. Google Cloud (you, once, in a browser)
+
+1. [console.cloud.google.com](https://console.cloud.google.com/) → a
+   project for 3VN → **APIs & Services → OAuth consent screen**: External;
+   app name *3VN Robotics*; support email; authorized domain
+   `3vnsystems.com`; privacy policy `https://3vnsystems.com/robotics/privacy.html`.
+   Scopes: `openid`, `email`, `profile` only. These are non-sensitive, so
+   no Google verification review is needed to publish.
+2. **Credentials → Create credentials → OAuth client ID → Web application.**
+   Authorized redirect URI, exactly:
+   `https://3vnsystems.com/robotics/api/auth/google/callback`.
+   No JavaScript origins are needed (the flow is server-side).
+3. Keep the client ID and secret for step 2 below. The secret goes only
+   into the VPS env file, never into this repo or a chat.
+
+### 2. On the VPS
+
+In the `3vnsystems-infrastructure` checkout, as for the fleet view:
+
+1. Append [`shared-vps/learner.compose.fragment.yml`](shared-vps/learner.compose.fragment.yml)
+   to `docker/compose.prod.yml`, add `threevn-learner-data:` to its
+   top-level `volumes:`, and add the service to `caddy`'s `depends_on`.
+2. Insert [`shared-vps/learner.Caddyfile.fragment`](shared-vps/learner.Caddyfile.fragment)
+   into `caddy/Caddyfile`, **above** the course site's `/robotics/*` handle.
+3. Copy [`shared-vps/threevn-learner.env.example`](shared-vps/threevn-learner.env.example)
+   to `env/threevn-learner.env`, fill in the Google client, generate the
+   two keys with `openssl rand -base64 48`, and `chmod 600` it.
+   `LEARNER_ID_KEY` must never change once learners exist; back it up with
+   the volume.
+4. Build and start it, then validate and reload Caddy (step 6 above).
+5. Check: `curl -s https://3vnsystems.com/robotics/api/me` says
+   `{"signedIn":false}`, and the course header shows **Sign in with Google**.
+
+The service refuses to start without HTTPS in `LEARNER_PUBLIC_URL`, with a
+key shorter than 32 bytes, or with any variable missing: loud at deploy,
+rather than running half-protected.
+
+### Backups and deletion
+
+Learner data is one JSON file per learner in the `threevn-learner-data`
+volume. Back up the volume and `LEARNER_ID_KEY` together. A learner can
+delete their own record from the privacy page; to delete one by hand,
+there is no index by email on purpose: ask them to use the button.

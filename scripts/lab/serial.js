@@ -66,8 +66,14 @@ export function takeReply(buf) {
 // A bus on one serial port: one transaction at a time, each a request
 // and, unless it is a broadcast, the one reply it asked for.
 export class Bus {
-  constructor(port) {
+  // countsPerTurn bounds what a position read may say. A count outside
+  // it is line noise that happened to pass the one-byte checksum, or a
+  // different servo model than the profile names; either way it must
+  // not be read as where the arm is, because the lab turns positions
+  // into goals.
+  constructor(port, countsPerTurn = 4096) {
     this.port = port;
+    this.countsPerTurn = countsPerTurn;
     this.buf = new Uint8Array(0);
     this.waiting = null;   // {id, resolve, timer}
     this.chain = Promise.resolve();
@@ -77,10 +83,10 @@ export class Bus {
 
   // Ask the person for a port (a browser dialog: only they can choose
   // one), and open it at the profile's baud.
-  static async choose(baud) {
+  static async choose(baud, countsPerTurn) {
     const port = await navigator.serial.requestPort();
     await port.open({ baudRate: baud });
-    const bus = new Bus(port);
+    const bus = new Bus(port, countsPerTurn);
     bus.listen();
     return bus;
   }
@@ -96,6 +102,11 @@ export class Bus {
         joined.set(value, this.buf.length);
         this.buf = joined;
         this.deliver();
+        // Bytes that never form a reply -- a wrong baud rate, a port that
+        // is not a servo bus -- would otherwise pile up for as long as the
+        // page is open. The longest reply is 4 + 255 bytes, so keeping
+        // that much can never cut a real one in half.
+        if (this.buf.length > 4096) this.buf = this.buf.slice(-(4 + 255));
       }
     } catch (error) {
       if (!this.closed && this.onerror) this.onerror(error);
@@ -144,7 +155,9 @@ export class Bus {
   // Present position in counts, or null if the servo did not answer.
   async position(id) {
     const r = await this.send(encode(id, INSTR.read, [REG.present, 2]), id);
-    return r && r.params.length === 2 ? r.params[0] | (r.params[1] << 8) : null;
+    if (!r || r.params.length !== 2) return null;
+    const count = r.params[0] | (r.params[1] << 8);
+    return count < this.countsPerTurn ? count : null;
   }
 
   async positions(ids) {

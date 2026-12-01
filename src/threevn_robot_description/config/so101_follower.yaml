@@ -66,11 +66,17 @@ description:
   #
   # A bounding box is never smaller than the part it replaces, so this
   # errs toward reporting a contact that would not quite have happened.
-  # It is too coarse for the jaws to close on a small object: the grasp
-  # lesson will want `mesh` on gripper_link and moving_jaw_so101_v1_link,
-  # and should measure what that costs.
+  # It is too coarse for the jaws to close on a small object: the fixed
+  # jaw's box alone is 65 mm across and fills the gap a cube has to go
+  # in. Measured 2026-11-30 with scripts/verify_so101_grasp.py: as boxes
+  # the jaw closed to 0.001 rad, on nothing, and the cube did not rise.
+  # So the two jaw links keep upstream's meshes. What that costs is
+  # measured in docs/manipulation.md, "The SO-101's grasp".
   collision:
     default: box
+    links:
+      gripper_link: mesh
+      moving_jaw_so101_v1_link: mesh
 
 arm:
   # In the order arm_controller drives them. threevn_bringup's
@@ -203,6 +209,68 @@ joints:
   wrist_flex:    {servo: sts3215, id: 4, zero_count: 2048, direction: 1}
   wrist_roll:    {servo: sts3215, id: 5, zero_count: 2048, direction: 1}
   gripper:       {servo: sts3215, id: 6, zero_count: 2048, direction: 1}
+
+sensors:
+  # A FIXED OVERHEAD camera, looking straight down at the bench, not
+  # upstream's wrist-camera variant. Why, and what it costs, is ADR 0006
+  # (docs/decisions/0006-so101-overhead-camera.md). In short: a pixel
+  # from a fixed camera is a ray in a frame that never moves, so the
+  # pixels-to-metres lesson is geometry a student can check by hand, and
+  # the arm crossing the picture is a problem worth seeing, not a bug.
+  #
+  # Upstream's description has no camera, so this is overlay, like the
+  # anchor: describe.py adds camera_link and camera_optical_frame for
+  # every target, and the Gazebo <sensor> for `gz` only.
+  camera:
+    # Clamped to the same bench as the arm, so it hangs off the arm's
+    # base: base_link never moves, and the TF tree stays one tree.
+    parent: base_link
+    # Over the work area, 0.226 m in front of the base and 0.723 m up,
+    # where the browser lab draws its overhead camera (half the arm's
+    # home reach out, 1.6 reaches up). The lab computes its pose from
+    # the arm; these are those numbers written down, so the two pictures
+    # match. If one moves, move the other.
+    xyz: [0.226, 0.0, 0.723]
+    # Gazebo points a camera along +X of its link. Pitching +90 deg turns
+    # +X straight down, and leaves the link's +Z, the picture's up,
+    # pointing at the arm's forward.
+    rpy: [0.0, 1.5707963, 0.0]
+    # REP-103 optical frame: +z forward, +x right, +y down.
+    optical_rpy: [-1.5707963, 0.0, -1.5707963]
+    width: 640
+    height: 480
+    # The lab's camera: 58 deg vertical at 4:3, which is 72.9 deg across.
+    hfov_deg: 72.9
+    # llvmpipe renders on the CPU. Measured cost in ADR 0006; do not
+    # raise it without measuring again.
+    update_rate: 5.0
+    # Gazebo topic; the bridge maps it to /camera/image_raw and
+    # /camera/camera_info (threevn_sim/config/gz_bridge.yaml).
+    topic: camera
+    clip_near: 0.05
+    clip_far: 2.0
+
+leader:
+  # The SO-101 leader arm: the hand-moved twin whose positions
+  # threevn_control's `leader` node reads and sends to this follower.
+  # Same joints, same bus ids, its OWN calibration: which tooth each
+  # horn went on and which way each servo sits are facts about that arm,
+  # not this one. Reading the leader through the follower's `joints:`
+  # numbers moves the follower somewhere else.
+  #
+  # provenance: assumed, exactly as the follower's twelve numbers are.
+  # 2048 and +1 is a perfectly centred arm. The leader's are measured
+  # with the follower's, in the calibration session (find-zero).
+  provenance: assumed
+  # How often the leader is read and the follower sent a target.
+  rate_hz: 30
+  joints:
+    shoulder_pan:  {id: 1, zero_count: 2048, direction: 1}
+    shoulder_lift: {id: 2, zero_count: 2048, direction: 1}
+    elbow_flex:    {id: 3, zero_count: 2048, direction: 1}
+    wrist_flex:    {id: 4, zero_count: 2048, direction: 1}
+    wrist_roll:    {id: 5, zero_count: 2048, direction: 1}
+    gripper:       {id: 6, zero_count: 2048, direction: 1}
 
 control:
   # A file in threevn_bringup/config/. NAMED here and resolved by the

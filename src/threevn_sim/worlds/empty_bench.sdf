@@ -23,12 +23,20 @@
             name="gz::sim::systems::UserCommands"/>
     <plugin filename="gz-sim-scene-broadcaster-system"
             name="gz::sim::systems::SceneBroadcaster"/>
-    <!-- Required for ros_gz_bridge to see /clock and for controllers to
-         run on simulation time. -->
-    <plugin filename="gz-sim-sensors-system"
-            name="gz::sim::systems::Sensors">
-      <render_engine>ogre2</render_engine>
-    </plugin>
+    <!--
+      NO gz-sim-sensors-system, deliberately, since 2026-11-30. That
+      system renders cameras; this is the world the simulator tests run
+      in, and nothing in it reads a picture. With the SO-101's overhead
+      camera rendering here (upstream's full-resolution meshes, shadows
+      on, no GPU) the real-time factor fell from about 0.9 to 0.12-0.25,
+      under the 0.3 the test suite accepts. A robot's camera is in its
+      description everywhere; a world decides whether to pay to render
+      it. so101_bench, bench_with_target and grasp_bench do. See
+      docs/decisions/0006-so101-overhead-camera.md.
+
+      /clock does not come from here: the simulator publishes it with or
+      without this system, and the bridge carries it the same.
+    -->
 
     <!--
       The IMU system, which is what actually simulates a <sensor

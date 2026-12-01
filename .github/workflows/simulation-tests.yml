@@ -21,6 +21,12 @@ on:
       - '.github/workflows/simulation-tests.yml'
   workflow_dispatch:
 
+# Read-only by default. Nothing here writes to the repository, and a
+# workflow that runs PR code should not hold a token that could, whatever
+# the repository-wide default happens to be.
+permissions:
+  contents: read
+
 concurrency:
   group: sim-${{ github.ref }}
   cancel-in-progress: true
@@ -32,7 +38,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Build the CI image
         run: |
@@ -69,6 +75,11 @@ jobs:
       - name: End-to-end acceptance run with report
         # The full sequence from spec section 50, with the dashboard
         # running so the report can name the build that produced it.
+        # Ref and commit go through env rather than being spliced into
+        # the script, where a ref name would be parsed as shell.
+        env:
+          THREEVN_GIT_COMMIT: ${{ github.sha }}
+          THREEVN_GIT_BRANCH: ${{ github.ref_name }}
         run: |
           mkdir -p artifacts
           docker run --rm \
@@ -76,8 +87,8 @@ jobs:
             -e LIBGL_ALWAYS_SOFTWARE=1 \
             -e GALLIUM_DRIVER=llvmpipe \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
-            -e THREEVN_GIT_COMMIT=${{ github.sha }} \
-            -e THREEVN_GIT_BRANCH=${{ github.ref_name }} \
+            -e THREEVN_GIT_COMMIT \
+            -e THREEVN_GIT_BRANCH \
             -e THREEVN_TARGET=gz \
             -v "$PWD/src:/ws/src" \
             -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
@@ -107,7 +118,7 @@ jobs:
             cat artifacts/acceptance.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: acceptance-report

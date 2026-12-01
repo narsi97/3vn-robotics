@@ -71,7 +71,24 @@ public:
     bool answering = true;
     /// Held still from outside. It pushes, reports the load, and does not move.
     bool blocked = false;
+    /// Moved from outside while limp: a hand on a leader arm. The shaft
+    /// swings about where it started by `hand_amplitude` counts, once
+    /// every `hand_period` seconds. Zero amplitude is no hand. With
+    /// torque on, the servo's own drive wins, as it would against a
+    /// hand that is only resting on it.
+    double hand_amplitude = 0.0;
+    double hand_period = 4.0;
+    double hand_centre = kCentreCount;
   };
+
+  /// Put a hand on a servo: from now on, while it is limp, it is moved.
+  void moveByHand(uint8_t id, double amplitude, double period)
+  {
+    Servo & servo = servos_.at(id);
+    servo.hand_amplitude = amplitude;
+    servo.hand_period = period;
+    servo.hand_centre = servo.position;
+  }
 
   void addServo(uint8_t id, int position = kCentreCount)
   {
@@ -117,13 +134,20 @@ public:
     if (seconds <= 0.0) {
       return;
     }
+    time_ += seconds;
     for (auto & entry : servos_) {
       Servo & servo = entry.second;
       const double goal = readWord(servo, reg::kGoalPosition);
       const double error = goal - servo.position;
       int load = 0;
       servo.velocity = 0.0;
-      if (servo.table[reg::kTorqueEnable] != 0 && std::fabs(error) > 1e-9) {
+      if (servo.table[reg::kTorqueEnable] == 0 && servo.hand_amplitude != 0.0) {
+        const double before = servo.position;
+        const double phase = 2.0 * kPi * time_ / servo.hand_period;
+        servo.position = std::fmin(
+          kMaxCount, std::fmax(0.0, servo.hand_centre + servo.hand_amplitude * std::sin(phase)));
+        servo.velocity = (servo.position - before) / seconds;
+      } else if (servo.table[reg::kTorqueEnable] != 0 && std::fabs(error) > 1e-9) {
         if (servo.blocked) {
           // Stalled against something: full effort, no motion.
           load = error > 0 ? 1000 : -1000;
@@ -296,6 +320,7 @@ private:
   StatusParser parser_;
   bool corrupt_next_ = false;
   std::size_t instructions_seen_ = 0;
+  double time_ = 0.0;
 };
 
 }  // namespace feetech

@@ -222,6 +222,10 @@ translate:
   - term: execution target
   - term: hidden assumption
   - term: structural guard
+  - term: back-projection
+    because: >-
+      Explain as turning a pixel back into a ray, then a point; keep the
+      English once, it is what the literature calls it.
   - term: independent oracle
   - term: control case
   - term: discriminating metric

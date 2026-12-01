@@ -8,6 +8,80 @@ make workspace PROFILE=threevn_arm_v1 PITCH=90   # side-on
 Written after adding inverse kinematics, because solving the IK is what
 made the arm's real limits measurable instead of assumed.
 
+## The SO-101's grasp
+
+```bash
+make sim WORLD=so101_bench    # the arm and a 35 mm, 20 g cube
+make grasp                    # scripts/verify_so101_grasp.py
+```
+
+The SO-101 picks the cube up, and the verifier proves it from both sides,
+with a control. Run on 2026-11-30:
+
+```
+  GRASP the cube
+    at (200, 80, 18) mm in base_link
+    jaw stopped at +0.292 rad (+16.7 deg)  -> holding=True
+    cube rose +58 mm                 -> lifted=True
+
+  CONTROL: grasp empty air
+    at (205, -67, 18) mm in base_link
+    jaw stopped at +0.001 rad (+0.0 deg)  -> holding=False
+    cube rose +0 mm                 -> lifted=False
+
+  ok    grasped, lifted, and the control did not false-positive
+```
+
+The same three questions as the 3VN Arm 1's verifier below, on an arm
+with one moving jaw. What it took, in the order it was found:
+
+- **Mesh jaws.** As boxes, the jaw closed to 0.001 rad and the cube did
+  not rise: the fixed jaw's bounding box is 65 x 52 x 105 mm and fills
+  the gap. The profile now keeps upstream's meshes on `gripper_link` and
+  `moving_jaw_so101_v1_link` (`description.collision.links`); every
+  other link stays a box.
+- **The pinch, not the tool frame.** `gripper_frame_link` is the fixed
+  jaw's tip. Read from upstream's meshes, the fixed jaw's inner face is
+  about 2 mm to the tool frame's +x near the tip, and the moving jaw
+  closes from -x, so the cube's centre goes 19.5 mm along -x, and 5.5 mm
+  back from the tip so the fingertips clear the bench.
+- **Down and up along the tool, not the cube.** The first version moved
+  the cube's centre vertically, so the fixed jaw swept 2 cm sideways
+  through the cube on the way down; the arm pressed on it and stopped
+  3 cm high with the shoulder 10 degrees short.
+- **A stall the controller could see.** Closed on the cube at its 1.3 N.m
+  limit, the jaw trembled at 0.003 to 0.024 rad/s where the meshes touch,
+  never under the default 0.001 rad/s, so the close never reported.
+  so101_controllers.yaml now says 0.05 rad/s for 0.5 s.
+- **Holding as a share of travel.** A tenth of the jaw's travel, 0.14
+  rad. The cube stops the jaw at 0.29; empty air lets it reach 0.00. The
+  3VN arm's 4 mm threshold would have been 0.004 rad here, inside the
+  noise of a jaw that is closed on nothing.
+
+The verifier turns the cube square to the jaws, because with the jaw
+pointing down the wrist roll is free and the solver's answer decides
+which way they face. Finding the cube's orientation is the camera's job,
+and not done yet.
+
+### What the meshes cost
+
+Real-time factor, simulated seconds per wall second over 30 s, in
+`empty_bench` (which renders nothing), with another container using
+2.5 to 3 CPUs throughout, so the absolute numbers are low and only the
+comparisons mean anything:
+
+| | real-time factor |
+|---|---|
+| arm still, jaws as meshes (3 runs, alternated with the next row) | 0.41, 0.41, 0.40 |
+| arm still, jaws as boxes | 0.38, 0.41, 0.42 |
+| mesh jaws holding the cube up (2 runs) | 0.16, 0.17 |
+| the same pose a moment later, cube dropped | 0.42, 0.45 |
+
+Moving freely, the meshes cost nothing the noise lets through. Squeezing
+the cube, they cost most of the simulation's speed: about a 2.5x
+slowdown, for as long as the contact lasts. That is the case for meshes
+only where a grasp needs them, and boxes everywhere else.
+
 ## The solver
 
 `kinematics.py` gained `inverse_kinematics`. The arm is a turntable

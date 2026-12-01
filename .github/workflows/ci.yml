@@ -15,6 +15,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Read-only by default. Nothing here writes to the repository, and a
+# workflow that runs PR code should not hold a token that could, whatever
+# the repository-wide default happens to be.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -27,8 +33,8 @@ jobs:
     name: fleet view (Go)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
           cache-dependency-path: vps/fleet/go.sum
@@ -82,8 +88,8 @@ jobs:
     name: course curriculum
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: Validate and render the course
@@ -108,7 +114,7 @@ jobs:
             runner: ubuntu-24.04-arm
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Build the CI image
         run: |
@@ -205,7 +211,7 @@ jobs:
       # the verdict. Storage is an account-wide quota shared with every
       # other private repo, and one of them filling it must not turn a
       # green build here red.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: matrix.arch == 'amd64'
         continue-on-error: true
         with:
@@ -216,15 +222,15 @@ jobs:
     name: parametric CAD
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       # The CAD stage carries ~772 MB of OpenCascade and takes about ten
       # minutes to install from scratch. Cached, it is seconds - and
       # without the cache this job would add ten minutes to every push,
       # which is how a job gets deleted rather than fixed.
       - name: Build the CAD image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: docker/Dockerfile
@@ -260,7 +266,7 @@ jobs:
       # Same as expanded-urdf: generating the parts was the check, keeping
       # a copy is a courtesy that must not fail the job when the shared
       # artifact quota is full.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         continue-on-error: true
         with:
           name: printable-parts

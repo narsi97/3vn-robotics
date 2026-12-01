@@ -22,9 +22,11 @@ on:
         type: boolean
         default: true
 
+# Read-only by default. Only the job that publishes the release gets
+# contents: write, so the tag check and anything added later do not run
+# holding a token that can rewrite the repository.
 permissions:
-  contents: write
-  packages: read
+  contents: read
 
 jobs:
   verify:
@@ -33,7 +35,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: The tag and VERSION must agree
         id: check
@@ -59,8 +61,11 @@ jobs:
     name: build the release manifest
     runs-on: ubuntu-24.04
     needs: verify
+    permissions:
+      contents: write
+      packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Collect every version a robot can be asked about
         id: collect
@@ -133,9 +138,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Write the manifest
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           cat > RELEASE_MANIFEST.md <<MANIFEST
-          # 3VN Robotics ${{ github.ref_name }}
+          # 3VN Robotics $TAG
 
           Every version a deployed robot can be asked about, and the exact
           artifacts this release consists of.
@@ -195,7 +202,7 @@ jobs:
           MANIFEST
           cat RELEASE_MANIFEST.md
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-manifest
           path: RELEASE_MANIFEST.md
@@ -204,8 +211,11 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
+          # Through env, not spliced into the script: a tag name is
+          # user-chosen text and would otherwise be parsed as shell.
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "${{ github.ref_name }}" \
-            --title "3VN Robotics ${{ github.ref_name }}" \
+          gh release create "$TAG" \
+            --title "3VN Robotics $TAG" \
             --notes-file RELEASE_MANIFEST.md \
             --verify-tag

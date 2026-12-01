@@ -627,3 +627,72 @@ keep their edges. three.js has a function for that, `toCreasedNormals`,
 and it took **50 s** on these meshes, measured: CAD exports fan dozens of
 thin triangles round one vertex. The lab's own version, over typed
 arrays and a vertex-to-face index, takes 0.4 s.
+
+## The lab's debugger
+
+The **Code** panel is on every simulation whose arm can be moved: the home
+and stage pages, the lessons and the Lab page. After a jog, home, pose or
+jaw command it shows the path that command takes through the repository
+(`course/traces.yaml`). **Step through it** walks that path: the line
+halted on, the variables set so far in that function, and the functions
+before and after. With **Debug: pause before the arm moves** ticked, the
+command is held until the walk reaches its end or **Continue** is pressed.
+While held, nothing changes, the arm's targets included, so a real arm
+that follows the sim is not sent it either. Anything else that moves the
+arm (a slider, a replay, game mode, a leader arm) drops the held command.
+
+It is a walk along the path with the model's values, not a debugger
+attached to running code, and the panel says so. Only those four actions
+are traced: sliders, game mode, record and replay, and the sorting prompt
+are not.
+
+Each span lists its `stops`: `at` (text on exactly one line of the
+snippet, or `make course-check` fails), `vars` (what the code's variables
+hold once the line has run) and `when: clamped` for a branch only taken
+then.
+
+## Build guides: wiring and assembly
+
+A robot can carry a wiring and assembly guide,
+`course/assembly/<profile>.yaml`, named after the course robot's profile.
+The builder (`scripts/build_assembly.py`) makes `build.html` (status,
+steps, parts, wiring) and one `build-<step>.html` per step, and links
+them from the course map. A robot without the file has no such pages.
+Nothing in the schema is about one arm.
+
+| Key | What it holds |
+|---|---|
+| `parts` | `id`, `name`, `kind` (printed, servo, fastener, electronic, cable, tool), `qty`; optional `file`, `model`, `notes`, `ports`. Each servo is its own part, with `bus_id` and `joint` |
+| `ports` | `id`, `kind` (power, data, bus, signal); a power source states `volts`, an input `accepts: [lowest, highest]` |
+| `connections` | `from` and `to` as `part.port`, and the `cable` part used |
+| `steps` | `id`, `group` (prepare, assemble, wire, calibrate), `title`, `summary`, `do`, `check`, `uses`, `tools`, `connects`, `sets_ids`, `fits`, `unclear`, `warnings`, `source`, `verified` |
+| `questions` | what nobody may guess: `title`, `detail`, `settled_by` |
+
+`make course-check` refuses the file when:
+
+- an entry has a key the schema does not know, which also catches a value
+  with a comma left unquoted inside braces;
+- the parts list and the steps disagree on any quantity, or a cable count
+  disagrees with the wiring;
+- a port holds two wires, a wire joins two kinds of port, or no step makes
+  a connection;
+- the servo bus has a gap or a branch, two servos share an id, or an id
+  disagrees with the robot's profile;
+- a servo on a bus is fitted before a step sets its id;
+- a supply gives a voltage the controller, or a servo further down the
+  bus, does not accept;
+- a step that needs power is not on hold while the voltage is unresolved,
+  or a step on hold carries anything to follow;
+- a step says `verified: built` without a dated note from whoever built it.
+
+It then runs `scripts/test_assembly.py`, which breaks the real file one
+way at a time and expects each break to be refused.
+
+**On hold.** An unanswered question goes in `questions`, with
+`volts: unresolved` or `accepts: unresolved` on the ports it affects. A
+step that depends on it takes `hold: <question>` and is published with the
+question and no instructions. To settle it, put in the numbers, delete the
+question, and write the held steps.
+
+The wiring diagram shows what connects to what. It is not an electrical
+simulation and does not show cable routing, and the page says so.

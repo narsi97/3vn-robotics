@@ -733,6 +733,38 @@ def extract(root, file, symbol):
             'code': '\n'.join(body[:MAX_SNIPPET_LINES]), 'cut': cut}
 
 
+def stop_lines(snippet, at):
+    """The snippet's line numbers that hold `at`: a stop needs exactly one."""
+    return [snippet['start'] + i for i, line in enumerate(snippet['code'].split('\n')) if at in line]
+
+
+def check_stops(where, stops, snippet):
+    """
+    Problems with a span's `stops:`, the lines the debugger halts on. They
+    are found by their text, so code that moves keeps its stops and code
+    that changes under one fails here.
+    """
+    if not isinstance(stops, list) or not stops:
+        return [f'{where} has no `stops`, the lines the debugger halts on']
+    errors = []
+    for stop in stops:
+        if not isinstance(stop, dict) or not isinstance(stop.get('at'), str) or not stop['at']:
+            errors.append(f'{where}: each stop has `at`, a piece of one line')
+            continue
+        extra = set(stop) - {'at', 'vars', 'when'}
+        if extra:
+            errors.append(f'{where}: stop {stop["at"]!r} has unknown {", ".join(sorted(map(str, extra)))}')
+        shown = stop.get('vars', {})
+        if not isinstance(shown, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in shown.items()):
+            errors.append(f'{where}: stop {stop["at"]!r}: `vars` maps a name to text')
+        found = stop_lines(snippet, stop['at'])
+        if len(found) != 1:
+            errors.append(f'{where}: stop {stop["at"]!r} is on {len(found)} lines of '
+                          f'`{snippet["symbol"]}`, and must be on exactly one')
+    return errors
+
+
 def validate_traces(root, traces, facts):
     """Every problem with course/traces.yaml: shape, and every symbol found."""
     if traces is None:
@@ -772,9 +804,12 @@ def validate_traces(root, traces, facts):
             if isinstance(span.get('file'), str) and isinstance(span.get('symbol'), str) \
                     and place(f'{where}: trace {tid} span {i}', span['file']):
                 try:
-                    extract(root, span['file'], span['symbol'])
+                    found = extract(root, span['file'], span['symbol'])
                 except ValueError as error:
                     errors.append(f'{where}: trace {tid} span {i}: {error}')
+                else:
+                    errors.extend(check_stops(f'{where}: trace {tid} span {i}',
+                                              span.get('stops'), found))
     for tid, test in (traces.get('tests') or {}).items():
         twhere = f'{where}: test {tid!r}'
         if not isinstance(test, dict):
@@ -846,9 +881,13 @@ def code_json(root, traces):
     out = {'repository': traces.get('repository', ''), 'commit': commit,
            'traces': {}, 'tests': {}}
     for tid, trace in (traces.get('traces') or {}).items():
-        out['traces'][tid] = {'title': trace['title'], 'spans': [
-            dict(extract(root, s['file'], s['symbol']), layer=s['layer'], note=s['note'])
-            for s in trace['spans']]}
+        spans = []
+        for span in trace['spans']:
+            found = extract(root, span['file'], span['symbol'])
+            stops = [{'line': stop_lines(found, stop['at'])[0], 'vars': stop.get('vars', {}),
+                      'when': stop.get('when', '')} for stop in span['stops']]
+            spans.append(dict(found, layer=span['layer'], note=span['note'], stops=stops))
+        out['traces'][tid] = {'title': trace['title'], 'spans': spans}
     for tid, test in (traces.get('tests') or {}).items():
         out['tests'][tid] = dict(extract(root, test['file'], test['symbol']), title=test['title'],
                                  note=test['note'], check=test['check'])
@@ -1302,6 +1341,13 @@ span.jname { cursor: default; }
   box-shadow: 0 0 0 1px var(--accent) inset; }
 .stage-cards a { font-size: 13px; padding: 0 14px 10px 48px; }
 html:not(.js) .stage-card { cursor: default; }
+/* Home page: six stages as a 3 x 2 grid of titles, inside the course card. */
+.stage-cards.compact { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 6px 0 0; }
+.stage-cards.compact .stage-card { padding: 10px 12px 2px 42px; }
+.stage-cards.compact .stage-card .n { left: 12px; top: 10px; }
+.stage-cards.compact .stage-card b { font-size: 15px; }
+.stage-cards.compact a { padding: 0 12px 8px 42px; font-size: 12.5px; }
+@media (max-width: 599px) { .stage-cards.compact { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 599px) {
   /* On a phone the cards are a list to pick from: two to a row, titles only. */
   .stage-cards { grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -1335,6 +1381,45 @@ html:not(.js) .stage-card { cursor: default; }
 .trace-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; }
 .trace-head b { font: 600 14.5px/1.3 var(--serif); }
 .trace-head span { color: var(--dim); font: 11px/1.4 var(--mono); }
+.dbg-toggle { display: flex; gap: 7px; align-items: center; margin: 0 0 8px; font-weight: 600;
+              font-size: 13px; cursor: pointer; }
+.dbg-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.dbg-bar button, button.dbg-open { font: 600 12.5px/1 var(--sans, inherit); padding: 7px 11px;
+              border-radius: 999px; border: 1px solid var(--line); background: var(--sunken);
+              color: var(--ink); cursor: pointer; }
+.dbg-bar button.go { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.dbg-bar button:disabled { opacity: .45; cursor: default; }
+.dbg-state { margin: 0 0 8px; font-size: 13px; padding: 6px 10px; border-radius: 8px;
+             border: 1px solid var(--line); }
+.dbg-state.paused { border-color: #c98a1b; background: color-mix(in srgb, #c98a1b 12%, transparent); }
+.dbg-code { margin: 0 0 8px; padding: 6px 0; overflow-x: auto; border: 1px solid var(--line);
+            border-radius: 8px; background: var(--bg); font: 11.5px/1.65 var(--mono); }
+.dbg-code span.row { display: block; white-space: pre; padding: 0 10px 0 0; width: max-content;
+                     min-width: 100%; box-sizing: border-box; }
+.dbg-code .ln { display: inline-block; width: 4.2em; padding-right: 10px; text-align: right;
+                color: var(--dim); user-select: none; }
+.dbg-code span.row.cur { background: color-mix(in srgb, #f2c14e 28%, transparent); }
+.dbg-code span.row.cur .ln::before { content: "\\25B6 "; color: #c98a1b; }
+.dbg-vars { display: table; width: 100%; border-collapse: collapse; font: 11.5px/1.5 var(--mono); margin: 0 0 10px; }
+.dbg-vars th, .dbg-vars td { text-align: left; vertical-align: top; padding: 3px 8px 3px 0;
+                             border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.dbg-vars th { font: 600 11.5px/1.5 var(--mono); color: var(--violet); text-transform: none;
+               letter-spacing: 0; }
+.dbg-vars tr.new td, .dbg-vars tr.new th { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.dbg-path { list-style: none; margin: 0 0 8px; padding: 0; }
+.dbg-path li { margin: 2px 0; }
+.dbg-path button { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer;
+                   padding: 4px 8px; border-radius: 7px; font: 12px/1.45 var(--mono); color: var(--dim);
+                   border-left: 3px solid var(--line); overflow-wrap: anywhere; }
+.dbg-path button:hover { background: var(--sunken); }
+.dbg-path button:focus-visible { outline: 2px solid var(--accent); }
+.dbg-path button[aria-current="step"] { color: var(--ink); border-left-color: #c98a1b;
+                                        background: var(--sunken); }
+.dbg-path button:disabled { cursor: default; opacity: .55; }
+/* The panel's body is a flex column in places: code and variables keep
+   their height, and the panel scrolls, rather than squashing them. */
+.dbg-code, .dbg-vars, .dbg-bar, .dbg-state, .dbg-path { flex: none; }
+#lab:not(.inline).debugging .lab-col:has(#p-code:not([hidden])) { width: min(520px, 46vw); }
 .spans { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid
          color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .spans > li { position: relative; margin: 0 0 10px; }
@@ -1383,6 +1468,31 @@ pre.code .ln { color: #6b7690; display: inline-block; min-width: 3.2em; user-sel
 #lab.inline .lab-hint { left: 10px; right: auto; }
 @media (max-width: 480px) { #lab.inline .lab-dock button span { display: none; } }
 #lab.inline .lab-col .panel + .panel, #lab.inline .lab-col.right { border-top: 1px solid var(--line); }
+/* A front page's simulation with room to spare: the view on the left, and
+   the prompt, the tool bar and the open panel in a column on its right,
+   rather than stacked under it. The block's own width decides, so a
+   narrow column keeps the stacked layout whatever the window. */
+.stage-sim { container-type: inline-size; }
+@container (min-width: 860px) {
+  #lab.inline { display: grid; grid-template-columns: minmax(0, 1fr) 320px;
+                grid-template-rows: repeat(4, auto) 1fr; align-items: start; }
+  #lab.inline > * { grid-column: 2; min-width: 0; }
+  #lab.inline > .lab-stage { grid-column: 1; grid-row: 1 / -1; align-self: stretch;
+                             aspect-ratio: 16 / 11; max-height: 78vh;
+                             border-right: 1px solid var(--line); }
+  #lab.inline .sort-prompt { border-top: 0; border-bottom: 1px solid var(--line); }
+  #lab.inline .sort-prompt form, #lab.inline .sort-prompt .plan,
+  #lab.inline .sort-prompt .row { max-width: none; }
+  #lab.inline .lab-dock { border-top: 0; }
+  #lab.inline .lab-dock .sep { display: none; }
+  #lab.inline .lab-col .panel .body { font-size: 14px; }
+  #lab.inline .panel { max-height: none; }
+  /* Stepping needs room for code: half the width, and the panel scrolls in
+     itself so the view beside it does not grow a gap under it. */
+  #lab.inline.debugging { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  #lab.inline.debugging #p-code { max-height: 620px; }
+  #lab.inline.debugging #p-code .body { overflow-y: auto; min-height: 0; }
+}
 .labintro { margin-bottom: 0; }
 .labintro + .labnote { margin-top: 4px; }
 """
@@ -1421,7 +1531,10 @@ ICONS = {
     'rec': '<circle cx="12" cy="12" r="6"/>',
     'play': '<path d="M8 5l11 7-11 7z"/>',
     'view': '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/>',
-    'camera': '<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
+    # A video camera turned to look straight down: the overhead camera.
+    # Solid, like the usual video-camera glyph; outlined it reads as a monitor.
+    'camera': '<g fill="currentColor"><rect x="6.5" y="2" width="11" height="12.5" rx="2.4"/>'
+              '<path d="M10.5 16.5h3l4.5 5.5H6z"/></g>',
     'code': '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
     'keys': '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
     'arm': '<path d="M9 3v6M15 3v6M7 9h10v3a5 5 0 0 1-10 0z"/><path d="M12 17v4"/>',
@@ -1463,7 +1576,12 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
     panes = [p for p in INSPECTOR if p in have]
     # The code a lesson shows (its `lab: code:`), or on the Lab page every
     # trace: '*'. Rendered by lab.js from lab.json.
-    code_ids = ((lab_tasks or {}).get('code') or []) if inline_mode else ['*']
+    code_ids = ['*']
+    if inline_mode:
+        # A lesson's own tests, and every trace wherever the arm can be
+        # moved: the debugger is for whatever the reader just did.
+        listed = (lab_tasks or {}).get('code') or []
+        code_ids = (['*'] if have & {'sliders', 'teleop'} else []) + listed
     joints_panel = model and have & {'sliders', 'teleop'}
     # The real arm: the Lab page only, never a lesson, and only a robot
     # whose profile names its bus servos and their bus.
@@ -1760,11 +1878,17 @@ def stage_sim(stage, scene, meta, model, esc, inline, name):
                        scene=features, about=about))
 
 
-def front_block(view, meta, model, esc, inline, lab_href, lessons, name, stage_href=''):
+def front_block(view, meta, model, esc, inline, lab_href, lessons, name, stage_href='',
+                compact=False):
     """
     The simulation on a front page, with a card per stage under it. A card
     swaps in that stage's finished scene (lab.js, from the <template>s
     here); the last stage's is shown first.
+
+    `compact` is for the site's home page, where the block sits inside the
+    course's card: no heading or introduction of its own, and each stage
+    card is its number and title only (the caption shows over the view
+    once the stage is picked).
     """
     robot = esc(meta['robot']['name'])
     path = [st for st in view if st.get('kind') != 'track']
@@ -1779,16 +1903,22 @@ def front_block(view, meta, model, esc, inline, lab_href, lessons, name, stage_h
             f'<li><button class="stage-card" data-stage="{esc(st["id"])}" '
             f'aria-pressed="{str(here).lower()}" aria-controls="stage-sim">'
             f'<span class="n">{st["number"]:02d}</span><b>{esc(st["title"])}</b>'
-            f'<span>{inline(finished[st["id"]][1])}</span></button>'
+            + ('' if compact else f'<span>{inline(finished[st["id"]][1])}</span>')
+            + '</button>'
             f'<a href="{stage_href}stage-{esc(st["id"])}.html">Open {name(st).lower()} &rarr;</a></li>')
-    return (f'<h2>Drive the {robot} in your browser</h2>'
+    head = ('' if compact else
+            f'<h2>Drive the {robot} in your browser</h2>'
             f'<p>The real arm\'s meshes, joints and limits, here on the page, as each stage '
             f'leaves it: pick a stage below. Nothing to install. '
             f'<a href="{lab_href}">The Lab page</a> has {lessons} lessons\' tasks, checked '
-            f'as you go.</p>'
-            f'<div class="stage-sim" id="stage-sim">'
+            f'as you go.</p>')
+    cls = 'stage-cards compact' if compact else 'stage-cards'
+    return (head + f'<div class="stage-sim" id="stage-sim">'
             + stage_sim(shown, finished[shown['id']], meta, model, esc, inline, name)
-            + '</div><ol class="stage-cards" aria-label="Show the arm as a stage leaves it">'
+            + '</div>'
+            + (f'<p class="pick">Pick a stage to see the {robot} as it leaves it.</p>'
+               if compact else '')
+            + f'<ol class="{cls}" aria-label="Show the arm as a stage leaves it">'
             + ''.join(cards) + '</ol>' + ''.join(templates))
 
 

@@ -65,7 +65,7 @@ while read -r path want; do
     continue
   fi
   echo "  fetching three@$VERSION/$path"
-  curl -fsSL "$BASE/$path" -o "$OUT/$name.part"
+  curl -fsSL --proto =https --tlsv1.2 "$BASE/$path" -o "$OUT/$name.part"
   got="$(sha256 "$OUT/$name.part")"
   if [ "${THREE_TOFU:-0}" = 1 ]; then
     echo "    $path $got"

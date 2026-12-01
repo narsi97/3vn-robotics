@@ -73,11 +73,14 @@ Three constraints come from where this is served -- behind the shared
   * Nothing NEEDS JavaScript. The enforced CSP is `script-src 'self'`
     with no 'unsafe-inline', so an inline <script> is dead on arrival.
     Folding (self-check answers, the side map) is <details>; the phone
-    Menu is a checkbox. Two same-origin files: nav.js (NAV_JS) makes the
+    Menu is a checkbox. Three same-origin files: nav.js (NAV_JS) makes the
     Course and Reference tabs remember the page last read in each; with
     it blocked they are plain links to each half's front page. theme.js
     (THEME_JS) runs the header's Auto / Light / Dark switch; with it
     blocked the switch is hidden and the system setting decides.
+    account.js (ACCOUNT_JS) shows Sign in with Google, and keeps lab
+    progress in the learner's account, only where vps/learner answers at
+    api/ on the same origin; blocked or absent, the course is unchanged.
     Styles are inline because `style-src` does allow 'unsafe-inline'.
     The one page that does need it is the LAB (build_lab.py): a 3D view
     of the robot cannot be drawn without a script. It is a module served
@@ -92,6 +95,7 @@ Three constraints come from where this is served -- behind the shared
 import argparse
 import datetime
 import html as htmllib
+import html.parser as htmlparser
 import os
 import pathlib
 import re
@@ -102,6 +106,7 @@ import urllib.parse
 
 import yaml
 
+import build_assembly
 import build_lab
 
 #: The reading order for the reference section. Anything in docs/ not
@@ -387,7 +392,34 @@ details > div { padding-bottom: 10px; }
 .robot h2 a:hover { color: var(--accent); }
 .robot .price { margin: 0 0 10px; align-self: flex-start; }
 .robot p { font-size: 15px; margin: 0 0 12px; }
-.robot .go { margin: auto 0 0; padding-top: 14px; font-size: 14.5px; }
+.robot p.go { margin: auto 0 0; padding-top: 14px; font-size: 14.5px; }
+/* Home page: one course, the whole width. A small drawing beside the
+   facts, the simulation and its stages under them, then the way in. */
+.course-card { margin: 26px 0 8px; }
+/* On a wide window the course card, the simulation in it, takes more of
+   the width than the text column, centred on it. */
+@media (min-width: 1100px) {
+  .course-card { width: min(1180px, 100vw - 64px);
+                 margin-left: calc(50% - min(590px, 50vw - 32px)); }
+}
+.course-head { display: grid; grid-template-columns: 170px minmax(0, 1fr); align-items: center;
+               border-bottom: 1px solid var(--line); }
+.course-head .art { padding: 10px 14px 2px; border-bottom: 0; border-right: 1px solid var(--line);
+                    height: 100%; box-sizing: border-box; display: flex; align-items: center; }
+.course-head .body { padding: 14px 20px; }
+.course-head .stage-facts { margin: 0; }
+.course-head .meter { max-width: 320px; margin-top: 6px; }
+.course-lab { padding: 4px 20px 0; }
+.course-lab .pick { color: var(--dim); font-size: 14px; margin: 14px 0 0; }
+.course-card p.go { padding: 16px 20px 18px; margin: 0; }
+.course-card p.go a:not(.button) { margin-right: 16px; }
+@media (max-width: 599px) {
+  .course-head { grid-template-columns: 110px minmax(0, 1fr); }
+  .course-head .body { padding: 12px 14px; }
+  .course-head h2 { font-size: 21px; }
+  .course-lab { padding: 4px 12px 0; }
+  .course-card p.go { padding: 14px 12px 16px; }
+}
 ul.teach { margin: 4px 0 4px; padding: 0 0 0 18px; color: var(--dim); font-size: 14px; }
 ul.teach li { color: var(--dim); margin: 3px 0; }
 ul.teach li::marker { color: var(--teal); }
@@ -412,6 +444,11 @@ ol.anatomy li::before {
   font: 600 13px/1.7 var(--mono); color: var(--violet);
 }
 ol.anatomy b { display: block; color: var(--ink); font: 600 16px/1.4 var(--serif); }
+ol.anatomy.six { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+ol.anatomy.six li { font-size: 13.5px; padding: 10px 12px 10px 42px; }
+ol.anatomy.six li::before { left: 12px; top: 10px; }
+ol.anatomy.six b { font-size: 15px; }
+@media (max-width: 599px) { ol.anatomy.six { grid-template-columns: 1fr 1fr; } }
 
 /* --- the ladder --- */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -629,6 +666,39 @@ details.picker ~ .theme { margin-left: 0; }  /* the picker already pushed right 
                                box-shadow: inset 0 0 0 1px var(--line); }
 .theme input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+/* --- the account: Sign in with Google, or the learner's menu ---
+   Shown only by account.js, and only where the learner service answers. */
+.account[hidden] { display: none; }
+.account { position: relative; margin-left: 8px; display: inline-flex; }
+.account .signin { display: inline-flex; align-items: center; height: var(--control); padding: 0 14px;
+                   border: 1px solid var(--line); border-radius: 999px; background: var(--panel);
+                   color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none;
+                   white-space: nowrap; }
+.account .signin:hover { border-color: var(--accent); }
+.account .signin .short { display: none; }
+.account details.acct { border: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
+.account details.acct > summary::before { content: none; }
+.account details.acct[open] > summary { border-bottom: 1px solid var(--line); margin: 0; }
+.account details.acct > div { padding-bottom: 12px; }
+.account details.acct > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center;
+                   gap: 8px; height: var(--control); padding: 0 12px 0 4px; border: 1px solid var(--line);
+                   border-radius: 999px; background: var(--panel); font-size: 14px; color: var(--ink); }
+.account details.acct > summary::-webkit-details-marker { display: none; }
+.account .avatar { display: grid; place-items: center; width: calc(var(--control) - 10px);
+                   height: calc(var(--control) - 10px); border-radius: 50%; background: var(--accent);
+                   color: var(--bg); font-weight: 700; font-size: 13px; }
+.account .acct-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: 260px;
+                      padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
+                      background: var(--panel); box-shadow: 0 10px 30px rgb(0 0 0 / .25); font-size: 14px; }
+.account .acct-menu p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.account .acct-menu .sub { color: var(--dim); font-size: 13px; }
+.account .acct-menu button { font: inherit; font-weight: 600; margin: 6px 12px 0 0; padding: 5px 12px;
+                             border-radius: 999px; border: 1px solid var(--line); background: var(--sunken);
+                             color: var(--ink); cursor: pointer; }
+.account .acct-menu a { font-size: 13px; }
+button.danger { font: inherit; font-weight: 600; padding: 7px 14px; border-radius: 999px; cursor: pointer;
+                border: 1px solid #d1453b; background: transparent; color: #d1453b; }
+
 .frame { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 0 40px;
          align-items: start; }
 .frame > main { min-width: 0; max-width: 820px; }
@@ -700,8 +770,12 @@ h2[id] { scroll-margin-top: 16px; }
      then the tabs and the robot. A page without Menu or a robot leaves
      its cell empty rather than letting the rest move up. */
   header.site .wrap { display: grid; gap: 10px 12px; align-items: center;
-                      grid-template-columns: auto minmax(0, 1fr) auto;
-                      grid-template-areas: "brand theme menu" "tabs picker picker"; }
+                      grid-template-columns: auto minmax(0, 1fr) auto auto;
+                      grid-template-areas: "brand theme account menu" "tabs picker picker picker"; }
+  .account { grid-area: account; margin-left: 0; }
+  .account .signin .long, .account .who { display: none; }
+  .account .signin .short { display: inline; }
+  .account details.acct > summary { padding: 0 4px; }
   .brand { grid-area: brand; min-height: var(--control); }
   .theme { grid-area: theme; justify-self: end; }
   nav.tabs { grid-area: tabs; }
@@ -836,20 +910,22 @@ PAGE = """<!DOCTYPE html>
 <title>{title} — 3VN Robotics</title>
 <style>{style}</style>
 <script src="{theme_js}"></script>
-<script src="{script}" defer></script>{module}{head_extra}
+<script src="{script}" defer></script>
+<script src="{account_js}" defer></script>{module}{head_extra}
 </head>
 <body{body_class}>
 {toggle}<header class="site"><div class="wrap wide">
   <div class="brand"><a href="{home}">{mark}3VN Robotics</a><span class="badge">preview</span></div>
   <nav class="tabs" aria-label="Site">{tabs}</nav>
-  {theme}{menu}
+  {theme}<div class="account" id="account" data-root="{root}" hidden></div>{menu}
 </div></header>
 <div class="wrap{wide}">
 {body}
 <footer class="site">
   {mark}
   <div><p>Generated from the repository's own course and documentation, including
-  the parts that do not work yet. A <a href="https://3vnsystems.com/">3VN Systems</a> project.</p>
+  the parts that do not work yet. A <a href="https://3vnsystems.com/">3VN Systems</a> project.
+  <a href="{root}privacy.html">Privacy</a>.</p>
   <p class="meta">{meta}</p></div>
 </footer>
 </div>
@@ -877,8 +953,59 @@ def render(text):
     machine with only PyYAML -- validation should not need the renderer.
     """
     import markdown
-    return markdown.markdown(
+    out = markdown.markdown(
         text, extensions=['tables', 'fenced_code', 'toc', 'sane_lists'])
+    refuse_active_html(out)
+    return out
+
+
+class _ActiveHTML(htmlparser.HTMLParser):
+    """Collects markup in rendered markdown that can act rather than show."""
+
+    #: Tags that run code, load other documents, submit data or rewrite
+    #: the page's own rules. None has a use in course prose.
+    TAGS = {'script', 'iframe', 'frame', 'frameset', 'object', 'embed',
+            'applet', 'form', 'input', 'button', 'textarea', 'select',
+            'meta', 'base', 'link', 'style'}
+    URL_ATTRS = {'href', 'src', 'action', 'formaction', 'xlink:href'}
+    SCHEMES = ('javascript:', 'vbscript:', 'data:')
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.found = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.TAGS:
+            self.found.append(f'<{tag}>')
+        for name, value in attrs:
+            if name.startswith('on'):
+                self.found.append(f'{name}= on <{tag}>')
+            elif name in self.URL_ATTRS and value and re.sub(
+                    r'[\s\x00-\x1f]', '', value).lower().startswith(self.SCHEMES):
+                self.found.append(f'{name}="{value[:30]}" on <{tag}>')
+
+    handle_startendtag = handle_starttag
+
+
+def refuse_active_html(rendered):
+    """
+    Fail the build if rendered markdown carries active markup.
+
+    Python-Markdown passes raw HTML straight through, and the course and
+    docs are open to pull requests. The site's CSP (`script-src 'self'`)
+    already blocks inline script, but not a meta refresh, a form posting
+    elsewhere, or an element whose id shadows one of the lab's own
+    controls -- and the lab can drive a real arm. Prose needs none of
+    that, so refusing it at build time costs nothing and turns a review
+    miss into a red CI run. Code samples are unaffected: inside a fence
+    the markup is escaped text, which the parser never sees as a tag.
+    """
+    parser = _ActiveHTML()
+    parser.feed(rendered)
+    parser.close()
+    if parser.found:
+        raise ValueError('markdown contains active HTML, which the site does '
+                         'not render: ' + ', '.join(sorted(set(parser.found))))
 
 
 def inline(text):
@@ -1837,6 +1964,162 @@ THEME_JS = r"""// 3VN Robotics course site: the header's Auto / Light / Dark swi
 """
 
 
+#: The header's account control, written beside the pages as account.js.
+#: The course is static and works without an account; this only shows
+#: itself when the learner service answers at api/ (deploy/README.md),
+#: so a local `make site-serve`, or a deploy without the service, shows
+#: no Sign in button at all. Signed in, the lab's progress (3vn-lab:*
+#: in localStorage) follows the learner: merged with the account's on
+#: each page, and saved when a task is ticked. Every element is built
+#: with the DOM, never innerHTML, so nothing the server sends is markup.
+ACCOUNT_JS = r"""// 3VN Robotics course site: sign in with Google, and keep lab progress
+// in the account. Hidden unless the learner service answers.
+(function () {
+  'use strict';
+  var box = document.getElementById('account');
+  if (!box || !window.fetch) return;
+  var root = box.getAttribute('data-root') || '';
+  var api = root + 'api/';
+  var PREFIX = '3vn-lab:';
+  var LESSON = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+  function el(tag, attrs, text) {
+    var e = document.createElement(tag);
+    for (var k in attrs) if (Object.prototype.hasOwnProperty.call(attrs, k)) e.setAttribute(k, attrs[k]);
+    if (text) e.textContent = text;
+    return e;
+  }
+  function call(method, path, body) {
+    var opts = { method: method, credentials: 'same-origin', cache: 'no-store',
+                 headers: { 'Accept': 'application/json' } };
+    if (method !== 'GET') opts.headers['X-3VN-Request'] = '1';
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(api + path, opts).then(function (r) {
+      var type = r.headers.get('Content-Type') || '';
+      if (type.indexOf('application/json') !== 0) throw new Error('no learner service');
+      return r.json().then(function (data) { return { ok: r.ok, status: r.status, data: data }; });
+    });
+  }
+  var store = (function () {
+    try { var s = window.localStorage; s.setItem('3vn-probe', '1'); s.removeItem('3vn-probe'); return s; }
+    catch (e) { return null; }
+  })();
+  function clean(list) {
+    var seen = {}, out = [];
+    (Array.isArray(list) ? list : []).forEach(function (i) {
+      if (Number.isInteger(i) && i >= 0 && i < 64 && !seen[i]) { seen[i] = true; out.push(i); }
+    });
+    return out.sort(function (a, b) { return a - b; });
+  }
+  function local() {
+    var out = {};
+    if (!store) return out;
+    for (var i = 0; i < store.length; i++) {
+      var key = store.key(i);
+      if (key && key.indexOf(PREFIX) === 0 && LESSON.test(key.slice(PREFIX.length))) {
+        try { out[key.slice(PREFIX.length)] = clean(JSON.parse(store.getItem(key))); } catch (e) { /* skip */ }
+      }
+    }
+    return out;
+  }
+  function same(a, b) { return a.length === b.length && a.every(function (v, i) { return v === b[i]; }); }
+
+  // Account and browser, merged: a task done on either counts. What the
+  // browser gains is written to it and the lab told; what the account
+  // lacks is sent to it.
+  function sync() {
+    if (!store) return;
+    call('GET', 'progress').then(function (res) {
+      if (!res.ok) return;
+      var remote = (res.data && res.data.lessons) || {};
+      var mine = local(), send = {}, changed = false;
+      var ids = Object.keys(mine).concat(Object.keys(remote));
+      ids.forEach(function (id) {
+        if (!LESSON.test(id)) return;
+        var have = mine[id] || [], theirs = clean(remote[id]);
+        var both = clean(have.concat(theirs));
+        if (!same(both, have)) { store.setItem(PREFIX + id, JSON.stringify(both)); changed = true; }
+        if (!same(both, theirs)) send[id] = both;
+      });
+      if (changed) window.dispatchEvent(new CustomEvent('3vn-progress-synced'));
+      if (Object.keys(send).length) call('PUT', 'progress', { lessons: send });
+    }).catch(function () { /* offline: the browser keeps it */ });
+  }
+  // A tick or a "start again" in the lab: save that lesson as it now is.
+  var pending = {}, timer = null;
+  window.addEventListener('3vn-progress', function (e) {
+    var id = e.detail && e.detail.lesson;
+    if (!id || !LESSON.test(id) || !store) return;
+    try { pending[id] = clean(JSON.parse(store.getItem(PREFIX + id) || '[]')); } catch (err) { pending[id] = []; }
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      var body = { lessons: pending };
+      pending = {};
+      call('PUT', 'progress', body).catch(function () { /* kept in the browser */ });
+    }, 800);
+  });
+
+  function signedOut() {
+    var back = location.pathname + location.search;
+    var a = el('a', { 'class': 'signin', href: api + 'auth/google/start?return=' + encodeURIComponent(back) });
+    a.appendChild(el('span', { 'class': 'long' }, 'Sign in with Google'));
+    a.appendChild(el('span', { 'class': 'short' }, 'Sign in'));
+    a.title = 'Save your lab progress to your account';
+    box.replaceChildren(a);
+    box.hidden = false;
+  }
+  function signedIn(me) {
+    var name = (me.name || me.email || 'Your account').trim();
+    var details = el('details', { 'class': 'acct' });
+    var summary = el('summary', { 'aria-label': 'Account: ' + name });
+    summary.appendChild(el('span', { 'class': 'avatar', 'aria-hidden': 'true' }, name.charAt(0).toUpperCase()));
+    summary.appendChild(el('span', { 'class': 'who' }, name.split(' ')[0]));
+    var menu = el('div', { 'class': 'acct-menu' });
+    var line = el('p', {}, 'Signed in' + (me.email ? ' as ' : ''));
+    if (me.email) line.appendChild(el('b', {}, me.email));
+    menu.appendChild(line);
+    menu.appendChild(el('p', { 'class': 'sub' }, 'Your lab progress is saved to this account.'));
+    var out = el('button', { type: 'button' }, 'Sign out');
+    out.addEventListener('click', function () {
+      out.disabled = true;
+      call('POST', 'auth/signout').then(function () { location.reload(); }, function () { out.disabled = false; });
+    });
+    menu.appendChild(out);
+    menu.appendChild(el('a', { href: root + 'privacy.html' }, 'Privacy and your data'));
+    details.appendChild(summary);
+    details.appendChild(menu);
+    box.replaceChildren(details);
+    box.hidden = false;
+    document.addEventListener('click', function (e) { if (!details.contains(e.target)) details.open = false; });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') details.open = false; });
+    sync();
+    wireDelete();
+  }
+  // The privacy page's "delete my account", live only when signed in.
+  function wireDelete() {
+    var btn = document.getElementById('delete-account');
+    if (!btn) return;
+    btn.hidden = false;
+    btn.addEventListener('click', function () {
+      if (!window.confirm('Delete your account and the lab progress saved in it? This cannot be undone. Progress in this browser stays.')) return;
+      btn.disabled = true;
+      call('DELETE', 'account').then(function (res) {
+        if (res.ok) location.reload(); else btn.disabled = false;
+      }, function () { btn.disabled = false; });
+    });
+  }
+
+  call('GET', 'me').then(function (res) {
+    if (!res.ok) return;
+    if (res.data && res.data.signedIn) signedIn(res.data); else signedOut();
+  }).catch(function () { /* no learner service here: stay hidden */ });
+})();
+"""
+
+
 def map_link(href, label, current, number='', extra=''):
     """One entry in a side map, marked when it is the page being read."""
     here = ' aria-current="page"' if href == current else ''
@@ -1910,7 +2193,9 @@ def course_nav(meta, view, current, ready_total):
     parts.append(stages_nav(view, current))
 
     parts.append('<p class="map-title">Look things up</p><ul class="flat">')
-    for href, label in (('lab.html', f'Lab: drive the {esc(robot["name"])}'),
+    guide = ((('build.html', f'Build the {esc(robot["name"])}'),)
+             if meta.get('has_build') else ())
+    for href, label in (('lab.html', f'Lab: drive the {esc(robot["name"])}'), *guide,
                         ('tags/index.html', 'Topics'), ('glossary.html', 'Glossary'),
                         ('robot.html', f'About the {esc(robot["name"])}'),
                         ('../reference.html', 'Reference docs')):
@@ -2382,10 +2667,17 @@ HOW_IT_WORKS = (
     'everything except the screwdriver.')
 
 
-def how_it_works():
-    """The shape every lesson shares, then what you need to start."""
+def how_it_works(short=False):
+    """
+    The shape every lesson shares, then what you need to start. `short`
+    is the home page's: the six parts as a grid like the stages', and no
+    prose around them.
+    """
     tiles = ''.join(f'<li><b>{esc(name)}</b>{esc(line)}</li>'
                     for name, line in LESSON_PARTS)
+    if short:
+        return (f'<h2>How every lesson works</h2>'
+                f'<ol class="anatomy six">{tiles}</ol>')
     return (f'<h2>How every lesson works</h2>'
             f'<p>Each lesson has the same shape, so you always know where to look.</p>'
             f'<ol class="anatomy">{tiles}</ol>{render(HOW_IT_WORKS)}')
@@ -2477,6 +2769,8 @@ def robot_page(meta, stages, counts):
              f'</section>',
              rewrite_links(render(robot['summary'])),
              '<h2>What it costs</h2>', rewrite_links(render(robot['price_note'])),
+             (f'<p><a href="build.html">Parts, wiring and assembly steps &rarr;</a></p>'
+              if meta.get('has_build') else ''),
              '<h2>What it teaches</h2><ul>']
     parts.extend(f'<li>{inline(t)}</li>' for t in robot['teaches'])
     parts.append('</ul>')
@@ -2531,12 +2825,58 @@ def reference_page(groups):
         reference_list(groups)])
 
 
+def privacy_page():
+    """
+    What signing in keeps, and how to remove it. Written to match what
+    vps/learner actually stores: change one, change the other. Google's
+    consent screen asks for this page's address.
+    """
+    return '\n'.join([
+        '<div class="eyebrow">Your data</div><h1>Privacy</h1>',
+        render(
+            'The course works without an account. Lab progress is kept in your browser '
+            'first; signing in with Google only adds a copy that follows you to other '
+            'devices.\n\n'
+            '## What signing in keeps\n\n'
+            '- **An identifier** derived from your Google account\'s ID, so the same '
+            'account finds the same progress. The file holding it is named by a keyed '
+            'hash, not by your name or email.\n'
+            '- **Your name and email address**, as Google gives them, to show you which '
+            'account you are signed in with. An email Google has not verified is not kept.\n'
+            '- **Which lab tasks you have done**, by lesson.\n'
+            '- **When the account was created and last signed in.**\n\n'
+            'Nothing else. The course asks Google for your basic profile and email only '
+            '(the `openid email profile` scopes), never for access to your mail, files or '
+            'contacts. There are no analytics or advertising cookies, and nothing is sold '
+            'or shared.\n\n'
+            '## Cookies\n\n'
+            'Two, both only after you press Sign in: a short-lived one that protects the '
+            'sign-in itself (gone within ten minutes), and a session cookie that keeps you '
+            'signed in for up to 30 days. Both are unreadable by scripts, sent only over '
+            'HTTPS, and only to this course. The theme switch remembers your choice in your '
+            'browser\'s storage; it never leaves your device.\n\n'
+            '## Signing out and deleting\n\n'
+            '**Sign out** (in the account menu at the top of every page) ends every '
+            'session you have, on every device. **Delete my account** below removes the '
+            'record above completely; progress already in this browser stays in this '
+            'browser. You can also remove the course\'s access from your Google account at '
+            '[myaccount.google.com/permissions](https://myaccount.google.com/permissions).'),
+        '<p><button type="button" class="danger" id="delete-account" hidden>Delete my account'
+        '</button></p>',
+        render('The button appears when you are signed in. Questions: '
+               '[3vnsystems.com](https://3vnsystems.com/).'),
+    ])
+
+
 def home_html(meta, view, counts, sim=None):
     """
     The site's front page: 3VN Robotics, and the courses it offers.
 
-    One course for now. The card says what it costs to take, what it is
-    taught on, and how much of it is written -- counted, not claimed.
+    One course for now, and its card is the course itself in one look:
+    a small drawing, the facts, the arm in the simulation with a button
+    per stage, then the way in. Short on words, because the arm shows
+    what the course does. The card says how much is written -- counted,
+    not claimed.
     """
     robot = meta['robot']
     ready, total = counts
@@ -2547,46 +2887,43 @@ def home_html(meta, view, counts, sim=None):
     price = ('Free for now' if not paid else
              f'{sum(st.get("price") == "free" for st in path)} stages free, '
              f'then {paid[0]["price"]} a tier')
-    teach = ''.join(f'<li>{inline(t)}</li>' for t in robot['teaches'])
-    written = (f'<div class="meter" title="{ready} of {total} lessons">'
+    written = (f'<div class="meter" title="{ready} of {total} lessons written">'
                f'<span style="width:{round(100 * ready / total) if total else 0}%">'
-               f'</span></div><div class="stage-facts expect">{ready} of {total} '
-               f'lessons written so far</div>' if ready < total else '')
-    stage_list = ''.join(
-        f'<li><a href="{meta["id"]}/stage-{st["id"]}.html">{stage_name(st)}: '
-        f'{esc(st["title"])}</a></li>' for st in path)
+               f'</span></div>' if ready < total else '')
+    so_far = f', {ready} written so far' if ready < total else ''
+    if sim:
+        lab = f'<div class="course-lab">{sim}</div>'
+    else:
+        stage_list = ''.join(
+            f'<li><a href="{meta["id"]}/stage-{st["id"]}.html">{stage_name(st)}: '
+            f'{esc(st["title"])}</a></li>' for st in path)
+        lab = (f'<div class="course-lab"><ol>{stage_list}</ol>'
+               + build_lab.lab_callout(f'{meta["id"]}/lab.html',
+                                       len(build_lab.lab_lessons(view)), esc(robot['name']))
+               + '</div>')
     parts = [
         '<section class="hero">'
         '<div class="eyebrow">3VN Robotics</div>'
         '<h1>Robot software, taught the way software is built</h1>'
-        '<p class="lede">Hands-on courses for software engineers who want to '
-        'work on robots. You already know Git, Docker, testing, CI and '
-        'observability; each course points those skills at a machine that '
-        'moves, and starts in simulation, so you need no hardware to begin.</p>'
+        '<p class="lede">For software engineers who want to work on robots. '
+        'It starts in simulation, so you need no hardware to begin.</p>'
         '</section>',
-        '<h2>Courses</h2><div class="robots">',
-        f'<article class="robot">{robot_art(robot, course)}<div class="body">'
+        '<article class="robot course-card">'
+        f'<div class="course-head">{robot_art(robot, course)}<div class="body">'
         f'<div class="eyebrow">On the {esc(robot["name"])} &middot; '
         f'{esc(robot["kind"])}</div>'
         f'<h2><a href="{course}">{esc(meta["title"])}</a></h2>'
         f'<span class="price">{esc(price)}</span>'
-        f'<p>{inline(meta["summary"])}</p>'
         f'<div class="stage-facts expect">{total} lessons in {len(path)} stages, '
-        f'{hours(minutes)}. The arm itself is {esc(robot["price"])}, and the '
-        f'first four stages need none of it.</div>{written}'
-        f'<ul class="teach">{teach}</ul>'
+        f'{hours(minutes)}{so_far}.</div>{written}</div></div>',
+        lab,
         f'<p class="go"><a class="button" href="{course}">Start the course '
-        f'&rarr;</a><a href="{meta["id"]}/robot.html">About the '
-        f'{esc(robot["name"])}</a></p></div></article>',
-        '</div>',
-        sim or build_lab.lab_callout(f'{meta["id"]}/lab.html', len(build_lab.lab_lessons(view)),
-                                     esc(robot['name'])),
-        '' if sim else f'<h2>What is in it</h2><ol>{stage_list}</ol>',
-        how_it_works(),
-        '<h2>Reference</h2>',
-        render('The project the course is taught on is real and still being '
-               'built. Its own documentation is published alongside the course, '
-               'and the lessons link into it: [the reference](reference.html).'),
+        f'&rarr;</a><a href="{meta["id"]}/lab.html">Open the full lab</a>'
+        f'<a href="{meta["id"]}/robot.html">About the {esc(robot["name"])}</a></p>'
+        '</article>',
+        how_it_works(short=True),
+        '<p class="more"><a href="reference.html">The project\'s reference '
+        'documentation &rarr;</a></p>',
     ]
     return '\n'.join(parts)
 
@@ -2620,6 +2957,8 @@ def build(root, out, stages, meta, tags):
     """Render the whole site into `out`. Returns the page count."""
     docs = root / 'docs'
     out.mkdir(parents=True, exist_ok=True)
+    assembly = build_assembly.load(root, meta['robot']['profile'])
+    meta = dict(meta, has_build=assembly is not None)
 
     version = (root / 'VERSION').read_text().strip() if (root / 'VERSION').exists() else ''
     # git is absent inside the build image, so the commit is passed in.
@@ -2648,7 +2987,9 @@ def build(root, out, stages, meta, tags):
         # `home` names.
         script = home[:-len('index.html')] + 'nav.js'
         theme_js = home[:-len('index.html')] + 'theme.js'
-        return PAGE.format(title=esc(title), style=STYLE + extra_style, meta=stamp,
+        root = home[:-len('index.html')]
+        return PAGE.format(root=root, account_js=root + 'account.js',
+                           title=esc(title), style=STYLE + extra_style, meta=stamp,
                            body=body, home=home, mark=MARK, tabs=tabs,
                            toggle=toggle, menu=menu, wide=wide, script=script,
                            theme_js=theme_js, theme=THEME_SWITCH,
@@ -2677,6 +3018,7 @@ def build(root, out, stages, meta, tags):
         html = rewrite_links(render((docs / name).read_text()))
         shared(doc_page(name), label, doc_frame(order, position, html))
     shared('reference.html', 'Reference', reference_page(groups))
+    shared('privacy.html', 'Privacy', privacy_page(), side='', active='privacy')
     doc_pages = {p.name for p in out.glob('*.html')}
 
     view = course_view(stages, meta)
@@ -2740,11 +3082,12 @@ def build(root, out, stages, meta, tags):
                  'extra_style': build_lab.LAB_STYLE,
                  'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
 
-    def front(lab_href, stage_href=''):
+    def front(lab_href, stage_href='', compact=False):
         if lab_model is None:
             return ''
         return build_lab.front_block(view, meta, lab_model, esc, lab_inline, lab_href,
-                                     len(build_lab.lab_lessons(view)), stage_name, stage_href)
+                                     len(build_lab.lab_lessons(view)), stage_name, stage_href,
+                                     compact)
     finished = build_lab.stage_scenes(view)
 
     def stage_sim(stage):
@@ -2769,6 +3112,9 @@ def build(root, out, stages, meta, tags):
                tag_page(tag, view, vocab))
     fwrite('tags/index.html', 'Topics', tags_index(view, vocab))
     fwrite('glossary.html', 'Glossary', glossary_page(view))
+    if assembly is not None:
+        for name, title, body in build_assembly.pages(assembly, lambda t: relink_docs(inline(t), doc_pages)):
+            fwrite(name, title, body, extra_style=build_assembly.STYLE)
     fwrite('robot.html', meta['robot']['name'], robot_page(meta, view, counts))
     fwrite('index.html', 'The course', index_html(view, meta, counts, vocab, front('lab.html')),
            **sim_page)
@@ -2797,11 +3143,13 @@ def build(root, out, stages, meta, tags):
                  'extra_style': build_lab.LAB_STYLE,
                  'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
     shared('index.html', 'Courses',
-           home_html(meta, view, counts, front(f'{meta["id"]}/lab.html', f'{meta["id"]}/')),
+           home_html(meta, view, counts,
+                     front(f'{meta["id"]}/lab.html', f'{meta["id"]}/', compact=True)),
            side='', active='course', **home_sim)
     (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
     (out / 'nav.js').write_text(NAV_JS)
     (out / 'theme.js').write_text(THEME_JS)
+    (out / 'account.js').write_text(ACCOUNT_JS)
     return len(list(out.rglob('*.html')))
 
 
@@ -2821,6 +3169,13 @@ def main(argv=None):
     tags = load_tags(root)
     meta = load_meta(root)
     errors = validate(stages, root, tags, meta)
+    # The robot's wiring and assembly guide, when it has one: checked with
+    # the course, so a bad parts count or wire fails the same gate.
+    assembly = None
+    if not errors:
+        assembly = build_assembly.load(root, meta['robot']['profile'])
+        if assembly is not None:
+            errors = build_assembly.validate(assembly, build_lab.load_profile(root))
     if errors:
         print(f'  course/ has {len(errors)} problem(s):', file=sys.stderr)
         for error in errors:
@@ -2839,6 +3194,11 @@ def main(argv=None):
     ready, total = coverage(course_view(stages, meta))
     print(f'    on the {meta["robot"]["name"]}: {ready} of {total} lessons written, '
           f'{total - ready} planned')
+    if assembly is not None:
+        held = sum(bool(step.get('hold')) for step in assembly['steps'])
+        built = sum(step['verified'] == 'built' for step in assembly['steps'])
+        print(f'    build guide: {len(assembly["steps"])} steps, {held} on hold, '
+              f'{built} built here')
     if args.check:
         return 0
 

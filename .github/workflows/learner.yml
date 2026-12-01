@@ -1,0 +1,80 @@
+# The learner sign-in service (vps/learner): vet, format, test, and the
+# image must build, refuse a bad config, and answer with a good one.
+#
+# Its own workflow rather than a job in ci.yml so a change to it runs only
+# this, and so its least-privilege token is obvious. No secrets: the tests
+# sign in against a fake Google they start themselves.
+name: Learner service
+
+on:
+  push:
+    branches: [main]
+    paths: ['vps/learner/**', '.github/workflows/learner.yml']
+  pull_request:
+    paths: ['vps/learner/**', '.github/workflows/learner.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: learner-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  learner:
+    name: learner service (Go)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: vps/learner
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.23'
+          cache: false   # no dependencies to cache
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt would change these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Test
+        # -race: sign-ins, progress writes and the key cache share state
+        # across handler goroutines.
+        run: go test ./... -race -count=1
+
+      - name: The image refuses a bad config and answers with a good one
+        run: |
+          docker build -f cloud/Dockerfile -t learner:ci .
+          # Plain HTTP must be refused: the session cookie could not be Secure.
+          if docker run --rm -e LEARNER_PUBLIC_URL=http://example.test/robotics learner:ci; then
+            echo "::error::started over plain HTTP"; exit 1
+          fi
+          docker run --rm -d --name learner-ci -p 8080:8080 --read-only --cap-drop ALL \
+            --tmpfs /data:uid=10002,gid=10002,mode=700 \
+            -e LEARNER_PUBLIC_URL=https://example.test/robotics \
+            -e GOOGLE_CLIENT_ID=ci -e GOOGLE_CLIENT_SECRET=ci \
+            -e LEARNER_SESSION_KEY="$(openssl rand -base64 48)" \
+            -e LEARNER_ID_KEY="$(openssl rand -base64 48)" learner:ci
+          for _ in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8080/me | grep -q '"signedIn":false'
+          # A cross-site write is refused even before the session is looked at.
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Origin: https://evil.test' \
+                  -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/progress)"
+          test "$code" = 403
+          docker logs learner-ci
+          docker rm -f learner-ci

@@ -36,6 +36,12 @@ import (
 // connection is not news.
 const StaleAfter = 35 * time.Second
 
+// MaxRobots bounds the table. Every robot shares one ingest token, so
+// anyone holding a leaked copy could otherwise invent robot IDs until
+// this process exhausts a 2 GB box shared with other products. The
+// course fleet is a handful of arms; this is far above that.
+const MaxRobots = 256
+
 // Report is what a robot sends. Deliberately a subset of what the
 // robot's own dashboard knows: joint angles at 50 Hz have no business
 // crossing the internet, and a fleet view needs health, not kinematics.
@@ -80,11 +86,28 @@ func NewWithClock(now func() time.Time) *Store {
 	return &Store{now: now, rows: make(map[string]Entry)}
 }
 
-// Put records a report, replacing any previous one from that robot.
-func (s *Store) Put(r Report) {
+// Put records a report, replacing any previous one from that robot, and
+// reports whether it was stored. A new robot arriving at a full table
+// evicts the longest-silent stale row; if every row is live, the new
+// robot is refused rather than displacing one that is still reporting.
+func (s *Store) Put(r Report) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rows[r.RobotID] = Entry{Report: r, ReceivedAt: s.now()}
+	now := s.now()
+	if _, known := s.rows[r.RobotID]; !known && len(s.rows) >= MaxRobots {
+		oldestID, oldest := "", now
+		for id, e := range s.rows {
+			if !e.ReceivedAt.After(oldest) {
+				oldestID, oldest = id, e.ReceivedAt
+			}
+		}
+		if oldestID == "" || now.Sub(oldest) <= StaleAfter {
+			return false
+		}
+		delete(s.rows, oldestID)
+	}
+	s.rows[r.RobotID] = Entry{Report: r, ReceivedAt: now}
+	return true
 }
 
 // List returns every robot, freshest first, with staleness computed at
