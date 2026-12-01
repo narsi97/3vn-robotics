@@ -23,7 +23,7 @@ RUN ./scripts/fetch_so101.sh && ./scripts/fetch_lab.sh
 COPY docs ./docs
 COPY VERSION ./
 COPY course ./course
-COPY scripts/build_site.py scripts/build_lab.py ./scripts/
+COPY scripts/build_site.py scripts/build_lab.py scripts/build_assembly.py ./scripts/
 COPY scripts/lab ./scripts/lab
 # The lab reads the robot from its profile and its jog steps from the
 # teleop, and its Code view extracts snippets from the source by symbol

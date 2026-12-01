@@ -243,7 +243,8 @@ site: $(LAB_INPUTS)
 course-check:
 	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
-	   python3 scripts/build_site.py --root /src --check"
+	   python3 scripts/build_site.py --root /src --check && \
+	   PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_assembly.py"
 
 # Recordings are dubbed and subtitled into other languages, and
 # recordings/terms.yaml says which words stay in English when they are.

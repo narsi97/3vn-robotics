@@ -1,0 +1,327 @@
+# How to wire and assemble the SO-101 follower, as data. The site builder
+# (scripts/build_assembly.py) draws the parts list, the wiring diagram and
+# the step pages from this file, and `make course-check` refuses it if the
+# parts do not add up or the wiring cannot be right. The schema is not
+# about this arm: another robot is another file here. docs/course-site.md
+# has the rules.
+#
+# SOURCES, read 2026-11-30:
+#   guide   LeRobot's SO-101 page (docs/source/so101.mdx on main)
+#   bom     TheRobotStudio/SO-ARM100 README, "Parts for One Follower Arm"
+#   urdf    vendor/so101/so101.urdf, which says which printed part and
+#           servo sit on which link
+#
+# NOBODY ON THIS PROJECT HAS BUILT THIS ARM YET. Every step is
+# `verified: documented`. A step becomes `built` only with a dated note
+# (or a photo of our own) from someone who did it.
+
+robot: so101_follower
+title: Build the SO-101 follower
+summary: >-
+  Parts, wiring and assembly for one follower arm, step by step. Taken
+  from the designers' guide; nobody on this project has built it yet.
+sources:
+  guide: https://huggingface.co/docs/lerobot/so101
+  bom: https://github.com/TheRobotStudio/SO-ARM100
+
+# Things nobody may guess. A step that depends on one is on hold: it is
+# published with its reason and with no instructions at all.
+questions:
+  power:
+    title: What voltage goes into the driver board
+    detail: >-
+      The designers' parts list runs the 7.4 V servos from a **5 V**
+      supply. The wiki for the Waveshare Bus Servo Adapter (A), which we
+      take to be the board (no page we read says so), gives its input as
+      **9 to 12.6 V** and says it should match the servo voltage. Both
+      cannot be right for this build, and a wrong supply can destroy all
+      six servos.
+    settled_by: >-
+      The part numbers and the ratings printed on the board, the supply
+      and the servos actually bought, and the board maker's schematic or
+      datasheet for that board.
+
+controller: board
+
+parts:
+  # ------------------------------------------------------------- printed
+  # File names are upstream's, in STL/SO101/Individual. Which one the
+  # guide means by "the shoulder part" is our reading of the URDF's links
+  # and the names: the guide names no file.
+  - {id: base, kind: printed, name: Base, file: Base_SO101.stl, qty: 1}
+  - {id: base-motor-holder, kind: printed, name: Base motor holder, file: Base_motor_holder_SO101.stl, qty: 1}
+  - {id: shoulder-motor-holder, kind: printed, name: Shoulder motor holder, file: Motor_holder_SO101_Base.stl, qty: 1}
+  - {id: shoulder, kind: printed, name: Shoulder (rotation and pitch), file: Rotation_Pitch_SO101.stl, qty: 1}
+  - {id: upper-arm, kind: printed, name: Upper arm, file: Upper_arm_SO101.stl, qty: 1}
+  - {id: forearm, kind: printed, name: Forearm (under arm), file: Under_arm_SO101.stl, qty: 1}
+  - {id: wrist-motor-holder, kind: printed, name: "Wrist motor holder (motor holder 4)", file: Motor_holder_SO101_Wrist.stl, qty: 1}
+  - {id: wrist, kind: printed, name: Wrist (roll and pitch), file: Wrist_Roll_Pitch_SO101.stl, qty: 1}
+  - {id: gripper-body, kind: printed, name: Gripper body, file: Wrist_Roll_Follower_SO101.stl, qty: 1}
+  - {id: claw, kind: printed, name: Moving claw, file: Moving_Jaw_SO101.stl, qty: 1}
+  - id: board-plate
+    kind: printed
+    name: Board mounting plate
+    file: WaveShare_Mounting_Plate_SO101.stl
+    qty: 1
+    notes: Print the Waveshare plate **or** the Seeed Studio one, to match your driver board. This file lists the Waveshare plate.
+
+  # ------------------------------------------------------------- servos
+  # One entry each: they are the same model on the follower, but each
+  # gets its own id, joint and place in the chain.
+  - &servo
+    id: motor-1
+    kind: servo
+    name: Motor 1, shoulder pan
+    model: STS3215 7.4 V, 1/345 gearing (C001)
+    qty: 1
+    bus_id: 1
+    joint: shoulder_pan
+    ports: &servo_ports
+      - {id: in, kind: bus, accepts: unresolved, question: power}
+      - {id: out, kind: bus, accepts: unresolved, question: power}
+  - {<<: *servo, id: motor-2, name: "Motor 2, shoulder lift", bus_id: 2, joint: shoulder_lift}
+  - {<<: *servo, id: motor-3, name: "Motor 3, elbow flex", bus_id: 3, joint: elbow_flex}
+  - {<<: *servo, id: motor-4, name: "Motor 4, wrist flex", bus_id: 4, joint: wrist_flex}
+  - {<<: *servo, id: motor-5, name: "Motor 5, wrist roll", bus_id: 5, joint: wrist_roll}
+  - {<<: *servo, id: motor-6, name: "Motor 6, gripper", bus_id: 6, joint: gripper}
+
+  # ------------------------------------------------------------- screws
+  # The parts list upstream has no screw rows and does not say whether
+  # screws come with the servos. These counts are added up from the
+  # guide's steps, and the check keeps them equal to the steps below.
+  - id: m2x6
+    kind: fastener
+    name: M2 × 6 mm screw
+    qty: 24
+    notes: Counted from the steps. The upstream parts list has no screws; check what comes in your servo bags.
+  - id: m3x6
+    kind: fastener
+    name: M3 × 6 mm screw
+    qty: 50
+    notes: Counted from the steps, including the horn screws. Buy spares.
+
+  # ------------------------------------------------------------- electronics
+  - id: computer
+    kind: electronic
+    name: Your computer
+    supplied: true
+    qty: 1
+    ports:
+      - {id: usb, kind: data}
+  - id: supply
+    kind: electronic
+    name: Power supply
+    qty: 1
+    notes: Do not buy or plug in one until the voltage question is settled.
+    ports:
+      - {id: out, kind: power, volts: unresolved, question: power}
+  - id: board
+    kind: electronic
+    name: Motor control board
+    qty: 1
+    ports:
+      - {id: power, kind: power, accepts: unresolved, question: power}
+      - {id: usb, kind: data}
+      - {id: bus, kind: bus}
+
+  # ------------------------------------------------------------- cables
+  - id: servo-cable
+    kind: cable
+    name: 3-pin servo cable
+    qty: 6
+    notes: One per link of the chain, counted from the wiring. The guide gives no lengths.
+  - {id: usb-cable, kind: cable, name: USB-C cable, qty: 1, notes: The upstream list buys two.}
+  - id: power-lead
+    kind: cable
+    name: Power lead from the supply to the board
+    qty: 1
+    notes: Often part of the supply.
+
+  # ------------------------------------------------------------- tools
+  - {id: ph0, kind: tool, name: "Phillips screwdriver, size 0"}
+  - {id: ph1, kind: tool, name: "Phillips screwdriver, size 1"}
+  - {id: clamp, kind: tool, name: Two table clamps, notes: Listed upstream; the guide does not say how to place them.}
+
+connections:
+  - {id: usb, from: computer.usb, to: board.usb, cable: usb-cable}
+  - {id: power, from: supply.out, to: board.power, cable: power-lead}
+  - {id: chain-1, from: board.bus, to: motor-1.in, cable: servo-cable}
+  - {id: chain-2, from: motor-1.out, to: motor-2.in, cable: servo-cable}
+  - {id: chain-3, from: motor-2.out, to: motor-3.in, cable: servo-cable}
+  - {id: chain-4, from: motor-3.out, to: motor-4.in, cable: servo-cable}
+  - {id: chain-5, from: motor-4.out, to: motor-5.in, cable: servo-cable}
+  - {id: chain-6, from: motor-5.out, to: motor-6.in, cable: servo-cable}
+
+steps:
+  - id: print-and-clean
+    group: prepare
+    title: Print the parts and clean them
+    summary: Print one of each printed part, then remove every bit of support material.
+    do:
+      - Print each file in the parts list. The upstream README gives the print settings.
+      - Remove all support material from the printed parts.
+    check: Every printed part in the list is in front of you, with no support material left on it.
+    source: guide
+    verified: documented
+
+  - id: motor-ids
+    group: prepare
+    title: Give each servo its id
+    summary: >-
+      Each servo is told its id, 1 at the base to 6 at the jaw, with only
+      that servo connected to the board. The id is stored in the servo, so
+      this is done once, before the servo goes into the arm.
+    sets_ids: [motor-1, motor-2, motor-3, motor-4, motor-5, motor-6]
+    needs_power: true
+    hold: power
+    source: guide
+    verified: documented
+
+  - id: joint-1
+    group: assemble
+    title: Joint 1, the base and shoulder
+    summary: Motor 1 goes into the base, and the shoulder turns on it.
+    fits: [motor-1]
+    uses: {base: 1, base-motor-holder: 1, shoulder: 1, shoulder-motor-holder: 1, motor-1: 1, m2x6: 6, m3x6: 9}
+    tools: [ph0, ph1]
+    do:
+      - Fit both horns to motor 1. Screw the **top** horn on with 1 M3 × 6; the bottom horn gets no screw.
+      - Place motor 1 into the base.
+      - Fasten the motor with 4 M2 × 6, two from the top and two from the bottom.
+      - Slide the base motor holder over it and fasten it with 2 M2 × 6, one on each side.
+      - Attach the shoulder part, with 4 M3 × 6 on top and 4 M3 × 6 underneath.
+      - Add the shoulder motor holder.
+    unclear:
+      - The guide gives no screw count for the shoulder motor holder.
+    check: The shoulder sits on motor 1's horns and turns with it.
+    source: guide
+    verified: documented
+
+  - id: joint-2
+    group: assemble
+    title: Joint 2, shoulder lift and upper arm
+    summary: Motor 2 goes into the shoulder and carries the upper arm.
+    fits: [motor-2]
+    uses: {upper-arm: 1, motor-2: 1, m2x6: 4, m3x6: 9}
+    tools: [ph0, ph1]
+    do:
+      - Fit both horns to motor 2, with 1 M3 × 6 in the top horn only.
+      - Slide motor 2 in from the top.
+      - Fasten it with 4 M2 × 6.
+      - Attach the upper arm with 4 M3 × 6 on each side.
+    check: The upper arm is held on both sides and swings on motor 2.
+    source: guide
+    verified: documented
+
+  - id: joint-3
+    group: assemble
+    title: Joint 3, elbow and forearm
+    summary: Motor 3 is the elbow, and the forearm hangs from it.
+    fits: [motor-3]
+    uses: {forearm: 1, motor-3: 1, m2x6: 4, m3x6: 9}
+    tools: [ph0, ph1]
+    do:
+      - Fit both horns to motor 3, with 1 M3 × 6 in the top horn only.
+      - Insert motor 3 and fasten it with 4 M2 × 6.
+      - Connect the forearm to motor 3 with 4 M3 × 6 on each side.
+    check: The forearm swings on the elbow.
+    source: guide
+    verified: documented
+
+  - id: joint-4
+    group: assemble
+    title: Joint 4, wrist flex
+    summary: Motor 4 sits in its holder at the end of the forearm.
+    fits: [motor-4]
+    uses: {wrist-motor-holder: 1, motor-4: 1, m2x6: 4, m3x6: 1}
+    tools: [ph0, ph1]
+    do:
+      - Fit both horns to motor 4, with 1 M3 × 6 in the top horn only.
+      - Slide motor holder 4 over the end of the forearm.
+      - Slide motor 4 into it.
+      - Fasten motor 4 with 4 M2 × 6.
+    unclear:
+      - The guide gives no screw count for the holder itself.
+    check: Motor 4 is firm in its holder, with a horn on each side.
+    source: guide
+    verified: documented
+
+  - id: joint-5
+    group: assemble
+    title: Joint 5, wrist roll
+    summary: Motor 5 goes into the wrist, which mounts on motor 4.
+    fits: [motor-5]
+    uses: {wrist: 1, motor-5: 1, m2x6: 2, m3x6: 9}
+    tools: [ph0, ph1]
+    do:
+      - Insert motor 5 into the wrist and secure it with 2 M2 × 6 from the front.
+      - Fit **one** horn only to motor 5, with 1 M3 × 6.
+      - Secure the wrist to motor 4 with 4 M3 × 6 on each side.
+    unclear:
+      - The guide says "4 M3x6mm screws on both sides". We read that as 4 on each side, 8 in all, as at the other joints.
+    check: The wrist pitches on motor 4, and motor 5 has one horn.
+    source: guide
+    verified: documented
+
+  - id: gripper
+    group: assemble
+    title: The gripper
+    summary: The gripper body mounts on the wrist horn, and motor 6 works the claw.
+    fits: [motor-6]
+    uses: {gripper-body: 1, claw: 1, motor-6: 1, m2x6: 4, m3x6: 13}
+    tools: [ph0, ph1]
+    do:
+      - Attach the gripper body to motor 5's horn with 4 M3 × 6.
+      - Insert motor 6 and secure it with 2 M2 × 6 on each side.
+      - Fit both horns to motor 6, with 1 M3 × 6 in the top horn only.
+      - Install the claw and secure it with 4 M3 × 6 on each side.
+    unclear:
+      - For the claw the guide says "4 M3x6mm screws on both sides". We read that as 4 on each side.
+      - The guide's other tab, the handle and trigger, is the leader arm's. Do not follow it for a follower.
+    check: The claw opens and closes freely by hand.
+    source: guide
+    verified: documented
+
+  - id: wire-chain
+    group: wire
+    title: Wire the servo chain
+    summary: >-
+      One cable from the board to motor 1, then motor to motor, up to
+      motor 6. Make these connections with nothing powered.
+    uses: {board: 1, board-plate: 1, servo-cable: 6}
+    connects: [chain-1, chain-2, chain-3, chain-4, chain-5, chain-6]
+    do:
+      - Leave the power supply and USB unplugged.
+      - The guide suggests putting one cable into each motor as you place it, before the next part covers it.
+      - Join motor to motor in order, 1 to 6.
+      - Run motor 1's cable to the board, and attach the board with its plate to the base.
+    unclear:
+      - The guide does not say how the plate or the board is fastened, or give any cable routing beyond the order.
+    check: Follow the chain with a finger from the board to motor 6. One unbroken line, no spare socket in the middle.
+    warnings:
+      - A cable pulled tight at one end of a joint's travel will unplug or break at the other. Move each joint by hand through its range.
+    source: guide
+    verified: documented
+
+  - id: usb-and-power
+    group: wire
+    title: Connect USB and power
+    summary: >-
+      The board takes USB from your computer and power from the supply.
+    uses: {computer: 1, supply: 1, usb-cable: 1, power-lead: 1}
+    connects: [usb, power]
+    needs_power: true
+    hold: power
+    source: guide
+    verified: documented
+
+  - id: calibrate
+    group: calibrate
+    title: Calibrate the arm
+    summary: >-
+      Calibration records where each joint's middle and ends are, so that
+      the same pose reads the same numbers.
+    needs_power: true
+    hold: power
+    source: guide
+    verified: documented

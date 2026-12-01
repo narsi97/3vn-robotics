@@ -16,6 +16,7 @@
 # The lab: its builder, its script, the fetches for the meshes and
 # three.js it draws with, and the two files it reads the robot from.
 !scripts/build_lab.py
+!scripts/build_assembly.py
 !scripts/lab
 !scripts/fetch_so101.sh
 !scripts/fetch_lab.sh

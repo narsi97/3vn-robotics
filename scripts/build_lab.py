@@ -733,6 +733,38 @@ def extract(root, file, symbol):
             'code': '\n'.join(body[:MAX_SNIPPET_LINES]), 'cut': cut}
 
 
+def stop_lines(snippet, at):
+    """The snippet's line numbers that hold `at`: a stop needs exactly one."""
+    return [snippet['start'] + i for i, line in enumerate(snippet['code'].split('\n')) if at in line]
+
+
+def check_stops(where, stops, snippet):
+    """
+    Problems with a span's `stops:`, the lines the debugger halts on. They
+    are found by their text, so code that moves keeps its stops and code
+    that changes under one fails here.
+    """
+    if not isinstance(stops, list) or not stops:
+        return [f'{where} has no `stops`, the lines the debugger halts on']
+    errors = []
+    for stop in stops:
+        if not isinstance(stop, dict) or not isinstance(stop.get('at'), str) or not stop['at']:
+            errors.append(f'{where}: each stop has `at`, a piece of one line')
+            continue
+        extra = set(stop) - {'at', 'vars', 'when'}
+        if extra:
+            errors.append(f'{where}: stop {stop["at"]!r} has unknown {", ".join(sorted(map(str, extra)))}')
+        shown = stop.get('vars', {})
+        if not isinstance(shown, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in shown.items()):
+            errors.append(f'{where}: stop {stop["at"]!r}: `vars` maps a name to text')
+        found = stop_lines(snippet, stop['at'])
+        if len(found) != 1:
+            errors.append(f'{where}: stop {stop["at"]!r} is on {len(found)} lines of '
+                          f'`{snippet["symbol"]}`, and must be on exactly one')
+    return errors
+
+
 def validate_traces(root, traces, facts):
     """Every problem with course/traces.yaml: shape, and every symbol found."""
     if traces is None:
@@ -772,9 +804,12 @@ def validate_traces(root, traces, facts):
             if isinstance(span.get('file'), str) and isinstance(span.get('symbol'), str) \
                     and place(f'{where}: trace {tid} span {i}', span['file']):
                 try:
-                    extract(root, span['file'], span['symbol'])
+                    found = extract(root, span['file'], span['symbol'])
                 except ValueError as error:
                     errors.append(f'{where}: trace {tid} span {i}: {error}')
+                else:
+                    errors.extend(check_stops(f'{where}: trace {tid} span {i}',
+                                              span.get('stops'), found))
     for tid, test in (traces.get('tests') or {}).items():
         twhere = f'{where}: test {tid!r}'
         if not isinstance(test, dict):
@@ -846,9 +881,13 @@ def code_json(root, traces):
     out = {'repository': traces.get('repository', ''), 'commit': commit,
            'traces': {}, 'tests': {}}
     for tid, trace in (traces.get('traces') or {}).items():
-        out['traces'][tid] = {'title': trace['title'], 'spans': [
-            dict(extract(root, s['file'], s['symbol']), layer=s['layer'], note=s['note'])
-            for s in trace['spans']]}
+        spans = []
+        for span in trace['spans']:
+            found = extract(root, span['file'], span['symbol'])
+            stops = [{'line': stop_lines(found, stop['at'])[0], 'vars': stop.get('vars', {}),
+                      'when': stop.get('when', '')} for stop in span['stops']]
+            spans.append(dict(found, layer=span['layer'], note=span['note'], stops=stops))
+        out['traces'][tid] = {'title': trace['title'], 'spans': spans}
     for tid, test in (traces.get('tests') or {}).items():
         out['tests'][tid] = dict(extract(root, test['file'], test['symbol']), title=test['title'],
                                  note=test['note'], check=test['check'])
@@ -1342,6 +1381,45 @@ html:not(.js) .stage-card { cursor: default; }
 .trace-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; }
 .trace-head b { font: 600 14.5px/1.3 var(--serif); }
 .trace-head span { color: var(--dim); font: 11px/1.4 var(--mono); }
+.dbg-toggle { display: flex; gap: 7px; align-items: center; margin: 0 0 8px; font-weight: 600;
+              font-size: 13px; cursor: pointer; }
+.dbg-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.dbg-bar button, button.dbg-open { font: 600 12.5px/1 var(--sans, inherit); padding: 7px 11px;
+              border-radius: 999px; border: 1px solid var(--line); background: var(--sunken);
+              color: var(--ink); cursor: pointer; }
+.dbg-bar button.go { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.dbg-bar button:disabled { opacity: .45; cursor: default; }
+.dbg-state { margin: 0 0 8px; font-size: 13px; padding: 6px 10px; border-radius: 8px;
+             border: 1px solid var(--line); }
+.dbg-state.paused { border-color: #c98a1b; background: color-mix(in srgb, #c98a1b 12%, transparent); }
+.dbg-code { margin: 0 0 8px; padding: 6px 0; overflow-x: auto; border: 1px solid var(--line);
+            border-radius: 8px; background: var(--bg); font: 11.5px/1.65 var(--mono); }
+.dbg-code span.row { display: block; white-space: pre; padding: 0 10px 0 0; width: max-content;
+                     min-width: 100%; box-sizing: border-box; }
+.dbg-code .ln { display: inline-block; width: 4.2em; padding-right: 10px; text-align: right;
+                color: var(--dim); user-select: none; }
+.dbg-code span.row.cur { background: color-mix(in srgb, #f2c14e 28%, transparent); }
+.dbg-code span.row.cur .ln::before { content: "\\25B6 "; color: #c98a1b; }
+.dbg-vars { display: table; width: 100%; border-collapse: collapse; font: 11.5px/1.5 var(--mono); margin: 0 0 10px; }
+.dbg-vars th, .dbg-vars td { text-align: left; vertical-align: top; padding: 3px 8px 3px 0;
+                             border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.dbg-vars th { font: 600 11.5px/1.5 var(--mono); color: var(--violet); text-transform: none;
+               letter-spacing: 0; }
+.dbg-vars tr.new td, .dbg-vars tr.new th { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.dbg-path { list-style: none; margin: 0 0 8px; padding: 0; }
+.dbg-path li { margin: 2px 0; }
+.dbg-path button { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer;
+                   padding: 4px 8px; border-radius: 7px; font: 12px/1.45 var(--mono); color: var(--dim);
+                   border-left: 3px solid var(--line); overflow-wrap: anywhere; }
+.dbg-path button:hover { background: var(--sunken); }
+.dbg-path button:focus-visible { outline: 2px solid var(--accent); }
+.dbg-path button[aria-current="step"] { color: var(--ink); border-left-color: #c98a1b;
+                                        background: var(--sunken); }
+.dbg-path button:disabled { cursor: default; opacity: .55; }
+/* The panel's body is a flex column in places: code and variables keep
+   their height, and the panel scrolls, rather than squashing them. */
+.dbg-code, .dbg-vars, .dbg-bar, .dbg-state, .dbg-path { flex: none; }
+#lab:not(.inline).debugging .lab-col:has(#p-code:not([hidden])) { width: min(520px, 46vw); }
 .spans { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid
          color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .spans > li { position: relative; margin: 0 0 10px; }
@@ -1409,6 +1487,11 @@ pre.code .ln { color: #6b7690; display: inline-block; min-width: 3.2em; user-sel
   #lab.inline .lab-dock .sep { display: none; }
   #lab.inline .lab-col .panel .body { font-size: 14px; }
   #lab.inline .panel { max-height: none; }
+  /* Stepping needs room for code: half the width, and the panel scrolls in
+     itself so the view beside it does not grow a gap under it. */
+  #lab.inline.debugging { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  #lab.inline.debugging #p-code { max-height: 620px; }
+  #lab.inline.debugging #p-code .body { overflow-y: auto; min-height: 0; }
 }
 .labintro { margin-bottom: 0; }
 .labintro + .labnote { margin-top: 4px; }
@@ -1493,7 +1576,12 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
     panes = [p for p in INSPECTOR if p in have]
     # The code a lesson shows (its `lab: code:`), or on the Lab page every
     # trace: '*'. Rendered by lab.js from lab.json.
-    code_ids = ((lab_tasks or {}).get('code') or []) if inline_mode else ['*']
+    code_ids = ['*']
+    if inline_mode:
+        # A lesson's own tests, and every trace wherever the arm can be
+        # moved: the debugger is for whatever the reader just did.
+        listed = (lab_tasks or {}).get('code') or []
+        code_ids = (['*'] if have & {'sliders', 'teleop'} else []) + listed
     joints_panel = model and have & {'sliders', 'teleop'}
     # The real arm: the Lab page only, never a lesson, and only a robot
     # whose profile names its bus servos and their bus.

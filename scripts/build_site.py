@@ -106,6 +106,7 @@ import urllib.parse
 
 import yaml
 
+import build_assembly
 import build_lab
 
 #: The reading order for the reference section. Anything in docs/ not
@@ -2192,7 +2193,9 @@ def course_nav(meta, view, current, ready_total):
     parts.append(stages_nav(view, current))
 
     parts.append('<p class="map-title">Look things up</p><ul class="flat">')
-    for href, label in (('lab.html', f'Lab: drive the {esc(robot["name"])}'),
+    guide = ((('build.html', f'Build the {esc(robot["name"])}'),)
+             if meta.get('has_build') else ())
+    for href, label in (('lab.html', f'Lab: drive the {esc(robot["name"])}'), *guide,
                         ('tags/index.html', 'Topics'), ('glossary.html', 'Glossary'),
                         ('robot.html', f'About the {esc(robot["name"])}'),
                         ('../reference.html', 'Reference docs')):
@@ -2766,6 +2769,8 @@ def robot_page(meta, stages, counts):
              f'</section>',
              rewrite_links(render(robot['summary'])),
              '<h2>What it costs</h2>', rewrite_links(render(robot['price_note'])),
+             (f'<p><a href="build.html">Parts, wiring and assembly steps &rarr;</a></p>'
+              if meta.get('has_build') else ''),
              '<h2>What it teaches</h2><ul>']
     parts.extend(f'<li>{inline(t)}</li>' for t in robot['teaches'])
     parts.append('</ul>')
@@ -2952,6 +2957,8 @@ def build(root, out, stages, meta, tags):
     """Render the whole site into `out`. Returns the page count."""
     docs = root / 'docs'
     out.mkdir(parents=True, exist_ok=True)
+    assembly = build_assembly.load(root, meta['robot']['profile'])
+    meta = dict(meta, has_build=assembly is not None)
 
     version = (root / 'VERSION').read_text().strip() if (root / 'VERSION').exists() else ''
     # git is absent inside the build image, so the commit is passed in.
@@ -3105,6 +3112,9 @@ def build(root, out, stages, meta, tags):
                tag_page(tag, view, vocab))
     fwrite('tags/index.html', 'Topics', tags_index(view, vocab))
     fwrite('glossary.html', 'Glossary', glossary_page(view))
+    if assembly is not None:
+        for name, title, body in build_assembly.pages(assembly, lambda t: relink_docs(inline(t), doc_pages)):
+            fwrite(name, title, body, extra_style=build_assembly.STYLE)
     fwrite('robot.html', meta['robot']['name'], robot_page(meta, view, counts))
     fwrite('index.html', 'The course', index_html(view, meta, counts, vocab, front('lab.html')),
            **sim_page)
@@ -3159,6 +3169,13 @@ def main(argv=None):
     tags = load_tags(root)
     meta = load_meta(root)
     errors = validate(stages, root, tags, meta)
+    # The robot's wiring and assembly guide, when it has one: checked with
+    # the course, so a bad parts count or wire fails the same gate.
+    assembly = None
+    if not errors:
+        assembly = build_assembly.load(root, meta['robot']['profile'])
+        if assembly is not None:
+            errors = build_assembly.validate(assembly, build_lab.load_profile(root))
     if errors:
         print(f'  course/ has {len(errors)} problem(s):', file=sys.stderr)
         for error in errors:
@@ -3177,6 +3194,11 @@ def main(argv=None):
     ready, total = coverage(course_view(stages, meta))
     print(f'    on the {meta["robot"]["name"]}: {ready} of {total} lessons written, '
           f'{total - ready} planned')
+    if assembly is not None:
+        held = sum(bool(step.get('hold')) for step in assembly['steps'])
+        built = sum(step['verified'] == 'built' for step in assembly['steps'])
+        print(f'    build guide: {len(assembly["steps"])} steps, {held} on hold, '
+              f'{built} built here')
     if args.check:
         return 0
 

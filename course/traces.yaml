@@ -14,6 +14,10 @@
 # with the values the model computed written into each step's note.
 #
 # A note may use {names} the lab fills in from the action: see each trace.
+# `stops` is what the lab's debugger steps through: `at` is a piece of one
+# line of the snippet (course-check refuses it unless exactly one line has
+# it), `vars` what is in the code's own variables once that line has run,
+# and `when` skips the stop unless that value of the action is non-empty.
 # A lesson shows traces and tests with `lab: code: [ids]`; the Lab page
 # shows every trace.
 
@@ -28,30 +32,63 @@ traces:
         file: src/threevn_control/threevn_control/teleop.py
         symbol: Teleop._on_jog
         note: '{joint}: last target {from} + step {step} = {wanted} rad{clamped}'
+        stops:
+          - {at: 'target = self._current_target()', vars: {'target': 'the last target ({joint} at {from} rad)'}}
+          - {at: 'name = self._joints[self._joint]', vars: {'name': '{joint}'}}
+          - {at: 'step = JOG_STEPS[self._speed] * direction', vars: {'step': '{step}'}}
+          - {at: 'wanted = target[self._joint] + step', vars: {'wanted': '{wanted}'}}
+          - {at: 'clamped = clamp(wanted, limits)', vars: {'clamped': '{target}'}}
+          - {at: 'self._message = f''{name} at its limit''', when: clamped, vars: {'self._message': '{joint} at its limit'}}
+          - {at: 'target[self._joint] = clamped', vars: {'target[self._joint]': '{target}'}}
+          - {at: 'self._send_arm(target)'}
       - layer: teleop
         file: src/threevn_control/threevn_control/teleop.py
         symbol: Teleop._send_arm
         note: 'Publishes one JointTrajectory point to /arm_controller/joint_trajectory, {seconds} s away: [{positions}]'
+        stops:
+          - {at: 'msg.joint_names = list(self._joints)'}
+          - {at: 'point.positions = [float(p)', vars: {'point.positions': '[{positions}]'}}
+          - {at: 'point.time_from_start = Duration(', vars: {'seconds': '{seconds}'}}
+          - {at: 'self._arm_traj.publish(msg)', vars: {'msg': 'one point on /arm_controller/joint_trajectory'}}
       - layer: controller manager
         file: src/threevn_bringup/config/so101_controllers.yaml
         symbol: controller_manager.ros__parameters
         note: 'Runs the controllers at 50 Hz, and enforce_command_limits clamps every command to the URDF limits, below the hardware seam.'
+        stops:
+          - {at: 'update_rate: 50', vars: {'update_rate': '50 Hz'}}
+          - {at: 'enforce_command_limits: true'}
       - layer: trajectory controller
         file: src/threevn_bringup/config/so101_controllers.yaml
         symbol: arm_controller
         note: 'Interpolates from where the arm is to the point: one setpoint for each joint, every cycle.'
+        stops:
+          - {at: 'command_interfaces:'}
+          - {at: 'allow_partial_joints_goal: false'}
       - layer: hardware interface
         file: src/threevn_hardware/src/feetech_system_interface.cpp
         symbol: FeetechSystemInterface::write
         note: 'Every cycle: each joint''s command, or where it was last seen if nothing has commanded it.'
+        stops:
+          - {at: 'const double command = get_command<double>', vars: {'command': 'each joint''s setpoint this cycle'}}
+          - {at: 'goals.push_back(std::isfinite(command)', vars: {'goals': 'one for each servo, in radians'}}
+          - {at: 'if (!writeGoals(goals))'}
       - layer: hardware interface
         file: src/threevn_hardware/src/feetech_system_interface.cpp
         symbol: FeetechSystemInterface::writeGoals
         note: 'Radians to counts with the profile''s zero_count and direction, then one packet for all servos.'
+        stops:
+          - {at: 'const int count = feetech::toCount', vars: {'radians': '[{positions}] (the arm joints)'}}
+          - {at: 'values.push_back(', vars: {'values': 'one (id, two bytes) pair for each servo'}}
+          - {at: 'feetech::encodeSyncWrite(feetech::reg::kGoalPosition'}
+          - {at: 'return transport_->write(packet.data()', vars: {'packet': '{packet}'}}
       - layer: protocol
         file: src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
         symbol: encodeSyncWrite
         note: 'The bytes on the wire: {packet}'
+        stops:
+          - {at: 'std::vector<uint8_t> params = {address, length};', vars: {'address': '42 (goal position)', 'length': '2'}}
+          - {at: 'params.push_back(value.first);', vars: {'value.first': 'each servo id in turn'}}
+          - {at: 'return encode(kBroadcastId', vars: {'returns': '{packet}'}}
 
   home:
     title: Home, from the key to the bus
@@ -61,22 +98,41 @@ traces:
         file: src/threevn_control/threevn_control/teleop.py
         symbol: Teleop._on_home
         note: 'Every arm joint''s target to 0, over {seconds} s.'
+        stops:
+          - {at: 'self._target = [0.0] * len(self._joints)', vars: {'self._target': '[{positions}]'}}
+          - {at: 'self._send_arm(self._target, seconds=2.0)', vars: {'seconds': '{seconds}'}}
       - layer: teleop
         file: src/threevn_control/threevn_control/teleop.py
         symbol: Teleop._send_arm
         note: 'One JointTrajectory point: [{positions}]'
+        stops:
+          - {at: 'msg.joint_names = list(self._joints)'}
+          - {at: 'point.positions = [float(p)', vars: {'point.positions': '[{positions}]'}}
+          - {at: 'point.time_from_start = Duration(', vars: {'seconds': '{seconds}'}}
+          - {at: 'self._arm_traj.publish(msg)', vars: {'msg': 'one point on /arm_controller/joint_trajectory'}}
       - layer: trajectory controller
         file: src/threevn_bringup/config/so101_controllers.yaml
         symbol: arm_controller
         note: 'Interpolates there, one setpoint a cycle.'
+        stops:
+          - {at: 'command_interfaces:'}
       - layer: hardware interface
         file: src/threevn_hardware/src/feetech_system_interface.cpp
         symbol: FeetechSystemInterface::writeGoals
         note: 'Each setpoint as counts, every cycle.'
+        stops:
+          - {at: 'const int count = feetech::toCount', vars: {'radians': '[{positions}] (the arm joints)'}}
+          - {at: 'values.push_back(', vars: {'values': 'one (id, two bytes) pair for each servo'}}
+          - {at: 'feetech::encodeSyncWrite(feetech::reg::kGoalPosition'}
+          - {at: 'return transport_->write(packet.data()', vars: {'packet': '{packet}'}}
       - layer: protocol
         file: src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
         symbol: encodeSyncWrite
         note: 'At the end of the move: {packet}'
+        stops:
+          - {at: 'std::vector<uint8_t> params = {address, length};', vars: {'address': '42 (goal position)', 'length': '2'}}
+          - {at: 'params.push_back(value.first);', vars: {'value.first': 'each servo id in turn'}}
+          - {at: 'return encode(kBroadcastId', vars: {'returns': '{packet}'}}
 
   pose:
     title: A named pose, the way a scenario sends it
@@ -86,22 +142,41 @@ traces:
         file: src/threevn_control/threevn_control/robot_client.py
         symbol: RobotClient.move_to_named
         note: 'Looks up `{pose}` in the robot''s own description: [{positions}]'
+        stops:
+          - {at: 'return self.move_joints(self.pose(pose_name), duration)', vars: {'pose_name': '{pose}', 'self.pose(pose_name)': '[{positions}]'}}
       - layer: robot client
         file: src/threevn_control/threevn_control/robot_client.py
         symbol: RobotClient.move_joints
         note: 'Checks every position against its limit, then sends a FollowJointTrajectory goal and waits for the result.'
+        stops:
+          - {at: 'joints = self.arm_joints()', vars: {'positions': '[{positions}]'}}
+          - {at: 'self.check_within_limits(joint, float(position))'}
+          - {at: 'point.positions = [float(p) for p in positions]'}
+          - {at: 'return self._send(self._arm, goal, duration + 15.0, ''arm motion'')', vars: {'goal': 'one FollowJointTrajectory goal'}}
       - layer: trajectory controller
         file: src/threevn_bringup/config/so101_controllers.yaml
         symbol: arm_controller
         note: 'Accepts the goal, interpolates, and reports success when the arm is within its tolerances.'
+        stops:
+          - {at: 'command_interfaces:'}
+          - {at: 'goal_time: 2.0'}
       - layer: hardware interface
         file: src/threevn_hardware/src/feetech_system_interface.cpp
         symbol: FeetechSystemInterface::writeGoals
         note: 'Each setpoint as counts, every cycle.'
+        stops:
+          - {at: 'const int count = feetech::toCount', vars: {'radians': '[{positions}] (the arm joints)'}}
+          - {at: 'values.push_back(', vars: {'values': 'one (id, two bytes) pair for each servo'}}
+          - {at: 'feetech::encodeSyncWrite(feetech::reg::kGoalPosition'}
+          - {at: 'return transport_->write(packet.data()', vars: {'packet': '{packet}'}}
       - layer: protocol
         file: src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
         symbol: encodeSyncWrite
         note: 'At the pose: {packet}'
+        stops:
+          - {at: 'std::vector<uint8_t> params = {address, length};', vars: {'address': '42 (goal position)', 'length': '2'}}
+          - {at: 'params.push_back(value.first);', vars: {'value.first': 'each servo id in turn'}}
+          - {at: 'return encode(kBroadcastId', vars: {'returns': '{packet}'}}
 
   jaw:
     title: The jaw, from the key to the bus
@@ -111,14 +186,26 @@ traces:
         file: src/threevn_control/threevn_control/teleop.py
         symbol: Teleop._on_gripper
         note: 'A quarter of the travel between closed and open: {from} to {target} rad. Not onto the hard stop.'
+        stops:
+          - {at: 'travel = self.gripper_travel()'}
+          - {at: 'self._gripper_target = clamp(', vars: {'self._gripper_target': '{target} (was {from})'}}
+          - {at: 'goal.command.position = float(self._gripper_target)', vars: {'goal.command.position': '{target}'}}
+          - {at: 'self._gripper.send_goal_async(goal)'}
       - layer: gripper controller
         file: src/threevn_bringup/config/so101_controllers.yaml
         symbol: gripper_controller
         note: 'A GripperActionController: one joint, a position and an effort limit.'
+        stops:
+          - {at: 'joint: gripper'}
+          - {at: 'allow_stalling: true'}
       - layer: protocol
         file: src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
         symbol: encodeSyncWrite
         note: 'The jaw is servo 6 in the same packet: {packet}'
+        stops:
+          - {at: 'std::vector<uint8_t> params = {address, length};', vars: {'address': '42 (goal position)', 'length': '2'}}
+          - {at: 'params.push_back(value.first);', vars: {'value.first': 'each servo id in turn'}}
+          - {at: 'return encode(kBroadcastId', vars: {'returns': '{packet}'}}
 
 # Tests a lesson can show beside its simulation: the test's own code, and
 # a live check, in the lab's check syntax, of the state the test asserts.

@@ -437,6 +437,7 @@ async function main() {
             c.dur > 0 ? (d * dH(x)) / c.dur + v0 * dG(x) : 0];
   }
   function command(group, goal, seconds) {
+    dbgDrop();
     if (policy && !policyDriving) takeBack();
     const replaying = player;
     player = null;
@@ -517,6 +518,8 @@ async function main() {
   // target, not to where the arm is; it clamps at the limit and says so;
   // the jaw moves in quarters between closed and open, not between its
   // limits; a drive key on an arm with no base says there is none.
+  let walk = null;              // the debugger: {stops, at, held}
+  let pauseOnActions = false;   // hold each action until it is stepped through
   let selected = 0;
   let speed = teleop.speed;
   let message = '';
@@ -526,6 +529,7 @@ async function main() {
 
   function say(text) { message = text; status(); }
   function jog(direction, n = selected) {
+    if (dbgBusy()) return;
     selected = n;
     const name = ARM[selected];
     const j = J[name];
@@ -533,22 +537,31 @@ async function main() {
     const wanted = target[name] + teleop.jog_steps[speed] * direction;
     const clamped = clamp(wanted, j.lower, j.upper);
     if (clamped !== wanted) message = `${name} at its limit`;
-    target[name] = clamped;
-    command('arm', { ...target }, teleop.jog_seconds);
-    events.set('jog', performance.now());
-    trace('jog', { joint: name, from: before.toFixed(3), step: (teleop.jog_steps[speed] * direction).toFixed(3),
-                   wanted: wanted.toFixed(3), target: clamped.toFixed(3),
-                   clamped: clamped !== wanted ? `, clamped to its limit, ${clamped.toFixed(3)}` : '',
-                   seconds: teleop.jog_seconds, positions: ARM.map((n2) => target[n2].toFixed(3)).join(', ') });
+    const goal = { ...target, [name]: clamped };
+    act('jog', { joint: name, from: before.toFixed(3), step: (teleop.jog_steps[speed] * direction).toFixed(3),
+                 wanted: wanted.toFixed(3), target: clamped.toFixed(3),
+                 clamped: clamped !== wanted ? `, clamped to its limit, ${clamped.toFixed(3)}` : '',
+                 seconds: teleop.jog_seconds, positions: ARM.map((n2) => goal[n2].toFixed(3)).join(', ') },
+        goal, () => {
+          target[name] = clamped;
+          command('arm', { ...target }, teleop.jog_seconds);
+          events.set('jog', performance.now());
+        });
   }
   function goHome() {
-    ARM.forEach((n) => { target[n] = 0; });
-    command('arm', { ...target }, teleop.home_seconds);
+    if (dbgBusy()) return;
+    const goal = { ...target };
+    ARM.forEach((n) => { goal[n] = 0; });
     message = 'homing';
-    events.set('home', performance.now());
-    trace('home', { seconds: teleop.home_seconds, positions: ARM.map(() => '0.000').join(', ') });
+    act('home', { seconds: teleop.home_seconds, positions: ARM.map(() => '0.000').join(', ') },
+        goal, () => {
+          ARM.forEach((n) => { target[n] = 0; });
+          command('arm', { ...target }, teleop.home_seconds);
+          events.set('home', performance.now());
+        });
   }
   function jaw(direction) {
+    if (dbgBusy()) return;
     const lo = Math.min(model.gripper.open, model.gripper.closed);
     const hi = Math.max(model.gripper.open, model.gripper.closed);
     const next = clamp(gripTarget + (direction * (hi - lo)) / 4, lo, hi);
@@ -559,19 +572,26 @@ async function main() {
                               : 'jaw closed';
       return;
     }
-    const before = gripTarget;
-    gripTarget = next;
-    command('gripper', { [GRIP]: gripTarget }, teleop.jog_seconds);
-    trace('jaw', { from: before.toFixed(3), target: next.toFixed(3) });
+    act('jaw', { from: gripTarget.toFixed(3), target: next.toFixed(3) },
+        { ...target, [GRIP]: next }, () => {
+          gripTarget = next;
+          command('gripper', { [GRIP]: gripTarget }, teleop.jog_seconds);
+        });
   }
   function goPose(name, quiet = false) {
-    model.poses[name].forEach((v, k) => { target[ARM[k]] = v; });
-    command('arm', { ...target }, 1.0);
+    if (!quiet && dbgBusy()) return;
+    const goal = { ...target };
+    model.poses[name].forEach((v, k) => { goal[ARM[k]] = v; });
     message = `to ${name}`;
-    // The pose button that sends the arm where `h` does homes it too: a
-    // reader on a touch screen has no `h` key.
-    if (model.poses[name].every((v) => v === 0)) events.set('home', performance.now());
-    if (!quiet) trace('pose', { pose: name, seconds: 1.0, positions: model.poses[name].map((v) => v.toFixed(3)).join(', ') });
+    const send = () => {
+      model.poses[name].forEach((v, k) => { target[ARM[k]] = v; });
+      command('arm', { ...target }, 1.0);
+      // The pose button that sends the arm where `h` does homes it too: a
+      // reader on a touch screen has no `h` key.
+      if (model.poses[name].every((v) => v === 0)) events.set('home', performance.now());
+    };
+    if (quiet) send();
+    else act('pose', { pose: name, seconds: 1.0, positions: model.poses[name].map((v) => v.toFixed(3)).join(', ') }, goal, send);
   }
 
   const DRIVE = new Set(['w', 'a', 's', 'd']);
@@ -835,6 +855,7 @@ async function main() {
     }
     event.preventDefault();
     if (event.repeat || held.has(code)) return true;
+    dbgDrop();   // game mode moves the joints itself, past command()
     held.set(code, map);
     player = null;
     cue = null;
@@ -2012,13 +2033,145 @@ async function main() {
     packet.push(~sum & 0xff);
     return packet.map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
   }
-  function trace(id, vars) {
-    if (!CODE.traces[id] || !showTrace(id)) return;
-    vars.packet = packetFor((n) => (n === GRIP ? gripTarget : target[n]));
+  // An action the reader took: `goal` is what it asks for and `send` hands
+  // it to the arm. With the debugger on, `send` waits until the reader has
+  // stepped to the end of the path, or presses Continue. Until then nothing
+  // changes, not even the targets, so a real arm following them waits too.
+  function act(id, vars, goal, send) {
+    if (!CODE.traces[id] || !showTrace(id)) {
+      send();
+      return;
+    }
+    vars.packet = packetFor((n) => (n === GRIP ? (n in goal ? goal[n] : gripTarget) : goal[n]));
     lastTrace = { id, vars };
     const button = $('[data-toggle="p-code"]');
     if (button) button.classList.add('fresh');
+    walk = null;
+    if (pauseOnActions && codeBody) {
+      walk = { stops: stopsOf(lastTrace), at: 0, held: send };
+      if (button && button.getAttribute('aria-pressed') !== 'true') button.click();
+      say('paused in the debugger: the arm has not been sent this yet');
+    } else {
+      send();
+    }
     renderCode();
+  }
+  // ---- the debugger: a walk along the stops of the last action's trace.
+  // It replays the path the command takes through the repository's code,
+  // with the model's values. It is not that code running.
+  const stopsOf = (t) => CODE.traces[t.id].spans.flatMap((sp, span) =>
+    sp.stops.filter((st) => !st.when || t.vars[st.when]).map((st) => ({ span, ...st })));
+  function dbgBusy() {
+    if (!walk || !walk.held) return false;
+    say('paused in the debugger: Step, Continue or Cancel in the Code panel');
+    return true;
+  }
+  // Something else moved the arm (a slider, a replay, game mode): the held
+  // command was worked out from where the arm was, so it is not sent.
+  function dbgDrop() {
+    if (!walk || !walk.held) return;
+    walk = null;
+    say('the paused command was dropped: something else moved the arm');
+    renderCode();
+  }
+  function dbgRelease() {
+    const send = walk && walk.held;
+    if (!send) return;
+    walk.held = null;   // before sending: command() drops whatever is held
+    send();
+    say('sent: the arm is moving');
+  }
+  function dbgDo(verb, arg) {
+    if (verb === 'open') walk = { stops: stopsOf(lastTrace), at: 0, held: null };
+    else if (!walk) return;
+    else if (verb === 'step') {
+      if (walk.at < walk.stops.length - 1) walk.at += 1;
+      else dbgRelease();
+    } else if (verb === 'back') walk.at = Math.max(0, walk.at - 1);
+    else if (verb === 'over') {
+      // To the next function (or file) on the path.
+      const here = walk.stops[walk.at].span;
+      const next = walk.stops.findIndex((st, i) => i > walk.at && st.span !== here);
+      if (next >= 0) walk.at = next;
+      else { walk.at = walk.stops.length - 1; dbgRelease(); }
+    } else if (verb === 'continue') {
+      walk.at = walk.stops.length - 1;
+      dbgRelease();
+    } else if (verb === 'jump') {
+      const i = walk.stops.findIndex((st) => st.span === arg);
+      if (i >= 0) walk.at = i;
+    } else if (verb === 'close') {
+      if (walk.held) say('cancelled: the arm was not sent that command');
+      walk = null;
+    }
+    renderCode();
+  }
+  if (codeBody) {
+    codeBody.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dbg]');
+      if (!b || b.disabled) return;
+      const verb = b.dataset.dbg;
+      dbgDo(verb, Number(b.dataset.span));
+      // The panel is drawn again: keep the keyboard on the same control.
+      const again = $(`[data-dbg="${verb}"]${verb === 'jump' ? `[data-span="${b.dataset.span}"]` : ''}`, codeBody)
+        || $('[data-dbg]', codeBody);
+      if (again) again.focus({ preventScroll: true });
+    });
+    codeBody.addEventListener('change', (e) => {
+      if (!e.target.matches('[data-dbg-pause]')) return;
+      pauseOnActions = e.target.checked;
+      // Turning it off lets a held command go, rather than strand it.
+      if (!pauseOnActions) dbgRelease();
+      renderCode();
+      const box = $('[data-dbg-pause]', codeBody);
+      if (box) box.focus({ preventScroll: true });
+    });
+  }
+  const AROUND = 4;   // lines shown either side of the one halted on
+  function walkHTML() {
+    const tr = CODE.traces[lastTrace.id];
+    const stop = walk.stops[walk.at];
+    const sp = tr.spans[stop.span];
+    const lines = sp.code.split('\n');
+    const cur = stop.line - sp.start;
+    const from = Math.max(0, cur - AROUND), to = Math.min(lines.length, cur + AROUND + 1);
+    const code = lines.slice(from, to).map((line, k) =>
+      `<span class="row${from + k === cur ? ' cur' : ''}"${from + k === cur ? ' aria-current="true"' : ''}>` +
+      `<span class="ln">${sp.start + from + k}</span>${escHTML(line) || ' '}</span>`).join('');
+    // The variables in scope: those set so far in this function.
+    const seen = new Map();
+    walk.stops.slice(0, walk.at + 1).forEach((st, i) => {
+      if (st.span !== stop.span) return;
+      for (const [name, value] of Object.entries(st.vars)) {
+        seen.set(name, { value: fillNote(value, lastTrace.vars), now: i === walk.at });
+      }
+    });
+    const table = seen.size
+      ? '<table class="dbg-vars" aria-label="Variables"><tbody>' + [...seen].map(([name, v]) =>
+        `<tr class="${v.now ? 'new' : ''}"><th scope="row">${escHTML(name)}</th><td>${v.value}</td></tr>`).join('') +
+        '</tbody></table>'
+      : '';
+    const last = walk.at === walk.stops.length - 1;
+    const state = walk.held
+      ? '<p class="dbg-state paused"><b>Paused.</b> The arm has not been sent this command yet.</p>'
+      : '<p class="dbg-state">The command has been sent. Step back to look again.</p>';
+    const button = (verb, label, off, go) =>
+      `<button type="button" data-dbg="${verb}"${off ? ' disabled' : ''}${go ? ' class="go"' : ''}>${label}</button>`;
+    return `<div class="trace-head"><b>${escHTML(tr.title)}</b></div>` + state +
+      '<div class="dbg-bar" role="group" aria-label="Debugger">' +
+      button('back', '&#9664; Back', walk.at === 0) +
+      button('step', last && walk.held ? 'Step: send it' : 'Step &#9654;', last && !walk.held, true) +
+      button('over', 'Next function', last && !walk.held) +
+      button('continue', 'Continue', !walk.held) +
+      button('close', walk.held ? 'Cancel' : 'Close') + '</div>' +
+      `<div class="span-head"><span class="layer">${escHTML(sp.layer)}</span>${link(sp)} <code>${escHTML(sp.symbol)}</code></div>` +
+      `<p class="span-note">${fillNote(sp.note, lastTrace.vars)}</p>` +
+      `<p class="vh" aria-live="polite">Stop ${walk.at + 1} of ${walk.stops.length}, ${escHTML(sp.symbol)}, line ${stop.line}</p>` +
+      `<pre class="dbg-code">${code}</pre>` + table +
+      `<p class="code-section">The path &middot; stop ${walk.at + 1} of ${walk.stops.length}</p><ol class="dbg-path">` +
+      tr.spans.map((other, i) =>
+        `<li><button type="button" data-dbg="jump" data-span="${i}"${i === stop.span ? ' aria-current="step"' : ''}>` +
+        `${escHTML(other.layer)} &middot; ${escHTML(other.symbol)}</button></li>`).join('') + '</ol>';
   }
   const fillNote = (text, vars) => escHTML(text).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? escHTML(String(vars[k])) : m))
     .replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -2036,6 +2189,13 @@ async function main() {
   function renderCode() {
     if (!codeBody) return;
     const parts = [];
+    const traced = Object.keys(CODE.traces).some(showTrace);
+    if (traced) {
+      parts.push('<label class="dbg-toggle"><input type="checkbox" data-dbg-pause' +
+        `${pauseOnActions ? ' checked' : ''}> Debug: pause before the arm moves</label>`);
+    }
+    lab.classList.toggle('debugging', !!walk);   // the layout makes room for code
+    if (walk && lastTrace) parts.push(walkHTML());
     if (lessonTests.length) {
       parts.push('<p class="code-section">The tests this lesson is about</p><ul class="tests">');
       for (const id of lessonTests) {
@@ -2048,9 +2208,12 @@ async function main() {
       }
       parts.push('</ul>');
     }
-    if (lastTrace) {
+    if (walk && lastTrace) {
+      // The walk is above.
+    } else if (lastTrace) {
       const tr = CODE.traces[lastTrace.id];
       parts.push(`<p class="code-section">What you just did, in the repository's code</p>` +
+        '<p><button type="button" class="dbg-open" data-dbg="open">Step through it</button></p>' +
         `<div class="trace-head"><b>${escHTML(tr.title)}</b></div><ol class="spans">`);
       tr.spans.forEach((sp, i) => {
         parts.push(`<li><div class="span-head"><span class="layer">${escHTML(sp.layer)}</span>` +
@@ -2059,13 +2222,13 @@ async function main() {
           `<details data-k="span:${i}"><summary>the code</summary>${snippet(sp)}</details></li>`);
       });
       parts.push('</ol>');
-    } else if (Object.keys(CODE.traces).some(showTrace)) {
+    } else if (traced) {
       parts.push('<p class="sub">Jog a joint, send a pose or move the jaw: the code that ' +
         'would carry it on the real stack appears here, layer by layer.</p>');
     }
     parts.push('<p class="code-honest">The page runs a JavaScript model of the arm, not this ' +
       'code: this is the path a command takes on the real stack, with the values the model ' +
-      `computed. Snippets are the repository's own${CODE.commit ? `, at ${escHTML(String(CODE.commit).slice(0, 7))}` : ''}.</p>`);
+      `computed. Stepping walks that path; it is not a live debugger attached to running code. Snippets are the repository's own${CODE.commit ? `, at ${escHTML(String(CODE.commit).slice(0, 7))}` : ''}.</p>`);
     // Keep any open <details> open across a re-render.
     const open = new Set($$('details[open]', codeBody).map((d) => d.dataset.k));
     codeBody.innerHTML = parts.join('');
@@ -2223,6 +2386,7 @@ async function main() {
 
     // The sim takes the arm's pose: read-only, connected and not armed.
     function mirror() {
+      dbgDrop();   // the arm in your hand is moving this one
       for (const n of named) {
         const c = lastCounts[model.servos[n].id];
         if (!Number.isFinite(c)) continue;
