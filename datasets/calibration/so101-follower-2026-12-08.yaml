@@ -1,0 +1,13 @@
+# Calibration measured in the course lab's real-arm panel (Web Serial), 2026-12-08.
+# Read off the panel; directions checked against its RAD column (rad = (count - zero) * 2pi/4096).
+arm: follower
+date: 2026-12-08
+method: lab real-arm panel
+provenance: measured
+joints:
+  shoulder_pan:  {zero_count: 2200, direction: 1}
+  shoulder_lift: {zero_count: 2088, direction: 1}
+  elbow_flex:    {zero_count: 2037, direction: 1}
+  wrist_flex:    {zero_count: 2061, direction: 1}
+  wrist_roll:    {zero_count: 2089, direction: 1}
+  gripper:       {zero_count: 2046, direction: 1}   # jaws just touching, read separately; the panel first recorded 2162, jaw part open

@@ -296,12 +296,12 @@ A stage keeps everything the stages before it showed:
 
 | stage | adds |
 |---|---|
-| 1 Your environment | nothing: the arm, to turn and look at |
-| 2 Describing a robot | `sliders` (and the named poses), `frames`, the `states` and `tf` views |
-| 3 Making it move | `teleop` (keys and buttons), `bench` contact, `record` and replay |
-| 4 Make it trustworthy | nothing new |
-| 5 Make it real | the servo `bus` view |
-| 6 Make it capable | a `cube` on the bench, an overhead `camera` and its picture, the `dataset` view |
+| 1 Development environment | nothing: the arm, to turn and look at |
+| 2 Robot description | `sliders` (and the named poses), `frames`, the `states` and `tf` views |
+| 3 Simulation and control | `teleop` (keys and buttons), `bench` contact, `record` and replay |
+| 4 Testing, CI and delivery | nothing new |
+| 5 Hardware integration | the servo `bus` view |
+| 6 Kinematics, perception and learning | a `cube` on the bench, an overhead `camera` and its picture, the `dataset` view |
 
 A lesson can add more with `lab: scene: [...]`. `make course-check`
 refuses a task that needs a feature its lesson's scene does not have
@@ -696,3 +696,62 @@ question, and write the held steps.
 
 The wiring diagram shows what connects to what. It is not an electrical
 simulation and does not show cable routing, and the page says so.
+
+## A picture that fits the lesson: `show:`
+
+A lesson about tooling is not about the arm, so it need not carry the
+arm's simulation. A lesson may add `show:` to say what to draw instead:
+
+```yaml
+show:
+  kind: terminal        # robot | terminal | pipeline | layers
+```
+
+Without `show:` nothing changes. `kind: robot` is the simulation, as
+before. Any other kind replaces the lesson's inline simulation (its `lab:`
+tasks stay on the Lab page) and loads that kind's own script instead of
+`lab.js`. Everything is readable without JavaScript.
+
+| Kind | Draws | Keys |
+|---|---|---|
+| `terminal` | the lesson's own `steps:`: each `run` as prompt lines, its `expect` dimmed under it; Next and Back step through | none |
+| `pipeline` | a GitHub Actions workflow, from the file | `workflow`, `focus`, `note` |
+| `layers` | a Dockerfile's stages and layers, from the file | `dockerfile`, `target`, `change`, `note` |
+
+Every picture carries one line saying where it came from and what it is
+not. Files named by a `show:` must sit under `.github/workflows/`,
+`docker/` or `src/` (the site image copies exactly those), with no `..`.
+`make course-check` refuses an unknown kind or key, a missing file, a
+terminal with fewer than two steps that have a `run`, and a planned lesson
+with any kind but `robot`; `scripts/test_show*.py` break each rule once.
+
+A kind is `scripts/show_<kind>.py` (`KEYS`, `validate`, `render`, `STYLE`,
+optional `SCRIPT` and `caption`; see `scripts/build_show.py`) plus
+`scripts/show/<kind>.js`, imported only when a lesson uses it, so adding
+one is new files, not edits.
+
+## Colour follows the topic: families
+
+Every topic in `course/tags.yaml` belongs to one of four families, and the
+page takes the family's accent. The mapping is data: a `families:` section
+names each family, and each topic carries `family:`.
+
+| Family | Topics | Accent |
+|---|---|---|
+| `physical` | hardware, motion, simulation | amber |
+| `software` | ROS 2, architecture, testing, DevOps | blue |
+| `ai` | AI and MLOps | violet |
+| `ops` | RobOps, security, safety | green (warnings stay red) |
+
+A lesson's family is its FIRST tag's family. A topic page has its own
+family, a project page the family most common among its stage's lessons,
+and the build guide pages are `physical`. The page's `<body>` gets
+`data-family`; the home page, course index, reference, glossary and lab
+get none and look as they always did.
+
+A family overrides `--accent` and `--violet` (links, markers, numbers,
+terms) in both themes, so the page is still this site in another colour.
+The values are `FAMILY_LIGHT` and `FAMILY_DARK` in `scripts/build_site.py`.
+`scripts/test_topics.py` parses them and fails any below 4.5:1 against
+`--bg`, `--panel` and `--sunken`, in light and dark. `make course-check`
+refuses a topic with no family, or one that is not defined.

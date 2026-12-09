@@ -1,20 +1,22 @@
 id: describing
 number: 2
 kind: stage
-title: Describing a robot
+title: Robot description
 price: free
 summary: >-
-  Write down what the robot physically is — once — in a form that the
-  simulator, the tests and the hardware all read, and that a test can
-  check before anything moves.
+  Covers the SO-101's URDF and the profile overlay that completes it:
+  links and joints, a single source for physical data, inertia checks,
+  coordinate frames, parser-based tests and datasheet-derived joint
+  limits. Ends with a project that injects deliberate errors into the
+  profile and names the test that catches each.
 
 outcomes:
-  - Read a robot description as a tree of links and joints, and predict how each joint moves before you move it.
-  - Keep every number in exactly one place, even when most of the robot's description is somebody else's file.
-  - Check an inertia tensor you did not derive, and say what a wrong one does to a physics engine.
-  - Place the frames later stages depend on, and read any transform between them on a live robot.
-  - Test a description with two independent parsers, and derive joint limits from a datasheet rather than a guess.
-  - Make a description lie on purpose, and name the test that catches each lie.
+  - Read a robot description as a tree of links and joints, and predict the direction of each joint's motion before moving it.
+  - Locate every physical number about the robot in exactly one source, either upstream's URDF or the project's overlay.
+  - Validate a CAD-exported inertia tensor for symmetry, positive definiteness and the triangle inequality, and state the effect of an invalid tensor on a physics engine.
+  - Identify the frames later stages depend on, and read any transform between them on a running robot with `tf2_echo`.
+  - Check a description with two independent parsers, and derive joint effort and velocity limits from the servo datasheet.
+  - Introduce deliberate errors into a description and name the test that detects each.
 prerequisites:
   - Stage 1 complete — `make setup` and `make test` both pass.
 
@@ -24,23 +26,27 @@ prerequisites:
 scene:
   adds: [sliders, frames, states, tf]
   caption: >-
-    The arm as a description: drag a joint, turn on its frames, and read its limits and where the tool ends up.
+    The arm as its description defines it: drag a joint, show its frames, and read its limits and the tool position.
 
 lessons:
   - id: links-and-joints
-    title: A robot is a tree
+    title: Links, joints and the kinematic tree
     tags: [ros2]
     minutes: 30
-    objective: Read a robot description as links and joints, and predict how each joint moves.
+    objective: Read a robot description as a tree of links and joints, and predict the direction of each joint's motion.
+    show:
+      kind: graph
+      source: tf
+      focus: base_link
     body: |
-      A robot description — URDF, the Unified Robot Description Format — is
-      a **tree**. Each node is a *link*: a rigid body with a shape you see, a
-      shape that collides, and a mass. Each edge is a *joint*: how a child
-      link moves relative to its parent. If you have built a scene graph or
-      nested coordinate transforms, you already have the model; a joint is a
-      transform with one variable in it.
+      **Structure.** A robot description in URDF, the Unified Robot
+      Description Format, is a **tree**. Each node is a *link*: a rigid body
+      with a visual shape, a collision shape and a mass. Each edge is a
+      *joint*: the motion of a child link relative to its parent. The model
+      is that of a scene graph or a chain of nested coordinate transforms; a
+      joint is a transform with one variable.
 
-      Four joint types cover nearly everything:
+      **Joint types.** Four joint types cover nearly every mechanism:
 
       | type | moves | on the SO-101 |
       |---|---|---|
@@ -49,7 +55,7 @@ lessons:
       | prismatic | slides, between limits | none: it is how a sliding finger is described |
       | fixed | not at all | the bench clamp, and the tool frame |
 
-      The SO-101 is five rotating arm joints and a jaw:
+      **SO-101 joints.** The SO-101 has five revolute arm joints and a jaw:
 
       | joint | what it does | range |
       |---|---|---|
@@ -60,28 +66,29 @@ lessons:
       | `wrist_roll` | turns the gripper about its own axis | −157° … +163° |
       | `gripper` | swings the jaw open | −10° … +100° |
 
-      The elbow bends both ways, which is less common on small arms than it
-      sounds. Remember it: it matters in Tier 6, when the arm has to reach
-      down to the bench.
+      **Elbow.** The elbow bends in both directions, which is less common on
+      small arms than might be expected. This matters in Tier 6, when the
+      arm reaches down to the bench.
 
-      The jaw is revolute too. One jaw swings against a fixed one, so its
-      positions are radians, not millimetres, and one joint describes it. A
-      gripper with two moving fingers on one motor would need a *mimic*
-      joint, one that copies another's position; this one does not.
+      **Gripper.** The jaw is also revolute. One jaw swings against a fixed
+      one, so its position is in radians, not millimetres, and a single
+      joint describes it. A gripper with two moving fingers on one motor
+      would need a *mimic* joint, which copies another joint's position; the
+      SO-101 does not.
 
-      Its root is `world`, which upstream's file does not have. This project
-      adds it because an unclamped 632 g arm topples the first time a joint
-      moves, and a real SO-101 is clamped to a bench. The fixed joint is the
-      clamp.
+      **Root link.** The tree's root is `world`, which upstream's file does
+      not have. This project adds it because an unclamped 632 g arm topples
+      the first time a joint moves, and a real SO-101 is clamped to a bench.
+      The fixed joint from `world` to `base_link` represents the clamp.
 
-      And "tree" is a real constraint, not a metaphor. A description has
-      exactly one root and no loops — which is why a parallel linkage, a
-      mechanism with a closed loop in it, cannot be described directly.
+      **Tree constraint.** The tree structure is a real constraint. A
+      description has exactly one root and no loops, so a parallel linkage,
+      a mechanism containing a closed loop, cannot be described directly.
     lab:
       brief: >-
-        The same six joints as `make view`, in this page, with nothing to
-        install. Predict before you move: every slider stops at its
-        joint's limit.
+        The same six joints as `make view`, rendered in the page with
+        nothing to install. Predict each motion before making it; every
+        slider stops at its joint's limit.
       tasks:
         - do: Turn on **Frames**, or press `f`. Each joint's own axes appear; its axis is the blue one, z.
           check: {view: frames}
@@ -125,7 +132,7 @@ lessons:
           `elbow_flex` ±1.69, `shoulder_lift` ±1.75, `shoulder_pan`
           ±1.92.
       - do: >-
-          Look at it. Start the viewer, then open
+          Start the viewer, then open
           **http://localhost:8106/vnc.html** in a browser.
         run: make view
         expect: RViz with upstream's meshes, and a window of six joint sliders.
@@ -176,7 +183,7 @@ lessons:
           The axis is expressed in the joint's own frame, and the
           joint's origin rotates that frame relative to the parent
           link. The direction of motion is the axis and the origin
-          together; neither alone tells you.
+          together; neither alone determines it.
       - q: The SO-101's gripper has one actuated joint and no mimic. Why does it not need one?
         a: >-
           Only one jaw moves. It swings against a jaw that is part of the
@@ -199,28 +206,28 @@ lessons:
       - so101.md
 
   - id: one-source-of-truth
-    title: One source of physical truth
+    title: Upstream URDF and the profile overlay
     tags: [ros2, architecture]
     builds_on: [links-and-joints]
     minutes: 35
     objective: >-
-      Keep every number about the robot in exactly one place, including the
-      ones you did not write.
+      Keep every physical number about the robot in exactly one place,
+      including the values that come from upstream's URDF.
     body: |
-      The usual way to write a robot description is to type numbers into
-      XML. The usual result is the same number in four places, three of them
-      stale. The rule here is that every number has exactly one home — and
-      for the SO-101 that rule decides something unexpected: the home of most
-      of its numbers is not this repository.
+      **Single source.** Every number about the robot has exactly one home.
+      Typing values directly into XML tends to leave the same number in
+      several places, most of them stale. For the SO-101, the home of most
+      numbers is not this repository.
 
-      Its kinematic truth is upstream's URDF: TheRobotStudio's file, fetched
-      unmodified and pinned to one commit. Its link lengths, joint origins,
-      axes and position limits are theirs. Copying them into a file of our
-      own would create a second copy that could disagree with the first, with
-      nothing to say which was right.
+      **Upstream URDF.** The kinematic source of truth is TheRobotStudio's
+      URDF, fetched unmodified and pinned to one commit. Link lengths, joint
+      origins, axes and position limits are upstream's. Copying them into a
+      project file would create a second copy that could disagree with the
+      first, with nothing to establish which is correct.
 
-      So `so101_follower.yaml` is an **overlay**. It restates no link length,
-      origin or axis. It adds only what a URDF has no place for:
+      **Overlay.** `so101_follower.yaml` is therefore an **overlay**. It
+      restates no link length, origin or axis, and adds only what a URDF has
+      no place for:
 
       | in the profile | why |
       |---|---|
@@ -230,31 +237,32 @@ lessons:
       | the servo's datasheet figures | upstream's effort limits are placeholders |
       | the execution targets | `mock`, `gz` and `feetech` |
 
-      One function, `describe()`, puts the two together at launch, in memory.
-      The file in `vendor/` is never edited. Everything above it — the launch
-      files, the client that drives the controllers, the scenarios — reads
-      joints, poses and the tool frame from the profile, so none of them names
-      this robot. A different arm is a different profile, not an edit to code.
+      **Composition.** One function, `describe()`, combines the two at
+      launch, in memory. The file in `vendor/` is never edited. Everything
+      above it (the launch files, the client that drives the controllers,
+      the scenarios) reads joints, poses and the tool frame from the
+      profile, so none of them names this robot. A different arm is a
+      different profile, not a code change.
 
-      The rejected alternatives are worth knowing, because both look
-      reasonable. Copying upstream's URDF into this repository and editing it
-      creates a fork that silently stops matching the arm when upstream fixes
-      something. And a script that generates a URDF and commits it creates a
-      second artefact that drifts: someone eventually edits the generated
-      file, and every consistency test becomes meaningless.
+      **Rejected alternatives.** Two alternatives appear reasonable and were
+      rejected. Copying upstream's URDF into this repository and editing it
+      creates a fork that silently stops matching the arm when upstream
+      fixes something. A script that generates a URDF and commits the output
+      creates a second artefact that drifts: eventually someone edits the
+      generated file, and every consistency test becomes meaningless.
 
-      The figures the overlay does carry say where they came from. The
-      servo's have a `provenance` field, `datasheet` today, and a test
-      requires it. The joint friction is marked as an estimate, and each
-      servo's calibration as an assumption, because those are facts about an
-      assembled arm and none has been measured yet. The file says so in the
-      data, rather than in a comment nobody reads.
+      **Provenance.** The figures the overlay carries record their origin.
+      The servo figures have a `provenance` field, currently `datasheet`,
+      and a test requires it. Joint friction is marked as an estimate and
+      each servo's calibration as an assumption, because these are
+      properties of an assembled arm and none has been measured yet. The
+      status is recorded in the data, not in a comment.
     lab:
       brief: >-
         This page follows the same rule. It reads upstream's URDF for the
         joints and their limits, and the profile for the named poses and the
-        jaw, and types none of them itself. The pose buttons are the
-        overlay; where each slider stops is upstream.
+        jaw; it hard-codes none of them. The pose buttons come from the
+        overlay; each slider's limit comes from upstream.
       tasks:
         - do: Send the arm to `ready` with its button under the joints. Those five numbers live in the overlay, nowhere else.
           check: {pose: ready}
@@ -349,28 +357,30 @@ lessons:
       - decisions/0005-yaml-single-source.md
       - so101.md
   - id: inertia-is-computed
-    title: Check a number you did not derive
+    title: Validating CAD-exported inertia
     tags: [ros2, testing]
     builds_on: [one-source-of-truth]
     minutes: 25
     objective: >-
-      Check an inertia tensor you did not compute, and know what a wrong one
-      does to a simulation.
+      Validate an inertia tensor exported from CAD, and describe the effect
+      of an invalid tensor on a simulation.
     body: |
-      An inertia tensor describes how a body's mass is distributed — how
-      hard it is to spin about each axis. Physics engines need one for every
-      link. If it disagrees with the shape it describes, nothing throws: the
-      engine turns the disagreement into NaN the first time something touches
-      something else, or into a simulation that "explodes", which looks like
-      an unstable simulator rather than a wrong number.
+      **Inertia tensor.** An inertia tensor describes how a body's mass is
+      distributed, that is, its resistance to rotation about each axis.
+      Physics engines require one for every link. A tensor inconsistent with
+      its shape raises no error: the engine produces NaN at the first
+      contact, or a simulation that "explodes", which presents as an
+      unstable simulator rather than a wrong number.
 
-      The usual rule is never to type a number you can derive: compute each
-      tensor from the same mass and dimensions that produced the geometry, so
-      it cannot contradict the shape. The SO-101 reverses that. Its inertias
-      are upstream's, exported from CAD, and nothing in this project derived
-      them. So the lesson becomes **check a number you did not derive**.
+      **Derived versus imported.** The general rule is never to type a
+      number that can be derived: compute each tensor from the same mass and
+      dimensions that produced the geometry, so it cannot contradict the
+      shape. The SO-101 inverts this. Its inertias are upstream's, exported
+      from CAD, and nothing in this project derived them. The task is
+      therefore to **check a number that was not derived locally**.
 
-      Three checks catch nearly every impossible tensor, with no simulator:
+      **Three checks.** Three checks catch nearly every physically
+      impossible tensor without a simulator:
 
       - the tensor is **symmetric**
       - it is **positive definite** — no axis has zero or negative
@@ -378,20 +388,20 @@ lessons:
       - its principal moments satisfy the **triangle inequality** — no one
         moment exceeds the other two combined, which no real body can do
 
-      Plus a floor, because a near-zero value is another reliable way to
-      produce NaN on first contact.
+      A minimum-value floor is applied as well, because a near-zero moment
+      is another reliable cause of NaN on first contact.
 
-      A CAD export has failure modes of its own. A part exported in
-      millimetres where metres were meant is out by a factor of a million in
-      inertia. A tensor taken about the wrong point is plausible and wrong.
-      And unlike a box aligned to its axes, a printed part has real
-      off-diagonal terms, so a tensor with zeros there is not automatically
-      right.
+      **CAD export errors.** A CAD export has failure modes of its own. A
+      part exported in millimetres instead of metres is off by a factor of
+      one million in inertia. A tensor taken about the wrong point is
+      plausible and wrong. Unlike an axis-aligned box, a printed part has
+      real off-diagonal terms, so a tensor with zeros there is not
+      automatically correct.
 
-      The suite runs those three checks on the descriptions this project
-      generates itself, but not yet on the SO-101's, so here you run them by
-      hand. Catching a wrong tensor in a check that takes a second is the
-      cheapest place it will ever be caught.
+      **Current coverage.** The test suite runs these three checks on the
+      descriptions this project generates itself, but not yet on the
+      SO-101's, so this lesson runs them by hand. A check that takes one
+      second is the cheapest point at which a wrong tensor can be caught.
     lab:
       brief: >-
         This page has no masses, no inertia and no gravity: it moves joints
@@ -506,47 +516,56 @@ lessons:
       - testing.md
       - so101.md
   - id: frames-that-pay-later
-    title: Frames that save you a day each
+    title: Coordinate frames and TF
     tags: [ros2, motion]
     builds_on: [links-and-joints]
     minutes: 30
-    objective: Place the frames later phases assume, and read any transform between them on a live robot.
+    objective: Identify the frames later stages depend on, and read any transform between them on a running robot.
+    show:
+      kind: graph
+      source: tf
+      focus: gripper_frame_link
     body: |
-      Every link carries a coordinate frame, and ROS keeps them all in one
-      time-indexed tree called **TF**. Ask "where was the gripper relative
-      to the camera 0.3 seconds ago" and TF answers, interpolating if it
-      must. In this project exactly one thing writes the robot's frames to
-      it, `robot_state_publisher`, which reads the description and the live
-      joint positions. Nothing else ever publishes a transform by hand.
+      **TF.** Every link carries a coordinate frame, and ROS keeps all
+      frames in one time-indexed tree called **TF**. TF answers queries such
+      as the gripper's pose relative to the camera 0.3 seconds ago,
+      interpolating where necessary. In this project exactly one node writes
+      the robot's frames to TF: `robot_state_publisher`, which reads the
+      description and the live joint positions. No transform is published by
+      hand.
 
-      A few frames earn their keep long before anything uses them:
+      **Required frames.** Several frames are needed long before anything
+      uses them:
 
-      - **A fixed root.** The SO-101's is `world`, joined to `base_link` by a
-        fixed joint: the bench clamp. A robot that drives would put a
-        weightless `base_footprint` on the ground instead, so attaching a
-        base is one joint rather than a restructuring. This arm is bolted
-        down, so it needs no such frame.
+      - **A fixed root.** The SO-101's root is `world`, joined to
+        `base_link` by a fixed joint that represents the bench clamp. A
+        mobile robot would instead place a massless `base_footprint` on the
+        ground, so attaching a base is one joint rather than a
+        restructuring. This arm is bolted down and needs no such frame.
       - **A tool frame.** Every inverse-kinematics solver and motion planner
-        asks for one. Many robots call it `tool0`; the SO-101's is upstream's
-        `gripper_frame_link`, at the tip of the fixed jaw. Its name is
-        written once, in the profile, and the client, the scenarios and the
-        tests read it from there, so none of them hard-codes it.
+        requires one. Many robots name it `tool0`; the SO-101 uses
+        upstream's `gripper_frame_link`, at the tip of the fixed jaw. Its
+        name is written once, in the profile, and the client, the scenarios
+        and the tests read it from there; none of them hard-codes it.
       - **A camera optical frame**, separate from the camera's body frame.
-        This description has no camera yet. Tier 6 adds one, and this is the
-        frame to get right when it does.
+        Tier 6 adds the SO-101's fixed overhead camera with both frames:
+        `camera_link` for the body and `camera_optical_frame` for the image,
+        attached to `base_link` by the profile's overlay. The graph above
+        shows them.
 
-      That last one is the day-saver. Cameras and robots disagree about
-      axes: robot bodies use *x forward, z up*; the optical convention is
-      *z forward, x right, y down*. A fixed joint carrying exactly that
-      rotation — roll −90°, yaw −90° — lets each side keep its own
-      convention. Getting it wrong is the commonest perception bug there is:
-      everything runs, the rate is right, the numbers look plausible, and
-      the arm reaches 90° away from the object.
+      **Optical convention.** The optical frame prevents a common class of
+      error. Cameras and robots use different axis conventions: robot bodies
+      use *x forward, z up*; the optical convention is *z forward, x right,
+      y down*. A fixed joint carrying exactly that rotation (roll −90°, yaw
+      −90°) lets each side keep its own convention. An incorrect rotation is
+      the most common perception bug: everything runs, the rate is correct,
+      the numbers look plausible, and the arm reaches 90° away from the
+      object.
 
-      One thing will look broken in Gazebo later, so know it now: Gazebo
-      merges links joined by fixed joints, so a fixed frame such as the tool
-      frame may not exist there at all. That does not matter, because TF
-      comes from the description, not from Gazebo.
+      **Fixed frames in Gazebo.** Gazebo merges links joined by fixed
+      joints, so a fixed frame such as the tool frame may not exist in
+      Gazebo at all. This is expected and harmless, because TF is computed
+      from the description, not from Gazebo.
     lab:
       brief: >-
         `tf2_echo base_link gripper_frame_link`, live. The inspector's
@@ -626,60 +645,62 @@ lessons:
           on every robot and no robot's frame name leaks into the code.
     exercise:
       task: >-
-        The SO-101 will get a wrist camera. Sketch the two frames it
-        needs, `camera_link` and `camera_optical_frame`, with the fixed
-        rotation between them. Then decide where they should live. The
-        overlay restates no geometry, and a camera mount is geometry that
-        upstream did not design. What does that leave?
+        Suppose the SO-101 had a wrist camera as well as its overhead one.
+        Sketch the two frames it needs, `camera_link` and
+        `camera_optical_frame`, with the fixed rotation between them. Then
+        decide where they should live. The overlay restates no geometry,
+        and a camera mount is geometry that upstream did not design. What
+        option remains?
       hint: >-
         Upstream published a wrist-camera variant of its URDF in
         September 2026. Compare pinning a different upstream file with
-        adding a mount to the overlay.
+        adding a mount to the overlay, which is what the overhead camera
+        does: [decision 0006](decisions/0006-so101-overhead-camera.md) says
+        why.
     read:
       - architecture.md
       - perception.md
       - so101.md
   - id: two-parsers
-    title: Test it with two parsers, not one
+    title: Validating with independent parsers
     tags: [ros2, testing]
     builds_on: [fast-tests-or-no-tests]
     minutes: 30
-    objective: Check a description with independent tools, and know which bugs only raw XML reveals.
+    objective: Check a description with two independent parsers, and identify the defects that only the raw XML reveals.
     body: |
-      The description is checked by two parsers written by different people
-      in different languages: `urdf_parser_py`, in Python, which the unit
-      tests use, and `check_urdf`, the C++ reference parser that ships with
-      ROS. They have different leniencies, so a disagreement between them is
-      itself a finding.
+      **Two parsers.** The description is checked by two parsers written
+      independently in different languages: `urdf_parser_py`, in Python,
+      which the unit tests use, and `check_urdf`, the C++ reference parser
+      that ships with ROS. Their leniencies differ, so a disagreement between
+      them is itself a finding.
 
-      Some bugs are invisible to *any* parser, though, and the best example
-      is a duplicated link name. `urdf_parser_py` builds a dictionary keyed
-      by name, so the second link silently replaces the first and the parsed
-      tree looks perfectly healthy. The duplicate only exists **before**
-      parsing. So that check reads the raw XML.
+      **Pre-parse defects.** Some defects are invisible to *any* parser. A
+      duplicated link name is the main example: `urdf_parser_py` builds a
+      dictionary keyed by name, so the second link silently replaces the
+      first and the parsed tree appears valid. The duplicate exists only
+      **before** parsing, so that check reads the raw XML.
 
-      This is not hypothetical. On this project's first robot, mounting an
-      arm on a mobile base brought two links called `imu_link` into one
-      description: not a parse error, just a quiet loss of one of them. A
-      test now asserts both survive.
+      **Observed failure.** On this project's first robot, mounting an arm
+      on a mobile base introduced two links named `imu_link` into one
+      description. There was no parse error; one of the links was silently
+      lost. A test now asserts that both survive.
 
-      One more principle is easy to violate without noticing. Every test
-      gets its description from the same function, `describe()`, with the
-      same arguments that `ros2 launch` uses at runtime. A test that built
-      its URDF some other way would be testing itself — a description nobody
-      runs.
+      **Shared fixture.** Every test obtains its description from the same
+      function, `describe()`, with the same arguments that `ros2 launch`
+      uses at runtime. A test that built its URDF another way would test a
+      description nobody runs.
 
-      Here is the honest part. `make lint` runs `check_urdf` on every
-      profile named `threevn_*.yaml`, and the duplicate-name test is
-      parametrised over the same set, so the SO-101's overlay is skipped by
-      both. That is a gap. This lesson has you run the second parser by hand
-      and look at the gap, rather than pretend it is closed.
+      **Known gap.** `make lint` runs `check_urdf` on every profile named
+      `threevn_*.yaml`, and the duplicate-name test is parametrised over the
+      same set, so both skip the SO-101's overlay. This lesson runs the
+      second parser by hand and documents the gap rather than treating it as
+      closed.
     lab:
       brief: >-
-        This page reads upstream's URDF with a parser of its own, written
-        for the site and neither `urdf_parser_py` nor `check_urdf`. Where its
-        numbers agree with the ones `tf2_echo` prints from the running
-        description, that is a third independent reading agreeing.
+        This page reads upstream's URDF with its own parser, written for the
+        site and distinct from both `urdf_parser_py` and `check_urdf`. Where
+        its values agree with those `tf2_echo` prints from the running
+        description, a third independent reading agrees.
       tasks:
         - do: Open **Inspect**, then its **tf** view.
           check: {view: tf}
@@ -740,7 +761,7 @@ lessons:
         a: >-
           The parser stores links in a dictionary keyed by name, so the
           second silently overwrites the first. After parsing there is only
-          one — and the tree looks fine.
+          one, and the tree appears valid.
       - q: What is wrong with a test that builds its URDF with slightly different arguments from the launch file?
         a: >-
           It checks a description nobody runs. It can pass while the real one
@@ -758,43 +779,45 @@ lessons:
       - testing.md
       - so101.md
   - id: limits-from-the-datasheet
-    title: Limits come from the datasheet
+    title: Joint limits from the servo datasheet
     tags: [ros2, hardware, safety]
     builds_on: [links-and-joints]
     minutes: 25
-    objective: Derive effort and speed limits from the motors that must deliver them, and prove no joint exceeds them.
+    objective: Derive joint effort and velocity limits from the servo datasheet, and verify that no joint is configured beyond them.
     body: |
-      A joint's limits are not only *where* it may go. They also say how hard
-      it may push — effort — and how fast it may turn. Both come from the
-      motor that has to deliver them: here, six Feetech STS3215 bus servos,
-      whose figures sit in the profile's `servos:` block with
+      **Effort and velocity.** A joint's limits specify not only *where* it
+      may go but also its maximum effort and velocity. Both are determined
+      by the motor that delivers them: on the SO-101, six Feetech STS3215
+      bus servos, whose figures are in the profile's `servos:` block with
       `provenance: datasheet`.
 
-      The reason is the whole point of a simulator in this project. An
-      effort limit above the servo's stall torque lets the simulated arm
-      perform motions the real one cannot. **The motion succeeds in Gazebo
-      and stalls on the bench** — the sim-to-real gap this platform exists to
-      catch before it costs a servo.
+      **Sim-to-real gap.** An effort limit above the servo's stall torque
+      lets the simulated arm perform motions the real one cannot. **The
+      motion succeeds in Gazebo and stalls on the bench.** Catching this
+      sim-to-real gap before it damages a servo is a primary purpose of the
+      simulator in this project.
 
-      The SO-101 makes that concrete. Upstream's URDF declares `effort="10"`
-      and `velocity="10"` on every joint. Those are placeholders: 10 N·m is
-      about five times the 1.9 N·m an STS3215 stalls at. Left alone, the
-      simulated arm would lift what the real one cannot. So the overlay
-      replaces both with figures derived from the datasheet, and a test fails
-      if any joint is configured beyond what its servo can deliver.
+      **Upstream placeholders.** Upstream's URDF declares `effort="10"` and
+      `velocity="10"` on every joint. These are placeholders: 10 N·m is
+      about five times the STS3215's stall torque of 1.9 N·m, and with them
+      the simulated arm would lift loads the real one cannot. The overlay
+      replaces both with figures derived from the datasheet, and a test
+      fails if any joint is configured beyond what its servo can deliver.
 
-      Both are derated. The official bill of materials runs these 7.4 V
-      servos from a 5 V supply, and torque and speed fall roughly with
-      voltage, so the usable share is about 5 / 7.4. Speed is derated
-      further, because a datasheet's no-load speed is a best case that a
-      loaded motor never reaches. The supply derating is an estimate, marked
-      as one in the profile. These servos report their own load and speed, so
-      the first session on the physical arm is planned to measure it.
+      **Derating.** Both limits are derated. The official bill of materials
+      runs these 7.4 V servos from a 5 V supply; torque and speed fall
+      roughly in proportion to voltage, so the usable share is about
+      5 / 7.4. Speed is derated further, because a datasheet's no-load speed
+      is a best case that a loaded motor never reaches. The supply derating
+      is an estimate and is marked as one in the profile. The servos report
+      their own load and speed, and the first session on the physical arm is
+      planned to measure it.
 
-      This test checks configuration against capability. It cannot tell you
-      whether the arm can hold *itself* up — that needs masses, lengths and
-      gravity. The simulator measures that, and the arm holds every named
-      pose inside its derated limit of 1.30 N·m.
+      **Scope of the test.** The test compares configuration against
+      capability. It cannot determine whether the arm can hold *itself* up,
+      which depends on masses, lengths and gravity. The simulator measures
+      that: the arm holds every named pose within its derated limit of
+      1.30 N·m.
     lab:
       brief: >-
         The lab moves every joint no faster than the limit this lesson
@@ -892,25 +915,26 @@ lessons:
       - so101.md
       - safety.md
 project:
-  title: Make the description lie
+  title: Fault injection in the description
   minutes: 45
   brief: |
     A robot description is only as trustworthy as the checks that would
-    notice it lying. Change the SO-101's profile in three small, wrong
-    ways, one at a time, and for each one name the test that catches it.
-    Then find a lie that nothing catches. That is the better result,
-    because it is a test this project does not have yet.
+    detect an error in it. This project introduces three small, deliberate
+    errors into the SO-101's profile, one at a time, and names the
+    test that catches each. It then requires an error that no test catches;
+    such an error identifies a test this project does not yet have, and is the
+    more valuable result.
 
-    The lies go into `so101_follower.yaml`, the overlay. Upstream's URDF is
-    fetched, not committed, so you cannot lie in it here; and the overlay
-    restates no geometry, so there is no length to make negative. What it
-    does say — poses, servo figures, bus ids, the gripper's travel — is
-    where the lies go.
+    The errors go into the overlay, `so101_follower.yaml`. Upstream's URDF is
+    fetched, not committed, so it cannot be modified here, and the overlay
+    restates no geometry, so there is no length to make negative. The
+    overlay's own content (poses, servo figures, bus ids and the gripper's
+    travel) is where the errors go.
   tasks:
     - do: Run the suite once and write down its summary line, so you know what green looks like.
       run: make test
     - do: >-
-        First lie: in `src/threevn_robot_description/config/so101_follower.yaml`,
+        First error: in `src/threevn_robot_description/config/so101_follower.yaml`,
         raise `limit_derate.effort` from `0.68` to `1.2`, so the joints
         may push harder than the servo can. Run the suite, write down
         the test that fails, and revert.
@@ -918,14 +942,14 @@ project:
         make test
         git checkout src/threevn_robot_description/config/so101_follower.yaml
     - do: >-
-        Second lie: set the gripper's `open` to `1.7`, a few degrees
+        Second error: set the gripper's `open` to `1.7`, a few degrees
         short of the jaw's hard stop. Run the suite, write down the
         failing test, and revert.
       run: |
         make test
         git checkout src/threevn_robot_description/config/so101_follower.yaml
     - do: >-
-        Third lie: delete the last value from the `ready` pose, leaving
+        Third error: delete the last value from the `ready` pose, leaving
         four positions for five joints. That is the bug that once stopped
         every scenario at `home`. Run the suite, write down the first
         failing test, and revert.
@@ -933,12 +957,12 @@ project:
         make test
         git checkout src/threevn_robot_description/config/so101_follower.yaml
     - do: >-
-        Now invent a lie of your own that the suite does not catch. Make
+        Now invent an error of your own that the suite does not catch. Make
         the change, confirm `make test` stays green, and write two lines:
-        what the lie is, and the test that would catch it. Revert.
+        what the error is, and the test that would catch it. Revert.
   done_when:
-    - Three lies, each caught by a test you can name.
-    - One lie the suite does not catch, written down with the test that would catch it.
+    - Three errors, each caught by a test you can name.
+    - One error the suite does not catch, written down with the test that would catch it.
     - '`git status` shows the profile unchanged.'
   hints:
     - title: Which test caught it?
@@ -949,8 +973,8 @@ project:
     - title: Nothing failed
       body: >-
         Check that you saved the file, and that the summary line shows the
-        same number of tests as your green run. If it does, you may have
-        found your uncaught lie early.
+        same number of tests as the green run. If it does, the change may
+        be an uncaught error.
   read:
     - testing.md
     - so101.md

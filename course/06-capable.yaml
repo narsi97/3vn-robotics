@@ -1,27 +1,28 @@
 id: capable
 number: 6
 kind: tier
-title: Make it capable
+title: Kinematics, perception and learning
 # Planned as a $5 tier once the course matures; free for everyone until
 # then (decided 2026-11-15). Put the price back when payment opens.
 price: free
 summary: >-
-  An arm that reaches for things, picks them up, follows a second arm
-  you move by hand, sees what is in front of it, records what it saw,
-  learns from it, and ships the model like software. Including the parts
-  that do not work yet.
+  Covers numerical inverse kinematics, grasp verification, leader-follower
+  teleoperation, camera geometry, datasets, model shipping and imitation
+  learning on the SO-101. Lessons that depend on recorded data or a trained
+  model are marked planned.
 
 outcomes:
-  - Solve a five-joint arm's inverse kinematics numerically, and map what it can and cannot reach.
-  - Verify a grasp with two independent checks and a control — and report honestly when it fails.
+  - Solve the inverse kinematics of a five-joint arm numerically, and map its reachable workspace.
+  - Verify a grasp with two independent checks and a negative control, and report the result when it fails.
   - Drive the follower arm from a leader arm, and measure the lag between them.
-  - Turn pixels into metres, measure the error distribution, and find its physical cause.
-  - Build a dataset whose test set means something, fit a model that beats a closed-form baseline honestly, and ship it with gates, rollback and drift detection.
-  - Train a policy from demonstrations, and find the situations it was never shown.
+  - Convert pixels to metres, measure the error distribution, and identify its physical cause.
+  - Calibrate a real camera and measure its mount against the arm, so every number the geometry uses is measured rather than assumed.
+  - Build a dataset with a leak-free, episode-split test set, fit a model that beats a closed-form baseline, and ship it with promotion gates, rollback and drift detection.
+  - Train a policy from demonstrations, and measure the states in which it fails.
 prerequisites:
   - Tier 5 complete.
-  - Docker with 8 GB if you can spare it — a simulated camera is the heaviest thing in the course.
-  - For the last lesson, a GPU to train on, your own or rented.
+  - Docker with 8 GB of memory if available; the simulated camera is the heaviest workload in the course.
+  - For the last lesson, a GPU for training, owned or rented.
 
 # What this stage's lesson simulations add. A stage keeps everything the
 # stages before it showed, so the world grows with the course. See
@@ -29,7 +30,7 @@ prerequisites:
 scene:
   adds: [cube, camera, dataset]
   caption: >-
-    A world around the arm: a cube to reach for, an overhead camera and what it sees, and recordings kept as a dataset. Whatever would need a trained model is marked planned.
+    The arm's world: a cube to reach for, an overhead camera and its picture, and recordings kept as a dataset. Anything that needs a trained model is marked planned.
   # Only the stage's finished scene (its page and the front page): blocks
   # to sort into trays, and the prompts a policy would be given.
   final: [sort]
@@ -42,38 +43,39 @@ scene:
 
 lessons:
   - id: solve-the-arm
-    title: Solve the kinematics, and find out what the arm cannot do
+    title: Numerical inverse kinematics and workspace
     tags: [motion]
     builds_on: [links-and-joints]
     minutes: 40
     objective: >-
-      Turn a position into joint angles for a five-joint arm, and map the
-      arm's real workspace.
+      Compute joint angles for a target position on a five-joint arm
+      numerically, and measure the arm's top-down workspace.
     body: |
-      Forward kinematics — joint angles in, tool position out — is matrix
-      multiplication down the tree. Inverse kinematics is the question you
-      actually have: the cube is *there*; what angles put the jaw on it?
+      **Forward and inverse.** Forward kinematics maps joint angles to a tool
+      position by matrix multiplication down the kinematic tree. Inverse
+      kinematics (IK) is the problem a task actually poses: given the cube's
+      position, find the joint angles that put the jaw on it.
 
-      For a simple arm it has a closed form, a formula, and this project wrote
-      one. On the SO-101 that formula refuses to run, and the refusal is the
-      first result worth having: it needs exactly four driven joints with the
-      shoulder turning about one particular axis, and this arm has five, with
-      its axes written in rotated frames. A closed form applied to an arm it
-      does not fit does not fail — it returns angles that are wrong. A guard
-      that refuses, with the true reason, is worth more than one that passes.
+      **The closed form refuses.** For a simple arm IK has a closed-form
+      solution, and this project has one. It requires exactly four driven
+      joints, with the shoulder turning about one particular axis. The SO-101
+      has five, with axes written in rotated frames, so a structural guard
+      refuses to run the formula and reports why. A closed form applied to an
+      arm it does not fit does not fail; it returns wrong angles. A guard that
+      refuses with the true reason is preferable to one that passes.
 
-      So the SO-101 is solved **numerically**: start from a guess, compute
-      where the tool is, and step the joints to shrink the error, until it is
-      small enough or clearly cannot be. That needs a stopping rule, a way to
-      choose among the many answers a five-joint arm has for one position —
-      its wrist roll is free for most of them — and a way to say "out of
-      reach" rather than "nearly".
+      **Numerical solution.** The SO-101 is therefore solved numerically:
+      start from a guess, compute the tool position, and step the joints to
+      reduce the error until it is within tolerance or clearly cannot be. This
+      requires a stopping rule, a rule for choosing among the many solutions a
+      five-joint arm has for one position (the wrist roll is free for most of
+      them), and a way to report "out of reach" rather than "nearly".
 
-      Then the useful map: sweep the bench and record, for every point, whether
-      the jaw can reach it pointing down. The SO-101's elbow bends both ways
-      and its links are longer than many small arms', so its top-down
-      workspace should be larger. Should is not a measurement; this lesson
-      makes it one.
+      **Workspace map.** The solver then sweeps the bench and records, for
+      each point, whether the jaw can reach it pointing straight down. The
+      SO-101's elbow bends both ways and its links are longer than those of
+      many small arms, so its top-down workspace is expected to be larger.
+      This lesson turns that expectation into a measurement.
     concepts:
       - term: Inverse kinematics (IK)
         meaning: >-
@@ -86,7 +88,7 @@ lessons:
           Measured, not assumed.
       - term: Structural guard
         meaning: >-
-          A check that a method's assumptions hold before it runs — here, that
+          A check that a method's assumptions hold before it runs; here, that
           an arm has the joints a closed form was derived for.
     read:
       - manipulation.md
@@ -95,11 +97,11 @@ lessons:
       # The repository's code behind this lesson, in the Code tab.
       code: [ik-round-trip]
       brief: >-
-        Game mode is the same idea as this lesson's solver, felt by hand:
-        each frame, a small damped-least-squares step towards where the keys
-        ask. Reach the cube that way, then type in the answer the solver
-        gives for it: a different set of five angles, the same point. Then
-        find the two kinds of no: under the bench, and past the side.
+        Game mode applies the same method as this lesson's solver: each
+        frame, a small damped-least-squares step towards the position the
+        keys request. Reach the cube that way, then enter the solver's answer
+        for it: a different set of five angles for the same point. Then find
+        the two kinds of refusal: under the bench, and past the side.
       tasks:
         - do: Click the 3D view, press `G`, and bring the jaw down onto the cube, within 6 cm of the bench.
           hint: Arrows move the gripper in X and Y, `W`/`S` move it up and down; the cube is ahead and to the left.
@@ -140,7 +142,7 @@ lessons:
       top-down map, `make workspace AT="0.27 0.11 0.03"` gives two
       different answers for one point, and the solver's 23 tests pass.
     pitfalls:
-      - symptom: '`make workspace` sits there for a minute or more.'
+      - symptom: '`make workspace` runs for a minute or more with no output.'
         cause: The map solves every cell twice, numerically, and a cell with no answer costs every restart before the solver gives up on it.
         fix: Wait for it; `AT="x y z"` solves one point in a moment.
       - symptom: The tests say `skipped`, or `make workspace` says the description is not fetched.
@@ -160,35 +162,37 @@ lessons:
       task: Find what the solver does when a descent ends with a joint pressed against its limit, and why. Then pick a point near the cube and solve it with `make workspace AT=...` from the default start and from a seed of your choice in the shell, and compare the two answers.
       hint: Search `kinematics.py` for `pressed`; the wrist roll is the joint it is usually about.
   - id: prove-the-grasp
-    title: Prove the grasp — and what is still open
+    title: Verifying a grasp
     tags: [motion, testing, simulation]
     builds_on: [solve-the-arm, scenarios-are-tests]
     minutes: 40
     objective: >-
-      Verify a grasp with two independent checks and a control, and report
-      honestly when it fails.
+      Verify a grasp in Gazebo with two independent checks and a negative
+      control, and report the result when it fails.
     body: |
-      `pick_and_place` moves through named poses and closes the jaw, and
-      proves nothing about holding anything. This lesson makes the grasp a
+      `pick_and_place` moves through named poses and closes the jaw; it does
+      not establish that anything is held. This lesson turns the grasp into a
       test.
 
-      Two checks, from two sides, because each can be fooled alone. **The
-      robot's belief**: the jaw stopped short of closed, so something is
-      between the jaws. **Ground truth**: the simulator knows where the cube
-      is, and it rose with the jaw. And a **control**: the same grasp on empty
-      air must fail both checks, or the verifier is a detector that says yes to
-      nothing.
+      **Two checks and a control.** Each check can be fooled on its own, so
+      the verifier uses two from different sources. **The robot's belief**:
+      the jaw stopped short of closed, so something is between the jaws.
+      **Ground truth**: the simulator reports the cube's position, and the
+      cube rose with the jaw. A **control** repeats the grasp on empty air,
+      which must fail both checks; otherwise the verifier cannot distinguish
+      a grasp from nothing.
 
-      The SO-101 brings two complications. Its collision shapes are boxes,
-      for speed, and boxes are too coarse to grasp with: the fixed jaw's box
-      alone is 65 mm across and fills the gap the cube has to go in. So the
-      two jaw links went back to upstream's meshes, and the cost was
-      measured, not guessed: nothing you can see with the arm moving
-      freely, and most of the simulation's speed while the meshes are
-      actually squeezing the cube. And its jaw is a single swinging finger
-      against a fixed one, so the grasp is a pinch on one side, not a
-      squeeze from two: the cube's centre goes half a cube in from the fixed
-      jaw's inner face, not on the tool frame.
+      **Collision shapes.** The SO-101's collision shapes are boxes, for
+      speed, and boxes are too coarse to grasp with: the fixed jaw's box alone
+      is 65 mm across and fills the gap the cube must occupy. The two jaw
+      links therefore use upstream's meshes. The cost was measured: no
+      detectable difference while the arm moves freely, and most of the
+      simulation's speed while the meshes are in contact with the cube.
+
+      **Pinch point.** The jaw is a single swinging finger against a fixed
+      one, so the grasp is a one-sided pinch, not a two-sided squeeze. The
+      cube's centre is placed half a cube in from the fixed jaw's inner face,
+      not on the tool frame.
     concepts:
       - term: Belief versus ground truth
         meaning: >-
@@ -203,11 +207,12 @@ lessons:
       - gazebo.md
     lab:
       brief: >-
-        Go through the grasp by hand, the control included. The page has no
-        contact: its jaw closes straight through the cube, and nothing rises
-        with it. That is the point. Moving through poses and closing the jaw
-        proves nothing. The page is kinematic, with no physics; the two
-        checks run in Gazebo, with mesh-shaped jaws, in the steps below.
+        Perform the grasp by hand, including the control. The page has no
+        contact: the jaw closes straight through the cube, and nothing rises
+        with it. This illustrates the lesson's point: moving through poses
+        and closing the jaw proves nothing. The page is kinematic, with no
+        physics; the two checks run in Gazebo, with mesh-shaped jaws, in the
+        steps below.
       tasks:
         - do: Open the jaw fully, with `[` four times (or the jaw's **+** button), or `Space` in Game mode.
           check: {joint: gripper, above: 1.39}
@@ -236,7 +241,7 @@ lessons:
       the cube, both false for the control, and ends `ok`.
     pitfalls:
       - symptom: The jaw closes to about 0.00 rad on the cube, and the cube does not rise.
-        cause: Box collisions on the jaws. The fixed jaw's bounding box fills the space between the jaws, so the cube is pushed aside, never pinched. That is what the first run here did.
+        cause: Box collisions on the jaws. The fixed jaw's bounding box fills the space between the jaws, so the cube is pushed aside, never pinched. The first run of this verifier failed this way.
         fix: '`gripper_link: mesh` and `moving_jaw_so101_v1_link: mesh` under `collision.links` in the profile.'
       - symptom: The close never reports, and the verifier stops with `gripper - no result within 15s of robot time`.
         cause: 'The controller''s stall check. Closed on the cube at its effort limit, the jaw trembles at 0.003 to 0.024 rad/s where the meshes touch, over the default 0.001 rad/s, so it is never "stopped".'
@@ -248,14 +253,14 @@ lessons:
       - q: Why does the verifier turn the cube square to the jaws before grasping?
         a: With the jaw pointing down the wrist roll is free, so the solver's answer decides which way the jaws face. This lesson is about whether a grasp can be believed; finding the cube's orientation from the camera is separate work.
       - q: Holding the cube cost the simulation most of its speed. Why not leave the jaws as meshes and ignore it?
-        a: Every timing result is stretched while it lasts, and the test suite's floor is 0.3. The cost is measured so it can be paid only where a grasp needs it, which is why every other link stays a box.
+        a: Every timing result is stretched while contact lasts, and the test suite's real-time-factor floor is 0.3. The cost is measured so it is paid only where a grasp needs it, which is why every other link stays a box.
       - q: Which of the two checks will still exist on the physical arm?
         a: Holding, which reads the jaw's own position. Lifted asks the simulator where the cube is, and a real bench has no one to ask.
     exercise:
       task: Switch the jaws back to boxes, restart, and run `make grasp`. Record what holding and lifted say, and explain each from the geometry of the boxes.
       hint: The fixed jaw's collision box is printed by `make urdf`; compare its size with the cube's 35 mm.
   - id: leader-and-follower
-    title: 'Two arms, one motion: leader and follower'
+    title: Leader-follower teleoperation
     tags:
       - motion
       - hardware
@@ -264,51 +269,51 @@ lessons:
       - find-zero
     minutes: 40
     objective: >-
-      Drive the follower arm from a leader arm moved by hand, and measure
-      how far behind it runs.
+      Drive the follower arm from a hand-moved leader arm, and measure the
+      follower's lag behind it.
     body: |
-      The SO-101 is designed as a pair. The **follower** is the arm this
-      course drives. The **leader** is a second, lighter arm with the same
-      joints, whose servos are geared to be pushed by hand: you move it, and
-      the follower copies. It is how most demonstrations for robot learning
-      are recorded, and it is the next lesson's data source.
+      **The pair.** The SO-101 is designed as a pair. The **follower** is the
+      arm this course drives. The **leader** is a second, lighter arm with the
+      same joints, whose servos are geared to be back-driven by hand; the
+      follower copies its motion. Most demonstrations for robot learning are
+      recorded this way, and the leader is the data source for the next
+      lessons.
 
-      In this stack it is one more client of the same interface. A node reads
-      the leader's six positions off its own bus and sends them to the
-      follower's trajectory controller, the topic the keyboard teleop uses.
-      Nothing below the seam changes, and the follower does not know whether
-      its targets come from a keyboard, a script or a hand.
+      **One more client.** In this stack the leader is one more client of the
+      existing interface. A node reads the leader's six positions from its own
+      bus and sends them to the follower's trajectory controller, on the topic
+      the keyboard teleop uses. Nothing below the seam changes, and the
+      follower cannot tell whether its targets come from a keyboard, a script
+      or a hand.
 
-      Three things make it interesting. **Calibration twice**: each arm has
-      its own zeros and directions, and a leader read through the follower's
-      calibration moves the follower somewhere else. **Lag**: every target
-      crosses a bus, a node and a controller, and the follower runs behind the
-      leader by an amount worth measuring, because a demonstration recorded
-      with lag teaches the lag. **Limits**: a hand can push the leader faster
-      and further than the follower may go, so the follower's limits decide,
-      not the leader's.
+      **Design concerns.** *Calibration twice*: each arm has its own zeros and
+      directions, and a leader read through the follower's calibration moves
+      the follower to the wrong place. *Lag*: every target crosses a bus, a
+      node and a controller, so the follower runs behind the leader; this
+      must be measured, because a demonstration recorded with lag teaches the
+      lag. *Limits*: a hand can push the leader faster and further than the
+      follower may go, so the follower's limits take precedence.
 
-      Before either arm exists, both can be rehearsed: two simulated buses,
-      one for each. The leader's bus has a simulated hand on it, a servo
-      swung back and forth while limp, and the reader only reads it. What
-      the rehearsal measures is the software's share of the lag: a bus
-      read, the node, the controller, the driver, a bus write and a
-      simulated servo. A real pair adds gears, USB adapters and real
-      servos, and nobody has measured that yet; it waits on the physical
-      leader arm.
+      **Rehearsal on simulated buses.** Both arms can be rehearsed before
+      either exists, with one simulated bus each. The leader's bus carries a
+      simulated hand, a servo swung back and forth while limp, and the reader
+      only reads it. The rehearsal measures the software's share of the lag:
+      a bus read, the node, the controller, the driver, a bus write and a
+      simulated servo. A real pair adds gears, USB adapters and real servos;
+      that share has not been measured and waits on the physical leader arm.
     concepts:
       - term: Leader arm
         meaning: >-
           A hand-moved arm whose joint positions are read and sent to another
           arm as targets. The SO-101's is geared to be back-driven easily.
       - term: Follower arm
-        meaning: The arm that copies a leader. The one that does the work.
+        meaning: The arm that copies a leader and does the work.
     read:
       - so101.md
     lab:
       brief: >-
-        There is one arm here, so you are the leader: Record captures what
-        your hand does, and Replay is the follower copying it. The **servo bus**
+        The page has one arm, so you act as the leader: Record captures the
+        motion you make, and Replay is the follower copying it. The **servo bus**
         view shows the goal counts the follower would be sent. With a real
         leader arm, the Lab page's **Leader** panel reads it over Web Serial
         and the sim copies it; arm the follower in its **Arm** panel and it
@@ -366,7 +371,7 @@ lessons:
         fix: '`HAND=1:600:4` on the leader''s `make fake-bus`, or a real hand on a real leader.'
     quiz:
       - q: Why can the leader reader not enable torque on the leader's servos?
-        a: A leader is limp so a hand can move it. A reader that could lock its servos could lock a student's hand in place, so the module that talks to the leader's bus has no write instruction at all.
+        a: A leader is limp so a hand can move it. A reader that could lock its servos could trap a student's hand, so the module that talks to the leader's bus has no write instruction at all.
       - q: What does the 90 to 120 ms measured here leave out?
         a: Everything physical. Two fake buses measure a bus read, the node, the controller, the driver, a bus write and a simulated servo. Real servos, gears and USB adapters add their own, which waits on the physical pair.
       - q: The leader is pushed past the follower's limit. Who wins, and why does the lag check then fail?
@@ -375,45 +380,44 @@ lessons:
       task: Find the reader's rate in the profile, halve it, and measure the lag again. Explain the change from what one tick of the reader costs.
       hint: '`rate_hz` in the `leader:` block; a target is sent once per tick, and the trajectory it sends ends two ticks ahead.'
   - id: it-sees
-    title: A camera, and the geometry behind it
+    title: Camera geometry and back-projection
     tags: [motion]
     builds_on: [frames-that-pay-later]
     minutes: 40
     objective: >-
-      Turn pixels into a position in metres, measure the error, and find its
-      physical cause.
+      Convert a pixel to a position in metres in the arm's frame, measure the
+      error distribution, and identify its physical cause.
     body: |
-      A camera gives you pixels. The arm needs metres, in its own frame. The
-      path between them is geometry you can check: the **pinhole model** turns
-      a pixel into a ray, the camera's **intrinsics** say how, and the
-      camera's place in the TF tree turns that ray into the arm's frame.
-      Get the optical frame wrong and the arm reaches 90° away from the
-      object, with every rate and number looking fine — the frame lesson in
-      stage 2 was about exactly this.
+      **Pixels to metres.** A camera produces pixels; the arm needs metres in
+      its own frame. The conversion is checkable geometry: the **pinhole
+      model** turns a pixel into a ray, the camera's **intrinsics** define
+      that mapping, and the camera's place in the TF tree transforms the ray
+      into the arm's frame. A wrong optical frame makes the arm reach 90° away
+      from the object while every rate and number looks correct, the failure
+      covered in the stage 2 frames lesson.
 
-      The SO-101 needed a camera first. Two placements are common: on the
-      wrist, where it sees what the jaw is about to touch and moves with
-      every joint, or fixed above the bench, where the geometry is simpler
-      and the arm gets in its own way. This project chose **fixed
-      overhead**, and wrote down why (ADR 0006): from a camera that never
-      moves, a pixel is a ray in a frame that never moves, so every step
-      from pixel to metres can be checked by hand. The wrist camera's
-      pixel also carries five joints of forward kinematics and their
-      timing, which is a later lesson.
+      **Placement.** Two placements are common: on the wrist, where the
+      camera sees what the jaw is about to touch and moves with every joint;
+      or fixed above the bench, where the geometry is simpler and the arm can
+      occlude its own view. This project chose **fixed overhead** (ADR 0006).
+      From a camera that never moves, a pixel is a ray in a fixed frame, so
+      every step from pixel to metres can be checked by hand. A wrist camera's
+      pixel also depends on five joints of forward kinematics and their
+      timing, which is left to a later lesson.
 
-      Upstream's description has no camera, so it is overlay, like the
-      world anchor: the profile says where it is, and the description
-      gains `camera_link` and `camera_optical_frame` on every target, and a
-      rendered sensor in Gazebo. The world decides whether to pay to render
-      it, and on a CPU that is a real decision: with shadows on, the
-      real-time factor fell from about 0.9 to 0.12.
+      **Overlay.** Upstream's description has no camera, so it is added as an
+      overlay, like the world anchor. The profile states its pose, and the
+      description gains `camera_link` and `camera_optical_frame` on every
+      target, plus a rendered sensor in Gazebo. Each world decides whether to
+      render it, which matters on a CPU: with shadows on, the real-time factor
+      fell from about 0.9 to 0.12.
 
-      A pixel alone does not say how far away anything is. Something has
-      to: here, a guess at the height the cube is at, a plane the ray is
-      met with. Then measure, against the simulator's ground truth, how far
-      off the estimate is — not one number but a distribution, against where
-      the cube was in the picture — and find the physical cause of its shape
-      before reaching for a model.
+      **Depth and error.** A pixel alone does not give distance. One more
+      fact is required: here, an assumed height for the cube, a plane the ray
+      is intersected with. The estimate is then measured against the
+      simulator's ground truth, as a distribution over the cube's position in
+      the picture rather than a single number, and the physical cause of its
+      shape is identified before any model is considered.
     concepts:
       - term: Pinhole model
         meaning: >-
@@ -435,7 +439,7 @@ lessons:
       brief: >-
         A fixed overhead camera looks straight down at the bench; its
         picture is inset in the view and its frustum is drawn. Move the jaw
-        through it and compare the picture with what **tf** says. The page
+        through it and compare the picture with what **tf** reports. The page
         is kinematic, a drawing of the arm with no physics and no rendered
         sensor; turning a real rendered picture into metres, and measuring
         the error, is the Gazebo half below.
@@ -462,20 +466,20 @@ lessons:
         expect: 'Nine numbers, a 3 x 3 matrix row by row: `433.24539185` twice on the diagonal (fx = fy), `320.` and `240.` for the centre, and a `1.` last. 320 / tan(36.45°) is 433.2. At 0.7 m, one pixel is 1.6 mm on the bench.'
       - do: Measure. The simulator puts the cube at 30 places on the bench; each time the script finds it in the picture, back-projects the pixel onto the plane through the cube's centre, and compares with where the simulator says it is. About three minutes.
         run: make camera
-        expect: '`30 positions seen, 0 missed`, `median 1.3 mm`, `worst 2.0 mm`, and the shape: `the same everywhere: +1.0 mm in x, +0.8 mm in y` and `+0.4 mm outward per 100 mm`. Then `ok`.'
+        expect: '`30 positions seen, 0 missed`, `median 1.3 mm`, `worst 2.0 mm`, and the shape: `the same everywhere: +0.9 mm in x, +0.8 mm in y` and `+0.2 mm outward per 100 mm`. Then `ok`.'
       - do: 'The part that is the same everywhere is about half a pixel, 0.8 mm, in each direction. The blob''s centre is an average of pixel indices, and index 0 is the first pixel''s centre. The intrinsics put the image centre at 320, the edge between pixels 319 and 320, so they count pixel centres at 0.5, 1.5, and so on: every index is half a pixel short. Add the half pixel back and measure again.'
         run: make camera ARGS="--shift-px 0.5"
-        expect: '`median 0.4 mm`, `worst 0.9 mm`, and `+0.2 mm in x, +0.0 mm in y`. The constant part was the half pixel.'
+        expect: '`median 0.4 mm`, `worst 0.9 mm`, and `+0.1 mm in x, +0.0 mm in y`. The constant part was the half pixel.'
       - do: Now get the height wrong on purpose, and assume the cube lies flat on the bench.
         run: make camera ARGS="--plane-z 0"
-        expect: '`median 4.8 mm`, `worst 8.2 mm`, and `+2.9 mm outward per 100 mm`. The geometry predicts 17.5 / (723 − 17.5) = 2.5 mm per 100 mm on top of the 0.4 already there: a ray met too low lands too far out, in proportion to how far out it is.'
+        expect: '`median 4.8 mm`, `worst 8.2 mm`, and `+2.7 mm outward per 100 mm`. The geometry predicts 17.5 / (723 − 17.5) = 2.5 mm per 100 mm on top of the 0.2 already there: a ray met too low lands too far out, in proportion to how far out it is.'
       - do: Run the arithmetic's tests, which need no simulator.
         run: "make shell\ncd /ws/src/threevn_perception\npython3 -m pytest test/test_detector.py -q\n"
         expect: '`33 passed`, among them the principal point landing straight below the camera, the two signs a mirrored picture gets wrong, and a wrong height costing in proportion to distance.'
     checkpoint: >-
       `make camera` in `so101_bench` sees the cube at all 30 places with a
-      median error under 2 mm, and you can say what each part of the error
-      is: half a pixel that is the same everywhere, and a part that grows
+      median error under 2 mm, and each part of the error can be
+      attributed: half a pixel that is the same everywhere, and a part that grows
       with distance from the point under the camera when the assumed height
       is wrong.
     pitfalls:
@@ -501,30 +505,243 @@ lessons:
     exercise:
       task: Find a height for `--plane-z` that makes the growing part of the error zero, and explain why it is not the cube's top, 35 mm, even though the top is most of what the camera sees.
       hint: Off-axis, the camera also sees the side of the cube that faces it, which pulls the blob towards the point under the camera.
+  - id: a-real-camera
+    title: Calibrating a real camera and checking its mount
+    tags: [hardware, motion]
+    builds_on: [it-sees, find-zero]
+    minutes: 60
+    objective: >-
+      Put a USB webcam over the real arm, measure its intrinsics, lens
+      distortion and pose instead of assuming them, and measure the
+      pixels-to-metres error against the arm itself.
+    body: |
+      **What the simulator gave for free.** In `it-sees` every fact the
+      geometry needs was exact: the intrinsics came from `hfov_deg`, the lens
+      had no distortion, and the camera sat precisely where the profile said.
+      A real webcam gives none of these. Each is a number about one camera,
+      on one stand, over one arm, and like the servo zeros in `find-zero` it
+      starts as `assumed` and becomes `measured`. Two files carry the label:
+      the profile's camera block for the pose, and
+      `so101_overhead_camera.yaml`, the camera's own numbers in the format
+      ROS's camera_info_manager reads.
+
+      **Getting the picture into the container.** Docker on macOS cannot
+      pass a USB device into a container, which is the same problem the
+      servo bus has. So the webcam is opened on the host, by
+      `scripts/camera_host.py` with OpenCV in `.venv-host`, and its frames
+      are pushed over a socket into `camera_bridge` in the container. The
+      same path is used on Linux. The bridge publishes `/camera/image_raw`
+      and `/camera/camera_info` in `camera_optical_frame`, exactly as Gazebo
+      does. Nothing downstream can tell the real camera from the simulated
+      one, which is the hardware seam from stage 1, for a sensor. The port
+      is published on the host's loopback only, and it is one more row for
+      the stage 5 table: whoever connects is the camera.
+
+      **Intrinsics and distortion.** A real lens bends straight lines, most
+      at the edges of the picture. The pinhole model still holds, but only
+      after the pixel is **undistorted**: five coefficients move it back to
+      where a perfect lens would have put it. Both the intrinsics and the
+      coefficients are measured by **calibration**: a printed checkerboard,
+      photographed in many poses, and a solver that finds the numbers that
+      explain every corner. One pixel is about 1.6 mm on this bench, so a
+      corner pixel left ten pixels out is 16 mm of error that no later step
+      can see.
+
+      Calibration reports its own error, the **reprojection error**, in
+      pixels. A small one proves the numbers explain the photographs; it
+      does not prove they explain the bench. The calibrate script refuses
+      four things, and each rule was found by testing it on photographs
+      drawn through a lens with known numbers first:
+
+      - Boards that leave any of nine cells of the picture empty. Distortion is largest exactly where boards held in the middle never go.
+      - A photograph that disagrees with the rest. One drawn photograph with a single corner found 19 px out moved the image centre by 20 px; such photographs are dropped by name and the fit is run again.
+      - A sixth-power distortion term, unless asked for. Left free, it fitted the noise in the outermost corners and returned a lens that folds the picture over a few pixels inside its corner.
+      - A lens model that folds the picture anywhere on its edge.
+
+      It also reports the box the corners reached. Outside it the lens
+      model is a guess: on the drawn lens, under 1 px inside the box and 4
+      to 5 px past it. The numbers hold for one mode, so photograph at the
+      resolution the robot runs at, and turn autofocus off, because focusing
+      moves the focal length the calibration measured.
+
+      **The mount is a claim.** The profile says the camera is at
+      `[0.226, 0.0, 0.723]`, looking straight down. A real stand is not.
+      A tilt of 1° at 0.723 m moves every estimate by about 13 mm, the same
+      everywhere: the same signature as the half pixel in `it-sees`, but
+      fifteen times larger. A height out by 10 mm gives the other signature,
+      an error that grows with distance from the point under the camera,
+      about 1.4 mm per 100 mm. A spirit level cannot get the tilt within the
+      0.16° that keeping that offset under 2 mm needs, so the pose is
+      measured from the picture instead.
+
+      **The arm is the ruler.** After `find-zero`, the jaw's position comes
+      from the servos and the description, through TF, with no camera
+      involved. At each place, the camera sees the cube with the arm out of
+      the picture; then the jaw closes on the cube and TF says where its
+      centre is. A dozen such pairs, spread over the bench, and a
+      least-squares solve finds the camera pose that best explains them,
+      starting from the profile's claim. It reports the tilt and shift from
+      the claim, each with how well it is known, and the error on each place
+      with that place left out of the fit, so no place grades a fit it
+      helped make. The new pose goes into the profile, labelled measured,
+      never into a correction in code. The ruler has its own limit: one
+      servo count is 2π / 4096 radians, about 0.46 mm at 30 cm of reach,
+      plus backlash. An error budget that claims better than the ruler is
+      claiming too much.
+
+      **The solve hides what it is not told.** Analyse a session as if the
+      lens were a perfect pinhole and the solve does not fail. It bends the
+      pose to soak up the lens, by 0.7° and 9 mm on the test's lens, and the
+      error on the bench stays small at that height. In Gazebo it does the
+      same with the half pixel from `it-sees`: a constant offset that it
+      cannot tell from a tilt comes out as a tilt of a tenth of a degree. A
+      small error does not prove the pose. Calibrate the lens first, and
+      expect a solved pose to carry whatever constant error is left.
+
+      **Time.** The bridge stamps a frame when it arrives in the container,
+      not when the shutter opened. For a cube that is not moving, the gap
+      does not matter. For a moving arm it does, and it is measured the way
+      the leader-follower lesson measures lag.
+    concepts:
+      - term: Lens distortion
+        meaning: >-
+          How a real lens bends a straight line, most at the edges of the
+          picture. Removed by undistorting each pixel before the pinhole model
+          is used.
+      - term: Camera calibration
+        meaning: >-
+          Measuring a camera's intrinsics and distortion from photographs of a
+          known pattern, such as a checkerboard, in many poses.
+      - term: Reprojection error
+        meaning: >-
+          How far, in pixels, the calibrated model puts each pattern corner
+          from where it was seen. A check on the fit, not on the bench.
+      - term: Extrinsics
+        meaning: >-
+          A camera's pose in the robot's frame. In the profile they are the
+          mount's numbers. Here they are measured from the picture, against
+          points the arm puts in known places.
+    read:
+      - perception.md
+      - decisions/0006-so101-overhead-camera.md
+      - so101.md
+    lab:
+      brief: >-
+        The ruler, before the camera. Put the jaw on the cube and read **tf**:
+        that number comes from the joints and the description alone, and it
+        is what each of the camera's pixels is checked against.
+      tasks:
+        - do: Open **Inspect**, then **tf**, and put the tool on the cube. That position is the arm's, with no camera in it.
+          check: {view: tf, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_below: 0.06}}
+    steps:
+      - do: Run the host tools' tests. They draw checkerboard photographs through a lens with known numbers, and replay a saved session from a stand 1° out. No camera, no arm; the first run installs OpenCV into `.venv-host`.
+        run: make camera-host-test
+        expect: '`Ran 10 tests` then `OK`, and `Ran 3 tests` then `OK`. Among them: the drawn lens found again, a photograph with one wrong corner dropped by name, boards only in the middle refused, and a lens left out of the model hiding in a wrong pose.'
+      - do: Read the two claims, and what they are labelled.
+        run: "grep -E 'xyz|rpy|provenance|camera_info' <(sed -n '/^  camera:/,/^leader:/p' src/threevn_robot_description/config/so101_follower.yaml)\ngrep -E '^provenance|^  data' src/threevn_robot_description/config/so101_overhead_camera.yaml | head -3"
+        expect: '`provenance: assumed` in both. The pose is the one from `it-sees`; the camera file is that perfect pinhole, `433.245...` on the diagonal and five zeros of distortion.'
+      - do: Rehearse the mount in Gazebo first, with a profile that is wrong on purpose. Start the camera world and leave it running.
+        run: make sim WORLD=so101_bench
+        expect: Three controllers come up, as in `it-sees`.
+      - do: In a second terminal, pretend the stand is 1° off. The claimed pose is tilted about base_link x before anything is estimated, which is what a real stand that is off looks like from the software's side. About three minutes.
+        run: make camera ARGS="--claim-tilt-deg 1 --solve-mount"
+        expect: '`median 13.7 mm`, `worst 14.7 mm`, `the same everywhere: +0.9 mm in x, +13.7 mm in y`: the lesson''s 13 mm, constant. Then the solve: `0.07 px rms`, `-0.961 deg about x (+/- 0.048)`, and `each position left out of the fit: median 0.1 mm, worst 0.5 mm`.'
+      - do: Run it again with the claim left alone. The solve should find almost nothing, and what it finds is the half pixel from `it-sees`, read as a pose.
+        run: make camera ARGS="--solve-mount"
+        expect: '`+0.039 deg about x`, `+0.107 about y`, `-1.7 z (+/- 0.1)`: the constant half pixel taken up as a tenth of a degree and a little height. The 1° run''s -0.961 is -1.000 once this is taken off. Stop the simulator.'
+      - do: Rehearse the bridge with a test pattern instead of a webcam. Start it in the container, and leave it running.
+        run: make camera-bridge
+        expect: '`provenance assumed`, a warning that the camera_info is ASSUMED, and `waiting for frames on port 6570`.'
+      - do: On the host, in another terminal, send the test pattern. Then in a shell in the container, check the rate and the frame.
+        run: "make camera-send CAMERA=fake\nmake shell\nros2 topic hz /camera/image_raw\nros2 topic echo --once /camera/image_raw --field header\n"
+        expect: '`frames arriving` in the bridge, `average rate: 4.98` or so, and `frame_id: camera_optical_frame`. Stop the sender; the bridge says the sender went away and waits for another.'
+      - do: Now the real camera. Print a board, and measure one square with a ruler, because a printer that scales by 3% makes every distance 3% wrong.
+        run: make camera-board
+        expect: '`datasets/checkerboard.png`, 9 x 6 inner corners at 25 mm. Print it at actual size and glue it to something flat.'
+      - do: Photograph it. The window draws every corner saved so far over a 3 x 3 grid; fill all nine cells, tilting the board as well as moving it. Fifteen to twenty-five photographs. On macOS the terminal needs camera permission the first time.
+        run: make camera-capture
+        expect: Every cell of the grid drawn green, and the count of photographs saved in the top corner.
+      - do: Calibrate, with the square as measured.
+        run: make camera-calibrate SQUARE_MM=24.8
+        expect: 'A reprojection error under 0.5 px rms from a sharp, flat board; a focal length to compare with the profile''s 433.2 px; distortion coefficients, with how far the corner pixel moves; the box the corners reached, close to the picture''s edges; and `wrote ... (provenance: measured)`. A refusal says what to photograph again.'
+      - do: Put the camera on its stand over the arm. Start the real arm (`make robot`), then the bridge, then the webcam, each in its own terminal.
+        run: "make camera-bridge\nmake camera-send\n"
+        expect: The bridge reports `provenance measured`, with no ASSUMED warning, and frames arriving.
+      - do: Measure the mount. At each place, put the cube on the bench with the arm out of the picture and press Enter; then close the jaw on the cube with `make drive` and press Enter again. Twelve places, spread to the edges of the picture and not only in the middle. Q finishes.
+        run: make camera-mount
+        expect: 'For each place, its pixel and where the arm says the cube is. At the end: the error with the claimed pose, the solved tilt and shift with their uncertainties, the error with each place left out, and the `xyz` and `rpy` to put in the profile. A place where the arm has not moved is refused, and every pair is saved under `datasets/camera-mount/`.'
+      - do: Put the printed `xyz` and `rpy` in the profile's camera block, set its `provenance` to measured, rebuild, and measure again with fresh places.
+        run: make camera-mount
+        expect: Each tilt now within about twice its own uncertainty of zero, and the error with each place left out about what it was after the solve last time.
+    checkpoint: >-
+      Both camera files say `provenance: measured`. A second `make
+      camera-mount`, after the profile was updated, finds a tilt within about
+      twice its own uncertainty of zero, and the error with each place left
+      out is within the ruler's limit, a couple of millimetres. Each part of
+      what is left can be attributed. In Gazebo, a claimed pose tilted 1° is
+      recovered to within its uncertainty, after the half pixel is taken off.
+    pitfalls:
+      - symptom: '`make camera-capture` says camera 0 did not open.'
+        cause: On macOS, the terminal running it has no camera permission, or the webcam is another number.
+        fix: Allow the terminal under System Settings, Privacy & Security, Camera; `.venv-host/bin/python scripts/camera_host.py list` shows which numbers open.
+      - symptom: Calibrate refuses, saying the boards never reached part of the picture.
+        cause: The cells marked `!` have too few corners, usually the picture's corners, where the board is hardest to hold whole in view.
+        fix: Photograph there, closer or tilted, until the capture grid is green everywhere. Every inner corner must be in the picture for a photograph to count.
+      - symptom: The bridge publishes nothing and logs that the frame size is not the calibration's.
+        cause: The webcam gave another mode than the one calibrated, or the calibration was made at another resolution.
+        fix: Send and calibrate at the profile's 640 x 480. The bridge refuses rather than publish intrinsics for a different picture.
+      - symptom: The solved tilt's uncertainty is several tenths of a degree, and a warning says the places are too bunched.
+        cause: Places in one part of the bench cannot separate a tilt from a shift.
+        fix: Add places near the edges of the picture; the uncertainty falls as they spread.
+      - symptom: The error with each place left out is small, but the solved pose moved more than a stand could be off.
+        cause: The lens is not in the model. The bridge warned that the camera_info is assumed, and the solve bent the pose to soak up the distortion.
+        fix: Calibrate first, restart the bridge, and measure the mount again.
+      - symptom: '`make camera` in Gazebo reads garbage, or two cameras seem to be publishing.'
+        cause: The bridge is running beside a world that renders a camera; both publish `/camera/image_raw`.
+        fix: Stop one. The bridge is for the real camera only.
+    quiz:
+      - q: Calibration reports a reprojection error of 0.2 pixels. Why does that not prove the camera will place the cube to within a fraction of a millimetre?
+        a: It measures how well the model explains the photographs that were taken. If the boards stayed near the middle, the corners were never tested, which is why calibrate refuses an empty cell. A mount error is not in the calibration at all. Only the final measurement in millimetres, against the arm, tests the whole chain.
+      - q: Every estimate is 12 mm towards the arm's left, wherever the cube is. Which fact is wrong, and where is it fixed?
+        a: A constant offset is the camera's tilt, about 1° at this height, not its intrinsics or its height. The measured pose goes into the profile's camera block, labelled measured. The back-projection code stays as it is.
+      - q: Why is the arm, and not a ruler on the bench, the ground truth here?
+        a: The arm reports where its jaw is in the same frame the camera's estimate is in, `base_link`, through the same TF tree, with no second origin to line up by hand. Its own limit, about half a millimetre per count at full reach plus backlash, is known and can be stated.
+      - q: In Gazebo, with nothing wrong, the solve reports a tilt of 0.1°. Is the simulated camera's mount wrong?
+        a: No. The constant half-pixel error from `it-sees` looks exactly like a small tilt, and the solve cannot tell them apart. A solved pose carries whatever constant error is left, which is why the lens and the pixel convention are settled before the pose is believed.
+    exercise:
+      task: >-
+        Write the error budget before measuring: the largest tilt, height
+        error, residual distortion and servo error each allowed, so that the
+        median estimate stays under 3 mm. Then say which of them a tape
+        measure and a spirit level can check, and which only the picture can.
+      hint: >-
+        Tilt costs 0.723 × tan θ everywhere, a height error δ costs about
+        δ / 0.705 of the distance from the point under the camera, and one
+        pixel is 1.6 mm. Errors that are independent add roughly as the
+        square root of the sum of squares, not as a plain sum.
   - id: datasets
-    title: Datasets, splits, and the leak you did not look for
+    title: Episodes, splits and provenance
     tags: [ai]
     builds_on: [it-sees]
     minutes: 40
     objective: >-
-      Build a dataset whose test set means something, and that can say where
-      it came from.
+      Build a dataset split by episode, so its test set is free of leakage,
+      and record its provenance in a manifest.
     body: |
-      A dataset is code's quieter cousin: it changes what a system does, and
-      it is rarely versioned, reviewed or tested. This lesson treats it as
-      software.
+      A dataset changes what a system does, as code does, but it is rarely
+      versioned, reviewed or tested. This lesson treats it as software.
 
       On the SO-101 a record is an **episode**: one demonstration from start
-      to finish, with the joint positions, the camera frames and the commands,
-      each with its time. Episodes are the unit of splitting. Split frames at
-      random instead and the test set holds frames a twentieth of a second
-      from training frames, the model looks brilliant, and the number means
-      nothing — the leak you did not look for.
+      to finish, with the joint positions, camera frames and commands, each
+      timestamped. Episodes are the unit of splitting. If frames are split at
+      random instead, the test set contains frames a twentieth of a second
+      from training frames; the model scores well and the score is
+      meaningless. This is data leakage.
 
       Every dataset also carries a **manifest**: the commit that recorded it,
-      whether the tree was dirty, the robot profile, the world and how each
-      episode was produced. A dataset that cannot say where it came from cannot
-      be trusted, or reproduced, or deleted for the right reason.
+      whether the tree was dirty, the robot profile, the world, and how each
+      episode was produced. A dataset without provenance cannot be trusted,
+      reproduced, or deleted for the right reason.
     concepts:
       - term: Episode
         meaning: >-
@@ -559,30 +776,28 @@ lessons:
       has not been run on this arm, and real demonstrations need the
       physical leader arm.
   - id: beats-geometry
-    title: When a model beats geometry, and why
+    title: Learned models against a geometric baseline
     tags: [ai, motion]
     builds_on: [datasets, it-sees]
     minutes: 40
     objective: >-
-      Fit a model, prove it beats the closed form honestly, and find out why
-      it wins.
+      Fit a model, show on a leak-free test set that it beats the closed-form
+      baseline by more than the noise, and identify why it wins.
     body: |
-      Geometry gives a baseline before any learning: the pinhole model's
-      estimate of where the object is. A model is only worth shipping if it
-      beats that baseline, on a test set that means something, by more than
-      the noise.
+      Geometry provides a baseline before any learning: the pinhole model's
+      estimate of the object's position. A model is worth shipping only if it
+      beats that baseline, on a leak-free test set, by more than the noise.
 
-      Before fitting anything, measure *why* the baseline is wrong — its error
+      Before fitting anything, measure why the baseline is wrong. Its error
       has a shape, and the shape has a physical cause. A model that wins for a
-      reason you measured first is one you can trust; a model that wins for a
-      reason you cannot name will lose for one too. Then an **ablation**: take
-      features away one at a time and watch which loss of accuracy matches the
-      cause.
+      measured reason can be trusted; one that wins for an unidentified reason
+      can lose for one as well. An **ablation** follows: remove features one
+      at a time and check which loss of accuracy matches the cause.
     concepts:
       - term: Baseline
         meaning: >-
-          The answer without the clever part — here, closed-form geometry — that
-          a model must beat to be worth shipping.
+          The answer without the learned component (here, closed-form geometry)
+          that a model must beat to be worth shipping.
       - term: Ablation
         meaning: >-
           Removing one input or component at a time to find out which one a
@@ -598,8 +813,8 @@ lessons:
         Before any model, find the shape of the geometry's error. Hold the
         jaw over the cube high, then low, and watch it in the camera's
         picture: x and y do not change, but the image does. A position
-        estimated from the picture alone gets height wrong in a way you can
-        name. The model that corrects it is planned.
+        estimated from the picture alone gets height wrong in a way that can
+        be named. The model that corrects it is planned.
       tasks:
         - do: Open **Inspect**, then **tf**, and hold the tool over the cube, more than 12 cm up. Note where the jaw is in the camera's picture.
           check: {view: tf, tool: {x_above: 0.25, x_below: 0.29, y_above: 0.09, y_below: 0.135, z_above: 0.12}}
@@ -612,25 +827,27 @@ lessons:
       exist (it-sees, `make camera`); a model needs recorded episodes to
       learn from.
   - id: mlops
-    title: Shipping a model like software
+    title: A model registry with promotion gates
     tags: [ai, devops]
     builds_on: [beats-geometry]
     minutes: 35
-    objective: Register, gate, promote and roll back a model.
+    objective: Register a model in a content-addressed registry, promote it through five gates, and roll it back.
     body: |
-      A model is not a file. It is a file, the data that produced it, the
-      metrics that justify it, and a contract with the code that runs it. The
-      registry stores all four and refuses anything missing one.
+      **What a model is.** A deployable model consists of four parts: the
+      weights file, the data that produced it, the metrics that justify it,
+      and a contract with the code that runs it. The registry stores all four
+      and refuses any version missing one.
 
-      It is a directory and one pointer — no database, no service. Versions
-      are **content-addressed** and **immutable**: a counter is state that can
-      disagree with the files; a hash cannot. Production is a **pointer**, so
-      promotion and rollback are the same operation, and rollback is as well
-      tested as promotion. History is **append-only**, because "what was
-      running last Tuesday?" is the first question after a failure.
+      **Structure.** The registry is a directory and one pointer, with no
+      database or service. Versions are **content-addressed** and
+      **immutable**: a counter is state that can disagree with the files, and
+      a hash cannot. Production is a **pointer**, so promotion and rollback
+      are the same operation and rollback is tested as thoroughly as
+      promotion. History is **append-only**, because the first question after
+      a failure is which version was running at a given time.
 
-      **Refusing is the feature.** Every promotion runs five gates and reports
-      *all* failures, not the first:
+      **Gates.** Refusal is the registry's main function. Every promotion runs
+      five gates and reports *all* failures, not only the first:
 
       | gate | without it |
       |---|---|
@@ -640,16 +857,16 @@ lessons:
       | beats baseline | worse than code needing no data and no training |
       | no regression | the model in production is the thing to beat now |
 
-      Demonstrated on this project's first robot, not asserted: a
-      deliberately degraded model was registered and refused by the last gate, at 95.0 mm against production's
-      10.5 mm. The regression gate is a **tolerance**, 5%, not a wall — a gate
-      that forbids every trade-off gets bypassed routinely, and then means
-      nothing for the cases that matter. Forcing a promotion is possible, and
-      is recorded *as forced*, because a log that omits that every gate
-      objected has lost its most useful fact.
+      **Demonstration.** On this project's first robot, a deliberately
+      degraded model was registered and refused by the last gate, at 95.0 mm
+      against production's 10.5 mm. The regression gate is a **tolerance** of
+      5%, not an absolute bar: a gate that forbids every trade-off is
+      bypassed routinely and then protects nothing. A promotion can be
+      forced, and is recorded *as forced*, so the log retains the fact that
+      the gates objected.
 
-      Rollback is a pointer move. That is the entire reason for the
-      indirection, and it is the same reason your deployments are symlinks
+      **Rollback.** Rollback is a pointer move. That is the purpose of the
+      indirection, for the same reason deployments commonly use symlinks
       rather than copies.
     concepts:
       - term: Model registry
@@ -668,10 +885,10 @@ lessons:
 
     lab:
       brief: >-
-        The registry is software and runs in the repository, not here. Its
-        robot-side counterpart: a recording is an artefact that does exactly
-        what it did when made, and going back to a known-good state is one
-        move. The model the registry would manage is planned.
+        The registry runs in the repository, not on this page. The page shows
+        its robot-side counterpart: a recording is an artefact that does
+        exactly what it did when made, and returning to a known-good state is
+        one move. The model the registry would manage is planned.
       tasks:
         - do: Press **Record**, move the arm to a pose of your choice, and press **Record** again to stop. That is the artefact.
           check: {did: record}
@@ -684,44 +901,45 @@ lessons:
       manages comes from the two lessons before this one, which are not
       written for the SO-101 yet.
   - id: serve-and-watch
-    title: Serving, and noticing the question changed
+    title: Model serving and drift detection
     tags: [ai, robops]
     builds_on: [mlops]
     minutes: 35
-    objective: Serve whichever model is promoted, compare it live with the physics, and detect drift.
+    objective: Serve the promoted model, publish a closed-form shadow baseline beside it, and detect input drift.
     body: |
-      Serving knows nothing about which model it runs. It loads whatever the
-      registry points at, so swapping models is a promotion and a restart —
-      never an edit. What changes between a good deployment and a bad one is
-      data in a directory, not code nobody reviewed.
+      **Model-agnostic serving.** The serving node does not know which model
+      it runs. It loads whatever the registry points at, so swapping models is
+      a promotion and a restart, never an edit. The difference between a good
+      deployment and a bad one is data in a directory, not unreviewed code.
 
-      It **refuses to start** when nothing is promoted, rather than picking a
-      file — picking one is exactly the untracked deployment the registry
-      exists to prevent. It refuses on a feature-contract mismatch, too,
-      turning a subtle wrongness into a loud failure before anything moves.
+      **Refusal to start.** The node **refuses to start** when nothing is
+      promoted, rather than picking a file; picking one would be the
+      untracked deployment the registry exists to prevent. It also refuses on
+      a feature-contract mismatch, turning a subtle error into a loud failure
+      before anything moves.
 
-      **It publishes what the physics would have said.** The model's estimate
-      goes out on one topic; the closed-form estimate goes out on another,
-      costing one multiplication. On a robot there is no ground truth, so a
-      model drifting away from the physics is otherwise invisible until
-      something misses. Live, on this project's first robot, the two differed by 28 mm — and the model was
-      the one closer to the truth. That gap is the correction it learned,
-      visible at runtime. (Those figures are from this project's first robot;
-      the SO-101's come with its model.)
+      **Shadow baseline.** The model's estimate is published on one topic and
+      the closed-form estimate, which costs one multiplication, on another. A
+      robot has no ground truth at runtime, so without this a model drifting
+      away from the physics is invisible until something misses. On this
+      project's first robot the two differed live by 28 mm, and the model was
+      the one closer to the truth: the gap is the learned correction, visible
+      at runtime. The SO-101's figures will come with its model.
 
-      A model has no way to say *I have never seen anything like this.* It
-      returns a number for anything, with the same confidence. So a monitor
-      compares live features with the training distribution recorded in the
-      artefact, and **names the feature** that is out of range: "something is
-      unusual" sends someone looking; "1/w is nine sigma out" says the target
-      is a size the model never saw. It cannot say the answer is wrong. Only
-      that the question changed — which is when a wrong answer becomes
-      likely.
+      **Drift monitor.** A model cannot report that an input is unlike
+      anything it has seen; it returns a number for any input with the same
+      confidence. A monitor therefore compares live features with the
+      training distribution recorded in the artefact and **names the
+      feature** that is out of range. "Something is unusual" prompts an
+      investigation; "1/w is nine sigma out" states that the target is a size
+      the model never saw. The monitor cannot say the answer is wrong, only
+      that the input distribution has changed, which is when a wrong answer
+      becomes likely.
 
-      It is deliberately simple, and deliberately does not act. An untuned
-      detector that fires constantly gets switched off, taking the real
-      alarms with it. And a robot that rolls back its own model without a
-      human can oscillate between two models in a loop.
+      **No automatic action.** The monitor is deliberately simple and
+      deliberately does not act. An untuned detector that fires constantly
+      gets switched off, and the real alarms go with it. A robot that rolls
+      back its own model without a human can oscillate between two models.
     concepts:
       - term: Shadow baseline
         meaning: >-
@@ -736,10 +954,10 @@ lessons:
 
     lab:
       brief: >-
-        Drift is a question the training data never asked. Record a
-        demonstration near the cube, read its range, then take the arm where
-        it never went. The **tf** view is the physics' answer, the shadow
-        baseline; the served model and its monitor are planned.
+        Drift is an input outside the training distribution. Record a
+        demonstration near the cube, read its range, then move the arm where
+        the demonstration never went. The **tf** view is the physics' answer,
+        the shadow baseline; the served model and its monitor are planned.
       tasks:
         - do: Press **Record**, drive the tool to the cube on the left, and press **Record** again to stop.
           check: {did: record}
@@ -749,7 +967,7 @@ lessons:
           check: {joint: shoulder_pan, above: 1.0}
     planned: Waits on the SO-101's model.
   - id: learn-from-demonstration
-    title: Learn from demonstration, and find what it was never shown
+    title: Imitation learning from demonstrations
     tags:
       - ai
       - motion
@@ -759,27 +977,27 @@ lessons:
       - mlops
     minutes: 45
     objective: >-
-      Train a policy from recorded demonstrations, and measure where it
-      fails.
+      Train a policy from recorded demonstrations, and measure the conditions
+      under which it fails.
     body: |
-      Everything so far told the arm what to do. **Imitation learning** shows
-      it instead: record demonstrations with the leader arm, train a policy
-      that maps what the camera sees and where the joints are to the next
-      command, and let it drive.
+      The earlier lessons specify the arm's behaviour explicitly. **Imitation
+      learning** derives it from examples: demonstrations are recorded with
+      the leader arm, and a policy is trained to map the camera image and
+      joint positions to the next command, then given control.
 
-      It works more often than it has a right to, and it fails in a way worth
-      understanding. A policy has only seen the states its demonstrations
-      passed through. Nudge the arm somewhere a demonstration never went and
-      its errors compound: each small mistake takes it further from anything
-      it knows. So the honest evaluation is not "it picked the cube up" but
-      where it stops working, measured: the cube moved a few centimetres, the
-      light changed, a distractor on the bench.
+      The method works often, and fails in a characteristic way. A policy has
+      seen only the states its demonstrations passed through. When the arm
+      reaches a state no demonstration visited, errors compound: each small
+      mistake moves it further from anything it knows. The evaluation is
+      therefore not whether it picked up the cube, but a measurement of where
+      it stops working: the cube moved a few centimetres, the lighting
+      changed, a distractor on the bench.
 
-      The SO-101 is the arm most of this work is published on, which makes it
-      a fair place to start, and the rest of this course is what makes the
-      result trustworthy: a dataset with a manifest, a test set split by
-      episode, a model shipped with gates and rollback, and readiness that
-      notices a joint straining.
+      Most published work in this area uses the SO-101, which makes it a
+      reasonable starting point. The rest of this course makes the result
+      trustworthy: a dataset with a manifest, a test set split by episode, a
+      model shipped with gates and rollback, and readiness checks that detect
+      a straining joint.
     concepts:
       - term: Imitation learning
         meaning: >-
@@ -796,7 +1014,7 @@ lessons:
       brief: >-
         Record a demonstration and replay it: a replay is the narrowest
         possible policy, one that has seen exactly one episode. Then move
-        the target a few centimetres and see that the replay does not follow.
+        the target a few centimetres and observe that the replay does not follow.
         With a real leader arm, the Lab page's **Leader** panel drives the
         sim and Record captures it. The trained policy is planned.
       tasks:
@@ -808,16 +1026,16 @@ lessons:
           check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.04, y_below: 0.08, z_below: 0.06}}
     planned: >-
       Waits on the leader arm and the dataset lessons. Training a policy
-      needs a GPU, your own or rented; the lesson will say how much.
+      needs a GPU, owned or rented; the lesson will say how much.
 project:
-  title: Close the loop
+  title: Camera-to-grasp pipeline
   minutes: 150
   brief: |
-    Close the loop on the SO-101: the camera finds a cube on the bench,
-    the solver turns its position into joint angles, the arm picks it up,
-    the grasp is verified from two sides, and the whole run is a scenario
-    that passes on the mock and in Gazebo — with a report of every place it
-    was fragile.
+    Connect perception to manipulation on the SO-101. The camera locates a
+    cube on the bench, the solver converts its position to joint angles,
+    the arm picks it up, and the grasp is verified by both checks. The whole
+    run is a scenario that passes on the mock and in Gazebo, accompanied by
+    a report of every point where it was fragile.
   read:
     - data-pipeline.md
     - machine-learning.md

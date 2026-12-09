@@ -1,0 +1,114 @@
+# From the model to the motor: the build-up page (flow.html).
+#
+# NOT a stage. build_site.load_course() skips this file by name, as it
+# does tags.yaml, course.yaml and traces.yaml; scripts/build_flow.py reads
+# it, and `make course-check` validates it.
+#
+# One step per press of Next, each a sentence in the style "If you ...,
+# you get ...". `say` is the "if" half and ends in a comma; `get` is the
+# new term, shown in the page's accent colour. The rest of a step:
+#
+#   tag      how much of the picture is real. real: the lab's own numbers.
+#            modelled: derived from the lab's scripted plan. illustration:
+#            drawn to show an idea, with no model behind it. explained:
+#            told, not shown, and not tested on hardware.
+#   picture  which drawing flow.js makes (a fixed list, in build_flow.py,
+#            where each picture's allowed tags are too, so a drawing that
+#            is an illustration cannot be tagged real)
+#   cite     {source, section} naming an entry below, or null. A step that
+#            states a fact about pi0 must cite it; nothing else about pi0
+#            goes on the page.
+#
+# What the paper says, as read on 2026-12-01 (section IV): H = 50 actions
+# per chunk; ten Euler steps of 0.1 from noise (tau = 0) to the chunk
+# (tau = 1); the path A^tau = tau*A + (1 - tau)*eps with eps ~ N(0, I);
+# an action expert with about 300M parameters beside a 3B
+# vision-language model; the state projected linearly into the language
+# tokens' space; action tokens attending to each other in both directions
+# and to the image, language and state. Not used, because only a summary
+# of the appendix said so: how many of the 50 actions run before the next
+# chunk, the noise schedule for tau, the timestep embedding.
+
+sources:
+  pi0:
+    title: "pi0: A Vision-Language-Action Flow Model for General Robot Control"
+    url: https://arxiv.org/abs/2410.24164
+
+steps:
+  - say: If you give every joint a target angle,
+    get: one action
+    tag: real
+    picture: targets
+    cite: null
+
+  - say: If you predict the next instants all at once,
+    get: an action chunk
+    tag: modelled
+    picture: chunk
+    cite: {source: pi0, section: IV}
+
+  - say: If you run the first part of it and read the joints again,
+    get: the state
+    tag: real
+    picture: state
+    cite: null
+
+  - say: If you project the state into one vector,
+    get: a state token
+    tag: illustration
+    picture: projection
+    cite: {source: pi0, section: IV}
+
+  - say: If a second, smaller set of weights reads that token,
+    get: an action expert
+    tag: illustration
+    picture: experts
+    cite: {source: pi0, section: IV}
+
+  - say: If you give each future action a slot and fill the slots with noise,
+    get: action tokens
+    tag: illustration
+    picture: noise
+    cite: {source: pi0, section: IV}
+
+  - say: If the slots read each other, the image, the instruction and the state token,
+    get: a refinement step
+    tag: illustration
+    picture: attention
+    cite: {source: pi0, section: IV}
+
+  - say: If you repeat that until the noise is gone,
+    get: the next action chunk
+    tag: illustration
+    picture: refine
+    cite: {source: pi0, section: IV}
+
+  - say: If you rewind to the first action in the chunk,
+    get: one target angle per joint again
+    tag: real
+    picture: rewind
+    cite: null
+
+  - say: If the controller steps the joints to those targets fifty times a second,
+    get: a smooth move
+    tag: real
+    picture: controller
+    cite: null
+
+  - say: If the hardware interface turns each angle in radians into a servo count,
+    get: six numbers the servos understand
+    tag: real
+    picture: counts
+    cite: null
+
+  - say: If the bus carries all six counts in one packet,
+    get: a single SYNC WRITE
+    tag: real
+    picture: packet
+    cite: null
+
+  - say: If each servo runs its own loop to its count,
+    get: the arm moves
+    tag: explained
+    picture: servo
+    cite: null

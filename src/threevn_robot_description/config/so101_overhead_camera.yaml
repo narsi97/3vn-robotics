@@ -1,0 +1,33 @@
+# The SO-101's overhead camera: intrinsics and lens distortion.
+#
+# provenance: assumed. These are the perfect pinhole the profile describes
+# (640 x 480, 72.9 deg across, no distortion), which is exactly what the
+# simulator renders and no real webcam is. A calibration replaces this
+# file with measured numbers:
+#
+#   make camera-calibrate        (on the host; see docs/perception.md)
+#
+# camera_info_manager's layout, plus one key, provenance, so ROS's own
+# tools read it too. Loaded by threevn_perception.camera_model.
+image_width: 640
+image_height: 480
+camera_name: so101_overhead
+provenance: assumed
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [433.2453759998547, 0.0, 320.0, 0.0, 433.2453759998547, 240.0, 0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [433.2453759998547, 0.0, 320.0, 0.0, 0.0, 433.2453759998547, 240.0, 0.0, 0.0,
+    0.0, 1.0, 0.0]

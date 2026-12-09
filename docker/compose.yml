@@ -24,6 +24,10 @@ services:
       # 8083/8085/8087/8100/8102/8104 belong to the other 3VN products.
       - "127.0.0.1:8106:8080"          # noVNC
       - "127.0.0.1:8107:8107"          # dashboard
+      # The real camera's frames, pushed in by scripts/camera_host.py on
+      # the host to camera_bridge here. Loopback only: a webcam is not
+      # something to put on the network (stage 5, who-can-reach-it).
+      - "127.0.0.1:6570:6570"
       # Raw VNC, for a NATIVE viewer. noVNC decodes the framebuffer in
       # JavaScript and repaints a canvas; a native client does neither,
       # which is most of the difference when RViz is already only

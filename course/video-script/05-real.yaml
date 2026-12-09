@@ -1,0 +1,1267 @@
+id: real
+number: 5
+kind: tier
+title: Make it real
+# Planned as a $5 tier once the course matures; free for everyone until
+# then (decided 2026-11-15). Put the price back when payment opens.
+price: free
+summary: >-
+  Put six real servos behind the seam: somebody else's protocol tested
+  on a laptop, failure decided before it happens, safety that is layered
+  and honest about its limits, a deployment you can roll back with a
+  pull, and a robot that tells the truth about itself when you are not
+  watching.
+
+outcomes:
+  - Explain why the control loop stays on the host and the servo is only a driver, and justify the split with numbers.
+  - Test a servo bus protocol and the hardware interface's failure behaviour on a laptop, with no servo attached.
+  - Find each joint's zero and direction on an assembled arm, and record them as measured.
+  - Name every layer that enforces a joint limit, what each one survives, and why none of them is a safety system.
+  - Roll a robot back with a pull, separate "alive" from "ready", and get metrics out from behind a home router.
+  - List every port a robot stack opens, who can reach it, and what each one does with a request it cannot authenticate.
+prerequisites:
+  - Tier 4 complete.
+  - No hardware. Everything here runs on a laptop; where a step would need a device, the lesson says so.
+
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: [bus]
+  caption: >-
+    The arm as six servos: every move becomes the packet the hardware interface writes to the bus.
+
+lessons:
+  - id: the-servo-is-the-driver
+    title: The servo is the driver
+    tags: [hardware, architecture]
+    builds_on:
+      - the-seam
+    minutes: 25
+    objective: >-
+      Understand why the control loop stays on the host, and why the SO-101
+      needs no microcontroller of its own.
+    body: |
+      Every hobby-robot tutorial reaches for a microcontroller, and it is
+      worth knowing why this arm does not need one. Each STS3215 is already a
+      small computer: it runs its own position loop, reads its own magnetic
+      encoder, and answers on a shared serial bus when it is spoken to by id.
+      The thing a microcontroller would do — turn a position into a motor
+      signal — is done inside every servo.
+
+      So the host runs everything else. The 50 Hz control loop, the
+      controllers, limits, logging and every decision stay on the computer
+      running ROS, and the hardware interface, `FeetechSystemInterface`, is a
+      thin adapter. Once per cycle it sends one packet asking all six servos
+      for their position, speed, load, voltage and temperature, collects six
+      replies, and sends one packet with six new goal positions. There is no
+      firmware of ours on the other end to keep in step with it.
+
+      **The numbers decide the split.** One cycle is a 14-byte request, six
+      14-byte replies and a 26-byte write: 124 bytes. At 1 Mbaud, with ten
+      bits on the wire per byte, that is about 1.2 ms of a 20 ms cycle,
+      before each servo's small delay in replying. The bus has room to
+      spare; anything that would need a much faster loop — current control,
+      a force-limited grip — is the servo's job, not the host's.
+
+      What the interface is responsible for is short, and every item on it is
+      a decision about the physical arm: refuse to start if a servo the
+      description names is not there; never move the arm on activation, so
+      the first goal is wherever the arm already is; turn a joint's radians
+      into a servo's counts using the profile's calibration; report a bus that
+      stops answering as an error the controller manager acts on; and pass on
+      what the servos measure about themselves.
+
+      It talks to a **transport**, not a serial port, so all of that runs
+      against a simulated bus of six STS3215s, behind a TCP port. The same
+      class runs unchanged over a USB serial adapter. TCP is also how a Mac
+      will reach the real adapter, because Docker on macOS cannot pass a USB
+      device into a container; the host-side bridge for that does not exist
+      yet.
+    concepts:
+      - term: Host-side control loop
+        meaning: Running the control loop on the computer that runs ROS, with the hardware below it doing only what must be done in real time. Here the servos close their own position loops.
+      - term: Bus servo
+        meaning: A servo with its own controller and an id, sharing one serial line with others. It is addressed, not wired to a pin, and it answers with what it measures.
+      - term: Sync read
+        meaning: One instruction that asks several servos for the same registers; each answers in turn, in the order asked. How six servos are read in one exchange.
+    read:
+      - so101.md
+      - architecture.md
+      - decisions/0003-hardware-seam.md
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [jog, home]
+      brief: >-
+        The bytes this lesson counts, live. The inspector's **servo bus**
+        view builds the packet `FeetechSystemInterface` writes every cycle,
+        from the same profile.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**. Count the write. It is 26 bytes, for six servos.
+          check: {view: bus}
+        - do: Home the arm with `h` or the **home** button, and read the goals. Every joint at zero is the profile's `zero_count`, 2048.
+          check: {view: bus, did: home, pose: home}
+        - do: Jog only `wrist_flex`. Press `4`, then `.` a few times, and watch which bytes change.
+          hint: Two bytes are its goal, low byte first. One more byte changes every time.
+          check: {view: bus, joint: wrist_flex, above: 0.1}
+        - do: Take `shoulder_pan` to its upper limit and read its count.
+          check: {view: bus, joint: shoulder_pan, at: upper}
+    steps:
+      - do: Read what the interface is responsible for. It is the only code that is different when the arm is real.
+        run: sed -n 16,45p src/threevn_hardware/include/threevn_hardware/feetech_system_interface.hpp
+      - do: Start six simulated servos. Leave this terminal running.
+        run: make fake-bus
+        expect: '`fake Feetech bus: 6 servos (ids 1,2,3,4,5,6) on 127.0.0.1:6560`.'
+      - do: In a second terminal, run the arm against them through the real hardware interface.
+        run: make robot BUS=fake
+        expect: '`6 servos answering on 127.0.0.1:6560 (tcp)`, then the three controllers configured and activated. The bus terminal says `host connected`.'
+      - do: In a third terminal, look at the hardware side of the seam.
+        run: "make shell\nros2 control list_hardware_components\nros2 control list_hardware_interfaces | grep -E \"effort|temperature\"\n"
+        expect: "`plugin name: threevn_hardware/FeetechSystemInterface`, `state: ... active`, `read/write rate: 50 Hz`. Then an `effort` and a `temperature` state interface per joint: what each servo reports about itself, which neither the mock nor Gazebo's servo has."
+      - do: From the host, run a scenario through it.
+        run: make scenario NAME=home
+        expect: '`PASS`. The same scenario as on the mock and in Gazebo, now through the plugin that will drive the real arm, with six simulated servos behind it.'
+      - do: Stop the arm with Ctrl-C in its terminal, then the bus with Ctrl-C in its own.
+        expect: The arm's log ends with `Successful 'deactivate' of hardware 'so101_follower'`. On the real arm that is the moment the servos let go.
+    checkpoint: >-
+      `list_hardware_components` names `FeetechSystemInterface` at 50 Hz,
+      and `home` passes through it against the simulated bus.
+    pitfalls:
+      - symptom: '`make robot BUS=fake` dies at once with `exit code -6`.'
+        cause: 'The line above it says why. `cannot connect to 127.0.0.1:6560: Connection refused` means no bus is running; the controller manager then aborts, because the hardware could not be configured.'
+        fix: Start `make fake-bus` in another terminal first, and wait for its `6 servos` line.
+      - symptom: The bus was running, and after `make stop` it is gone.
+        cause: '`make stop` stops everything this workspace runs, and the simulated bus is one of those programs.'
+        fix: Start `make fake-bus` again. Stop the arm with Ctrl-C in its terminal when you want the bus to stay up.
+      - symptom: A second `make robot BUS=fake` gets no answers from a bus that is clearly running.
+        cause: The simulated bus serves one host at a time, as a real bus has one adapter. An earlier stack may still hold it.
+        fix: Ctrl-C the earlier stack, or `make stop` and start the bus again.
+    quiz:
+      - q: Why does the SO-101 need no microcontroller between the computer and the motors?
+        a: Each servo closes its own position loop and speaks a serial protocol. The computer can address all six on one bus directly, so there is nothing left for a microcontroller to do.
+      - q: One cycle moves 124 bytes. At 1 Mbaud, how much of a 50 Hz cycle is that?
+        a: 1240 bits, about 1.2 ms of the 20 ms cycle, plus each servo's short reply delay. The bus is far from the limit; the loop rate is decided by the controllers, not the wire.
+      - q: Why is the first goal after activation wherever the arm already is, and not `home`?
+        a: The arm could have been left anywhere, or moved by hand while it was off. A first goal of `home` would drive it there at full speed the instant torque comes on.
+    exercise:
+      task: Find the test that proves activation does not move the arm. Read what it sets up and what it checks, then describe what would happen on the bench if that test were deleted and the bug it guards against came back.
+      hint: '`TEST(Activate, DoesNotMoveTheArm)` in `src/threevn_hardware/test/test_feetech_system_interface.cpp`.'
+  - id: protocol-on-a-laptop
+    title: Somebody else's protocol, tested on your laptop
+    tags: [hardware, testing]
+    builds_on:
+      - the-servo-is-the-driver
+    minutes: 35
+    objective: >-
+      Test framing, checksums and failure handling of the servo bus with no
+      servo attached.
+    body: |
+      The SO-101's servos speak Feetech's protocol, not one this project
+      designed:
+
+      ```
+      instruction   FF FF  ID  LEN  INSTR  PARAM...  CHK
+      status        FF FF  ID  LEN  ERROR  PARAM...  CHK
+
+      LEN = number of PARAM bytes + 2
+      CHK = ~(ID + LEN + INSTR + PARAM...) & 0xFF
+      ```
+
+      Somebody else's protocol is the normal case in robotics, and it changes
+      what testing means. You cannot change the other end, and you cannot
+      compile your code into it. The only way to be wrong is to have misread
+      the manual. So the job is to read it once, carefully, write down what
+      you understood as tests, and make the code agree with them.
+
+      Two kinds of test, for two different mistakes. **Packets worked out by
+      hand**: a ping to servo 1, a read of its position, a synchronised write
+      to two servos, each written out byte by byte from the published layout
+      and compared with what the code builds. Those catch the code disagreeing
+      with the reading. **A simulated bus**: six STS3215s in software, which
+      the hardware interface can be run against in every test and in the whole
+      stack. Those catch the interface mishandling a servo: a missing one, a
+      slow one, a reply split across two reads.
+
+      Be precise about what the second kind proves. The simulated bus was
+      written from the same reading of the protocol as the driver, and it
+      includes the same header: it frames, checks and parses with the same
+      functions. Where the reading is wrong, both are wrong the same way, and
+      they agree. This lesson has you plant exactly that — the checksum's
+      complement, forgotten — and watch the simulated bus and every interface
+      test stay green while the hand-worked packets go red. A real servo would
+      reject every packet.
+
+      So the hand-worked tests are the ones standing between a misreading and
+      the bench, and even they only check the reading against itself. A
+      register address read off the wrong row, or a sign bit in the wrong
+      place, would pass everything here. The first session on the physical arm
+      is planned to catch those: a wrong voltage register shows up as a servo
+      claiming 200 V.
+    concepts:
+      - term: Framing
+        meaning: How a receiver finds where one packet ends and the next begins in a stream of bytes. Here, the two-byte header and a length.
+      - term: Checksum
+        meaning: A short value computed from a packet's bytes and sent with it, so the receiver can tell a corrupted packet from a good one. The Feetech protocol uses one byte, the complement of a sum.
+      - term: Agreement by construction
+        meaning: Two pieces of code written from the same understanding, or sharing the same functions, which therefore agree whether or not the understanding is right. A simulator and a driver built from one reading of a datasheet.
+      - term: Little-endian
+        meaning: Storing a multi-byte number low byte first. The STS3215 does, so count 2048 (`0x0800`) goes on the wire as `00 08`.
+    read:
+      - so101.md
+      - testing.md
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [jog]
+      brief: >-
+        Work packets out by hand, then check them against the **servo bus**
+        view, which builds the sync write from the profile: goal count =
+        2048 + radians × 651.9, little-endian, low byte first. This is the
+        hand-worked test, done in the page.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**. Find the broadcast id `FE`, the instruction `83` and the goal register `2A`.
+          check: {view: bus}
+        - do: 'Home the arm with `h` and read servo 1''s two goal bytes. Before you look: count 2048 is `0x0800`, so which byte comes first?'
+          hint: Low byte first. 2048 goes on the wire as `00 08`.
+          check: {view: bus, did: home, pose: home}
+        - do: Work out `elbow_flex`'s goal at its lower limit, −1.69 rad, as a count and as two bytes. Then drive it there and check.
+          hint: 2048 − 1.69 × 651.9 is about 946, `0x03B2`, so `B2 03`.
+          check: {view: bus, joint: elbow_flex, at: lower}
+        - do: Take `shoulder_lift` past −90°, where its goal falls below 1024 and its high byte below `04`.
+          check: {view: bus, joint: shoulder_lift, below: -1.5708}
+    steps:
+      - do: Read the wire format, as the header writes it down.
+        run: sed -n 16,50p src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
+      - do: 'Work out a ping to servo 1 by hand before you look: header, id, length, instruction `01`, checksum. Then compare.'
+        run: grep -n -A6 "TEST(Encode, Ping)" src/threevn_hardware/test/test_feetech_protocol.cpp
+        expect: '`FF FF 01 02 01 FB`. The sum is `01 + 02 + 01 = 04`, and its complement is `FB`.'
+      - do: 'Run the three suites that cover the bus: the hand-worked packets, the simulated bus, and the interface against it.'
+        run: "make shell\ncd /ws/build/threevn_hardware\n./test_feetech_protocol | tail -1\n./test_fake_feetech_bus | tail -1\n./test_feetech_system_interface | tail -1\n"
+        expect: '`[  PASSED  ] 24 tests.`, `[  PASSED  ] 16 tests.`, `[  PASSED  ] 31 tests.`'
+      - do: 'Now misread the manual on purpose. On the host, in `src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp`, find `checksum()` and change `~sum & 0xFF` to `sum & 0xFF`: the complement, forgotten. Then rebuild that package and run all three again, in the shell.'
+        run: "cd /ws && colcon build --packages-select threevn_hardware\ncd /ws/build/threevn_hardware\n./test_feetech_protocol | tail -1\n./test_fake_feetech_bus | tail -1\n./test_feetech_system_interface | tail -1\n"
+        expect: '`13 FAILED TESTS` in the first, every one a packet worked out by hand. Then `PASSED 16` and `PASSED 31`: the simulated bus checks with the same wrong function, so it agrees with the wrong driver, and every interface test passes on top of it.'
+      - do: Put it back, rebuild, and confirm all three are green.
+        run: "git checkout src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp\nmake test\n"
+        expect: '`git checkout` on the host. `make test` rebuilds and runs everything: `0 failures`.'
+    checkpoint: >-
+      You watched 13 hand-worked packet tests fail while the simulated bus
+      and 31 interface tests passed the same broken checksum, and you can
+      say why.
+    pitfalls:
+      - symptom: '`./test_feetech_protocol: No such file or directory`.'
+        cause: The test binaries are built into the build volume by `make test`, and you are in the wrong directory or have not built yet.
+        fix: Run `make test` once, then `cd /ws/build/threevn_hardware` inside `make shell`.
+      - symptom: You reverted the change and the tests still fail.
+        cause: The protocol is a header compiled into each test. Editing it changes nothing until the package is rebuilt.
+        fix: '`colcon build --packages-select threevn_hardware` in the shell, or `make test` from the host.'
+      - symptom: Every packet test fails, not thirteen.
+        cause: The edit changed more than the complement, or the file did not compile and an older binary is running.
+        fix: '`git diff` on the host should show exactly one changed line. Read the build output for errors.'
+    quiz:
+      - q: Why did the simulated bus accept packets with a checksum no real servo would?
+        a: It checks packets with the same `checksum()` the driver builds them with. A shared misreading is invisible to it, so it agrees with the driver by construction.
+      - q: Then what is the simulated bus good for?
+        a: "Everything that is not a misreading of the protocol: a missing servo, a quiet one, a reply split across two reads, the interface's behaviour over many cycles. It tests the interface's logic, not the reading."
+      - q: What would check the reading itself, before a servo arrives?
+        a: An implementation nobody here wrote. Feetech's own SDK, or the one LeRobot uses, encoding the same packets, would be an independent reading to compare against. Short of that, a real servo.
+    exercise:
+      task: Write out, byte by byte, the sync write that sends servo 1 to count 2048 and servo 2 to count 1024 in one packet. The goal-position register is address `0x2A`, two bytes wide. Then check your bytes against the encoder with a test of your own beside the existing ones.
+      hint: 'Broadcast id `FE`, instruction `83`, then the address, the width, and an id followed by its two bytes for each servo. Low byte first: 1024 is `00 04`.'
+      answer: '`FF FF FE 0A 83 2A 02 01 00 08 02 00 04 39`. Eight parameter bytes, so the length is `0A`; the sum of everything after the header is `0x1C6`, whose low byte `C6` complemented is `39`.'
+  - id: decide-how-it-fails
+    title: Decide how it fails before it fails
+    tags: [hardware, safety, testing]
+    builds_on:
+      - protocol-on-a-laptop
+    minutes: 30
+    objective: >-
+      Decide, and test on a laptop, what the arm does when a servo, the bus
+      or the host goes wrong.
+    body: |
+      A robot's failure behaviour should be a decision written down before
+      the failure, not a discovery made during it. For a bus of six servos,
+      these are the failures worth deciding in advance, and what this arm does
+      about each:
+
+      | failure | what happens | how you know |
+      |---|---|---|
+      | a servo does not answer at start-up | the interface refuses to configure, naming the joint and its id | you run it in this lesson |
+      | the bus connection closes while running | the next write fails, and the controller manager takes the hardware and every controller out of service in that cycle | you run it in this lesson |
+      | a servo is connected but silent | one missed reply is a glitch and the last state stands; half a second of silence is an error | the `Link` tests |
+      | a reply arrives corrupted | its checksum fails, it is dropped, and the parser keeps looking for the next header | the `Parse` tests |
+      | the stack is stopped | the hardware is deactivated, and torque is released: the arm goes limp | you run it in this lesson |
+      | the host stops: a crash, a hang | the servos keep torque on and hold the last goal | **not decided yet** |
+
+      The last row is the hard one, and it is honest to leave it open rather
+      than pretend. A bus servo holds its last goal for as long as it has
+      power. If the computer above it hangs, the arm stays rigid wherever it
+      was. Whether that is safe depends on what it was doing: an arm holding
+      itself up should certainly not let go; an arm pressing into something,
+      or into someone, perhaps should.
+
+      The stopped row was wrong until this lesson was written, and how it was
+      wrong is the point of the lesson. The decision had been made — release
+      the servos on stop, the safer failure for a person near the arm — and
+      the hardware interface implemented and tested it. But `make stop`
+      killed the stack with `-9`, which gives the interface no chance to run,
+      so the decided behaviour only happened on Ctrl-C. Measured on the
+      simulated bus: after `make stop`, all six servos still had torque on.
+      `make stop` now asks first, with SIGINT, and only forces what has not
+      exited a few seconds later. A decision is only as good as the paths
+      that reach it.
+
+      And it is still true that the arm goes limp where it is when the stack
+      stops. That is why the course drives it to `rest`, a pose it can be left
+      in, before stopping anything.
+    concepts:
+      - term: Link lost
+        meaning: The hardware interface's verdict that the servos have stopped answering, reached after half a second of silence rather than on the first missed reply.
+      - term: Safe failure state
+        meaning: 'What a machine does when it can no longer be controlled. For an arm there is rarely one right answer: limp drops what it holds, rigid holds whatever it was doing.'
+      - term: Graceful shutdown
+        meaning: Asking a process to stop so it can run its own clean-up, before forcing it. For this arm, the clean-up is releasing the servos.
+    read:
+      - so101.md
+      - safety.md
+    lab:
+      brief: >-
+        The simulation cannot pull a bus or crash a host, but it shows the two
+        rows that decide what the arm does: the last goal written is what a
+        servo holds if the host stops, and when the stack stops the arm goes
+        limp where it is, which is why it is driven to `rest` first.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**, and send the arm to `ready` with its button.
+          check: {view: bus, pose: ready}
+        - do: Read the six goals. If the host hung now, these are the counts the servos would go on holding, rigid, in the air. Then send the arm to `rest`, the pose it can be left in limp.
+          check: {view: bus, pose: rest}
+        - do: Press `4` for `wrist_flex`, jog it once with `.`, and watch only its goal and the checksum change. Then press **rest** again before you would stop anything.
+          check: {view: bus, did: jog, pose: rest}
+    steps:
+      - do: 'Start a bus with one servo missing: no id 3, the elbow.'
+        run: make fake-bus IDS=1,2,4,5,6
+        expect: '`fake Feetech bus: 5 servos (ids 1,2,4,5,6) on 127.0.0.1:6560`.'
+      - do: In a second terminal, try to bring the arm up.
+        run: make robot BUS=fake
+        expect: '`no answer on 127.0.0.1:6560 from: elbow_flex (id 3). Check power, the bus cable, and that each servo was given its id.` Then the controller manager exits with code -6. That is the refusal, not a crash: five servos answering out of six is an arm with one joint nobody controls.'
+      - do: Stop the bus with Ctrl-C. Start a full one, bring the arm up against it, and from a third terminal check that it moves.
+        run: "make fake-bus\nmake robot BUS=fake\nmake scenario NAME=home\n"
+        expect: 'Three terminals: the bus, the arm, and `PASS` from the scenario.'
+      - do: 'Now pull the bus away while the arm is running: Ctrl-C in the bus terminal. Then look, from a shell.'
+        run: "make shell\nros2 control list_hardware_components | grep state\nros2 control list_controllers\n"
+        expect: "`state: id=1 label=unconfigured`, and all three controllers `inactive`. The arm's log says `Deactivating following hardware components as their write cycle resulted in an error: [ so101_follower ]`. One failed write took the whole arm out of service, in one cycle."
+      - do: A bus that stays connected but goes quiet takes a slower path, and the unit tests show it. Run them, in the same shell.
+        run: "cd /ws/build/threevn_hardware\n./test_feetech_system_interface --gtest_filter='Link.*:Shutdown.*'\n"
+        expect: 'Five tests: one missed reply is a glitch, a servo that stays quiet is an error, the link recovers when it comes back, deactivation releases the servos, cleanup closes the bus.'
+      - do: 'Read how `make stop` now stops things: asked first, then told.'
+        run: 'grep -n -B8 -A4 "^stop: up" Makefile'
+    checkpoint: >-
+      You saw a missing servo refused by name and a lost bus take the arm
+      out of service in one cycle, and you can say which failure is still
+      undecided and why.
+    pitfalls:
+      - symptom: "`terminate called after throwing an instance of 'std::runtime_error'` and `exit code -6`."
+        cause: It looks like a crash. It is how the controller manager reacts when hardware refuses to configure.
+        fix: 'Read the `FeetechSystemInterface` line just above it: it names the servo, or says why the bus could not be opened.'
+      - symptom: You restarted the bus, and the arm did not come back.
+        cause: Once a write has failed, the controller manager deactivated the hardware, and it stays down until the stack is restarted. Recovering by itself is only for a servo that went quiet briefly, inside the half second.
+        fix: Ctrl-C the arm's terminal and start `make robot BUS=fake` again.
+      - symptom: On the real arm, the joints are stiff after the computer froze.
+        cause: 'The host-crash row: the servos hold their last goal with torque on, and nothing told them otherwise.'
+        fix: Power the servos off at the switch, holding the arm, because it will drop. Deciding what should happen instead is this lesson's exercise.
+    quiz:
+      - q: Why does the interface wait for half a second of silence before calling the link lost, instead of failing on the first missed reply?
+        a: 'A single missed reply happens on any real bus: noise, a slow servo. Failing on one would stop the arm for glitches. Half a second is long enough to mean something is wrong, and short enough that the controllers stop acting on stale positions quickly.'
+      - q: '`make stop` used to kill everything with `-9`. Why did that matter for the real arm?'
+        a: '`-9` gives the hardware interface no chance to deactivate, so torque was never released: the arm stayed rigid, holding its last goal, though the decided behaviour on stop was to let go.'
+      - q: When the host crashes, the arm stays rigid. Why is that not simply wrong?
+        a: Rigid is right for an arm holding itself up, or holding something over a bench. It is wrong for an arm pressing into something. The right answer depends on what it was doing, which is why it is a decision to make, not a bug to fix.
+    exercise:
+      task: 'Decide the last row. Write down what the SO-101 should do when the host has sent nothing for one second, for each of: resting, holding a pose in the air, and gripping an object. Then say where that behaviour could live, given that the thing that failed is the host itself.'
+      hint: 'Anything that runs on the host has failed along with it. Look for what is still running when it is not: the servos themselves, or something between them and their power supply.'
+  - id: where-safety-lives
+    title: Where safety actually lives
+    tags: [safety, hardware]
+    builds_on: [limits-from-the-datasheet, integration-without-physics, decide-how-it-fails]
+    minutes: 35
+    objective: Name every layer that enforces a limit, what each one survives, and why none is a safety system.
+    body: |
+      The description declares a limit on every joint. The controller
+      configuration declares a minimum and maximum on every command. It is
+      natural to assume something enforces them.
+
+      **Measured early in this project: nothing did.** Commanding a joint far
+      past its limit drove it there under the mock: on the SO-101, with the
+      check below turned off, the pan went to 200° against its 110° limit.
+      Gazebo only *looked* safe because its physics joint has a hard stop — a
+      property of the simulator, not of the software. The first
+      limit-checking scenario passed in simulation and failed on the mock,
+      against identical robot software. It had been testing the simulator.
+
+      Three layers can clamp, and each covers a failure the others cannot:
+
+      | layer | how it behaves | survives |
+      |---|---|---|
+      | the robot client | **rejects** before sending, naming the joint | a programmer's mistake, loudly |
+      | the controller manager | **clamps** every command, below the seam | any caller, even one bypassing the client |
+      | the servo itself | **clamps** to angle limits stored in its own memory | the host crashing — **not set up yet** |
+
+      They are not redundant. The client *tells you* — a mistake surfaces
+      where the intent was expressed. The controller manager *prevents it*,
+      silently — and remember that **a clamped goal still reports
+      `SUCCEEDED`**, which is exactly why the loud layer is still wanted. The
+      servo's own limits are the only layer still standing when the computer
+      above it is not, and on this arm they are the one layer not yet in
+      place: an STS3215 keeps a minimum and maximum angle in its memory, and
+      this project's hardware interface does not write them yet.
+
+      And none of them is a safety system. Software cannot stop a servo that
+      has failed, a brownout, a stripped gear or a collision. The most
+      trustworthy limit is a **physical hard stop** the mechanism cannot
+      exceed, and software cannot add one. The real emergency stop is a
+      switch in the servo power line, and the arm's bill of materials does
+      not include one. Until you add it: **keep the power switch within reach
+      before you power on.**
+
+      The transferable habit is the one you already have about input
+      validation: do not assume a lower layer enforces a constraint because
+      the constraint is written down near it. Find out.
+    lab:
+      brief: >-
+        Drag a slider past a joint's end and the simulation clamps it there
+        silently, as the controller manager does. Read where the clamp leaves a joint, the count
+        a servo's own angle-limit register would hold, and then find what no
+        software layer here stops at all.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**, and drag `shoulder_pan`'s slider as far as it will go. It stops at 1.9199, its 110° limit, and nothing complains. (A jog would say "at its limit"; the controller manager's clamp would not.)
+          check: {view: states, joint: shoulder_pan, at: upper}
+        - do: 'Switch to **servo bus** and take `shoulder_pan` to its other limit. Predict its count first: this is the number a minimum-angle register would need.'
+          hint: 2048 − 1.91986 × 651.9 is about 796.
+          check: {view: bus, joint: shoulder_pan, at: lower}
+        - do: Now drive the arm into the bench. Every joint is inside its limits, and no layer stops it.
+          hint: Tilt `shoulder_lift` forward, towards its upper limit, and bend `elbow_flex` down.
+          check: {contact: true}
+    steps:
+      - do: Start the mock and run the safety scenario against it.
+        run: |
+          make mock
+          make scenario NAME=safety_limit
+        expect: '`PASS` — on the mock, where only software can make it pass.'
+      - do: >-
+          In another terminal, send a goal of 180° on the pan directly to the
+          action server, bypassing the client, and read where the joint ends up.
+        run: |
+          make shell
+          ros2 action send_goal /arm_controller/follow_joint_trajectory \
+            control_msgs/action/FollowJointTrajectory \
+            "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [3.14159, 0.0, 0.0, 0.0, 0.0], time_from_start: {sec: 2}}]}}"
+          ros2 topic echo /joint_states --once
+        expect: >-
+          `SUCCEEDED` — and `shoulder_pan` at 1.9199, its 110° limit, not 3.14.
+      - do: >-
+          Look for the third layer in the registers the hardware interface knows
+          about, and notice that it is not there.
+        run: grep -n "constexpr uint8_t k" src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
+        expect: >-
+          The registers this project uses: id, torque, goal and present
+          position, speed, load, voltage and temperature. No angle limit. The
+          servo has one, in its own memory; nothing here writes it yet.
+    checkpoint: >-
+      You watched a goal be clamped and still report `SUCCEEDED`, and you
+      can say which layer catches which failure, and which one the SO-101
+      does not have yet.
+    pitfalls:
+      - symptom: A limit test passes in Gazebo and fails on the mock.
+        cause: The test is relying on the simulator's physical joint stop, not on any software.
+        fix: Run limit tests on the mock, where nothing physical can stand in for enforcement.
+      - symptom: Every goal reports success, and the arm is not where it was told to be.
+        cause: A clamp below the seam changed the motion and reported success anyway.
+        fix: Validate above the seam as well, loudly, so a bad goal fails where it was written.
+    concepts:
+      - term: Defence in depth
+        meaning: >-
+          Several independent layers enforcing one constraint, each covering
+          a failure the others cannot.
+      - term: Command validation
+        meaning: >-
+          Rejecting an out-of-range request before it is acted on. Useful;
+          not a safety system.
+      - term: Hard stop
+        meaning: >-
+          A physical feature of the mechanism that prevents motion beyond a
+          limit — the most trustworthy limit there is.
+    quiz:
+      - q: Which layer still enforces limits if the host computer crashes?
+        a: >-
+          The servo's own angle limits, stored in its memory. On the SO-101 they
+          are not written yet, so today none of the three does.
+      - q: The controller manager already clamps everything. Why keep the client-side check?
+        a: >-
+          The clamp is silent and the goal still reports `SUCCEEDED`. The
+          client rejects loudly, naming the joint, at the point the mistake
+          was made.
+      - q: Why is none of these a safety system?
+        a: >-
+          All three are software, and depend on software running correctly, even
+          the servo's. A failed servo, a brownout or a collision consults none
+          of them. Safety is the power switch and the hard stop.
+    exercise:
+      task: >-
+        Design the missing layer. Where in the stack should the servos' angle
+        limits be written: at every start-up, or once, at calibration? From
+        which numbers, given that the servo counts and the profile speaks
+        radians? And what test would prove they were written before the first
+        motion?
+      hint: >-
+        The simulated bus already renumbers a servo when its id register is
+        written, as a real one does. Teaching it two more registers is how the
+        test would run with no arm attached.
+    read:
+      - safety.md
+      - so101.md
+  - id: find-zero
+    title: Find zero, and which way is positive
+    tags:
+      - hardware
+      - testing
+    builds_on:
+      - where-safety-lives
+    minutes: 35
+    objective: >-
+      Measure each joint's zero and direction on an assembled arm, and
+      change them from assumed to measured.
+    body: |
+      A servo reports counts, 0 to 4095 for one turn. A joint is described in
+      radians, from a zero the URDF defines. Between the two sit two facts
+      about one particular assembled arm: the count a servo reads when its
+      joint is at zero, which depends on which tooth the horn went on, and
+      whether the servo turns the same way as the joint's axis, which depends
+      on which way round it was mounted.
+
+      Neither can be known before there is an arm. So the profile carries
+      them now as what a perfectly centred arm would have, 2048 and +1 for
+      every joint, and labels all twelve numbers `assumed`. That label is
+      the point. A wrong direction does not fail a test; it drives a joint the
+      wrong way, at full speed, the first time anything moves.
+
+      So calibration is a procedure with a test at each end. Before: the arm,
+      powered off, can reach both of each joint's limits by hand, or the fault
+      is mechanical and no number will fix it. During: the arm is held in the
+      URDF's zero pose — upper arm vertical, forearm and gripper level, the
+      picture `make view` shows with every slider at zero — and each servo's
+      count is read. After: the first motion is small and slow, and a joint
+      that moves the wrong way is fixed in the profile, never in code.
+
+      The numbers then change from `assumed` to `measured`, and stay
+      measured. Re-seating one horn by a tooth changes one of them by 4096 /
+      the number of teeth, which is why it is a profile value rather than a
+      constant.
+    concepts:
+      - term: Calibration
+        meaning: >-
+          The per-arm numbers that map what a sensor reports onto what the
+          description means. For each servo here, a zero count and a direction.
+      - term: Zero pose
+        meaning: >-
+          The pose in which every joint is at zero in the description. For the
+          SO-101: upper arm vertical, forearm and gripper level, pointing
+          forward.
+    read:
+      - so101.md
+    lab:
+      brief: >-
+        Rehearse the two numbers before there is an arm. Home is the zero
+        pose, where a perfectly centred servo reads 2048; the frames' arrows
+        show which way each joint's axis calls positive, and with direction
+        +1 a positive angle must raise the count.
+      tasks:
+        - do: Press `f` to show the frames, and select `shoulder_pan`. Its arrow is the direction the profile's +1 assumes.
+          check: {view: frames}
+        - do: 'Open **Inspect**, then **servo bus**. Predict which way the gripper swings for a positive pan, then turn `shoulder_pan` positive until the tool is 10 cm to one side.'
+          hint: Positive pan swings the tool to negative y, the arm's right, and the count rises above 2048.
+          check: {view: bus, joint: shoulder_pan, above: 0.2, tool: {y_below: -0.1}}
+        - do: Home the arm with `h`. This is the pose you would hold the real arm in while reading each servo's count.
+          check: {view: bus, did: home, pose: home}
+    planned: >-
+      Waits on the physical arm: the procedure is the second recorded
+      session. What can be rehearsed now, `make view` at zero and the
+      profile's calibration block, is in the tests already.
+  - id: roll-back-with-a-pull
+    title: Deploy, and roll back with a pull
+    tags: [robops, devops, security]
+    builds_on: [releases-are-evidence, gate-the-motors]
+    minutes: 30
+    objective: Ship the robot image by digest, and make rollback something that cannot fail to build.
+    body: |
+      A robot is a deployment target with awkward properties. It may be on a
+      flaky home network. It cannot be scaled horizontally. Restarting it
+      has physical consequences. A bad web deploy serves errors; a bad robot
+      deploy moves something.
+
+      Most of what you know still applies, and the most important piece is
+      the oldest: **if the only way back is a successful build, you do not
+      have a rollback — you have a hope.** Every push to `main` publishes the
+      robot image under an immutable `sha-` tag, for both architectures, so
+      the same image runs on a mini PC or a Raspberry Pi next to the arm.
+      Rolling back is pulling an older tag and starting it. Nothing is
+      rebuilt, so the version you return to is the version that was tested.
+
+      Deployment is deliberately asymmetric. The **robot** pulls a published
+      image, because it is remote and rollback has to be a pull. The small
+      **fleet view** is designed to be built on the shared server from a
+      checkout, like every other product on that box, because a second
+      deployment model there would buy nothing. That half is a design, not a
+      running service: the fleet view has not been deployed anywhere yet, and
+      `deploy/README.md` is the procedure for when it is.
+
+      And nothing reaches into the robot. Robots sit behind home routers
+      where inbound connections do not work — but the real reason is that a
+      robot must never wait on a server. Each robot **pushes** a small report
+      every ten seconds, one way. This was demonstrated rather than asserted:
+      killing the fleet service mid-run left the robot reporting ready and
+      its scenarios passing, while its reporter logged a single, throttled
+      warning. Losing the network degrades what you can see. It must never
+      degrade what the robot can do.
+    lab:
+      brief: >-
+        The robot-side counterpart of a pull: **Record** keeps a motion
+        exactly as it ran, and **Replay** brings that same motion back without
+        working anything out again. Nothing is rebuilt, so what you return to
+        is what you saw.
+      tasks:
+        - do: Press **Record**, send the arm to `ready` with its button, and press **Record** again there to stop.
+          check: {did: record, pose: ready}
+        - do: Move on to something else. Send the arm to `rest`.
+          check: {pose: rest}
+        - do: Roll back. Press **Replay** and let it finish at `ready`, the version you recorded.
+          check: {did: replay, pose: ready}
+    steps:
+      - do: Build the robot image if you have not, and read what it says about itself.
+        run: |
+          make runtime
+          docker inspect --format '{{json .Config.Labels}}' threevn-robotics-runtime:local
+        expect: Source, licence, revision, creation time and title — answerable without starting it.
+      - do: Read the rollback procedure. It is four commands.
+        run: grep -n -A10 "### Rolling back is a pull" docs/deployment.md
+      - do: >-
+          Rehearse it locally: tag your current image as "previous", build a
+          change, then roll back to "previous" without building anything.
+        run: |
+          docker tag threevn-robotics-runtime:local threevn-robotics-runtime:previous
+          docker run --rm threevn-robotics-runtime:previous bash -lc 'echo "$THREEVN_GIT_COMMIT"'
+    show:
+      kind: pipeline
+      workflow: .github/workflows/docker.yml
+      focus: build
+    checkpoint: >-
+      You can name the exact commit an image was built from without running
+      it, and roll back to a previous image without a build.
+    pitfalls:
+      - symptom: A deploy failed halfway and the robot is down.
+        cause: The old container was stopped before the new image had finished downloading.
+        fix: Pull first, then replace. A failed pull leaves the old version running.
+      - symptom: The robot "rolled back" but is behaving like the broken version.
+        cause: Rolled back to a moving tag, like `latest`, that someone had already moved.
+        fix: Roll back to an immutable `sha-` tag, or a digest.
+    concepts:
+      - term: Immutable tag
+        meaning: >-
+          An image tag that is never moved once pushed — here `sha-<commit>`.
+          Safe to roll back to.
+      - term: Pull-based rollback
+        meaning: >-
+          Returning to a previous version by pulling an image that already
+          exists, never by rebuilding.
+      - term: Push telemetry
+        meaning: >-
+          The robot sending reports outwards on its own schedule, so it never
+          waits on, or is reachable from, a server.
+    quiz:
+      - q: Why must rollback never depend on a build?
+        a: >-
+          The moment you need a rollback is the moment something is broken,
+          possibly the build itself. And a rebuilt image is not the image
+          that was tested.
+      - q: Why does the robot push, rather than the server pulling from it?
+        a: >-
+          Robots are behind home routers that block inbound connections — and
+          more fundamentally, a robot must never wait on a server.
+    exercise:
+      task: >-
+        Write the rollback runbook for your own robot in five lines or fewer:
+        how you find the last good version, how you bring it back, and how
+        you know it worked. Which line depends on something that does not
+        exist yet?
+    read:
+      - deployment.md
+      - architecture.md
+
+  - id: alive-is-not-ready
+    title: Alive is not the same as ready
+    tags: [robops]
+    minutes: 45
+    objective: Separate liveness from readiness, and make a dashboard that cannot report stale state as current.
+    body: |
+      The dashboard runs **on the robot**, not on a server — a dashboard that
+      needs the internet to tell you the arm is fine is a dashboard that lies
+      during an outage. It answers two questions that sound the same and are
+      not:
+
+      - **`/healthz` — is this process alive?** It answers 200 even when the
+        arm has been unplugged for an hour.
+      - **`/readyz` — is the robot usable?** Joint state arriving *and* the
+        controllers that move it active. Otherwise **503, with reasons**.
+
+      Conflating them breaks in both directions. An orchestrator watching a
+      combined check would restart a perfectly healthy dashboard every time
+      you switched the arm off. A monitor watching only liveness stays green
+      through a total robot outage. Deploy gates, alerts and humans watch
+      `/readyz`.
+
+      Two bugs were found by killing a running robot and watching the
+      screen, and they had the same shape: **the dashboard kept reporting
+      the last thing it knew as though it were current.** After the
+      controller process died, all three controllers still showed `active`.
+      After that was fixed, the hardware still showed `active`.
+
+      The cause is worth remembering anywhere you poll a service: in ROS 2's
+      Python client, **`service_is_ready()` keeps returning `True` after the
+      server is gone.** The poll keeps firing, never completes, and the
+      previous answer survives forever. So every piece of state now carries a
+      timestamp and **ages out** — six seconds for controller data — and stale
+      values are shown as stale and never counted as active.
+
+      Readiness had *looked* correct through the first bug, only because
+      joint state happened to go stale at the same moment. Relying on that
+      would have been relying on a coincidence.
+
+      The version block comes from the environment, injected at build or
+      deploy time — never read from a local checkout, because a deployed
+      robot has none. Anything unknown says `unknown`, in amber, and is
+      logged at startup. A robot that cannot say which commit it runs cannot
+      be debugged.
+
+      The SO-101 can answer one more question, because its bus servos measure
+      their own load and temperature. So readiness here has two more
+      conditions: no joint **straining**, pushing at 90% or more of its effort
+      limit for half a second, and no servo at 65 °C or above. A gripper is
+      exempt from the first, because a gripper holding something is meant to
+      push. In Gazebo the load comes from the physics engine and there is no
+      temperature; on the real arm both come from the servos.
+    lab:
+      brief: >-
+        Reproduce the lesson's push into the bench. The simulation is
+        kinematic, with no effort to measure, so it cannot say "straining";
+        the bench check plays the part `/readyz` plays here: a move the arm
+        accepted, reported as wrong.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**. Effort is empty here; on the real arm it is what the strain check reads.
+          check: {view: states}
+        - do: 'Send `shoulder_lift` towards the lesson''s goal of 1.2 rad, and bend `elbow_flex`, until a link goes below the bench.'
+          hint: Nothing refuses the move. The link turns red, and that is the only sign.
+          check: {contact: true, joint: shoulder_lift, above: 0.8}
+        - do: Send it back to `ready`. Nothing latches; the warning goes when the arm leaves the bench.
+          check: {pose: ready}
+    steps:
+      - do: Start the SO-101 in Gazebo, then the dashboard in a second terminal.
+        run: |
+          make sim
+          make dash
+      - do: >-
+          Open **http://localhost:8107/**. Each joint now has a load: its
+          effort as a share of its limit. Then ask the two questions from
+          a third terminal.
+        run: |
+          curl -s -o /dev/null -w "healthz %{http_code}\n" http://127.0.0.1:8107/healthz
+          curl -s -w "\n%{http_code}\n" http://127.0.0.1:8107/readyz
+        expect: >-
+          `healthz 200` and a ready verdict. `shoulder_lift` carries the
+          most load, about 40%: it is holding the arm up against gravity.
+      - do: Drive the arm down into the bench, on purpose.
+        run: |
+          make shell
+          ros2 action send_goal /arm_controller/follow_joint_trajectory \
+            control_msgs/action/FollowJointTrajectory \
+            "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [0.0, 1.2, 0.8, 1.0, 0.0], time_from_start: {sec: 3}}]}}"
+        expect: '`SUCCEEDED`. Remember that.'
+      - do: Ask for readiness again, from the third terminal.
+        run: curl -s -w "\n%{http_code}\n" http://127.0.0.1:8107/readyz
+        expect: >-
+          `503`, with reasons: `shoulder_lift` and `elbow_flex` are
+          straining at about 100% of their limit. The arm stopped well
+          short of the goal, against the bench, and the controller
+          called the goal reached.
+      - do: Send it back to its `ready` pose, and ask once more.
+        run: |
+          ros2 action send_goal /arm_controller/follow_joint_trajectory \
+            control_msgs/action/FollowJointTrajectory \
+            "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [0.0, -0.6, 0.8, 0.5, 0.0], time_from_start: {sec: 3}}]}}"
+          curl -s -w "\n%{http_code}\n" http://127.0.0.1:8107/readyz
+        expect: '`200` again. Nothing latches: readiness describes now.'
+      - do: >-
+          Finally, stop the simulator with Ctrl-C in its terminal, wait ten
+          seconds, and ask again.
+        run: |
+          curl -s -o /dev/null -w "healthz %{http_code}\n" http://127.0.0.1:8107/healthz
+          curl -s -w "\n%{http_code}\n" http://127.0.0.1:8107/readyz
+        expect: >-
+          `healthz 200` still, and `/readyz` 503 because joint state is
+          stale and the controllers stopped answering. No word about
+          straining, even if you stopped it mid-push: an old effort
+          reading says nothing about now.
+    checkpoint: >-
+      You watched a goal report `SUCCEEDED` while readiness said the arm
+      was pushing against something, and you watched liveness stay 200
+      while readiness went to 503 when the robot went away.
+    pitfalls:
+      - symptom: A goal reports `SUCCEEDED` and the arm is not where it was sent.
+        cause: >-
+          The trajectory controller here sets no per-joint goal
+          tolerance, so it checks that time ran out, not that the joints
+          arrived.
+        fix: >-
+          Watch `/readyz`, which judges what the servos report, and
+          compare the final joint state with the goal yourself.
+      - symptom: The dashboard shows a load for every joint, but `/readyz` never mentions straining.
+        cause: The arm is not actually pushing against anything; 90% for half a second is a high bar on purpose.
+        fix: Check that the goal really drives it into the bench. A normal move peaks well under half its limit.
+      - symptom: A joint has no load, or no temperature.
+        cause: >-
+          Load needs an effort limit, read from `/robot_description`.
+          Temperature comes only from real servos, never from Gazebo.
+        fix: Start the dashboard while the robot is running, so it receives the description.
+      - symptom: '`make dash` dies at once with `OSError: [Errno 98] Address already in use`.'
+        cause: A dashboard from an earlier run still holds port 8107.
+        fix: '`make stop`.'
+    concepts:
+      - term: Liveness
+        meaning: >-
+          Whether a process is able to respond at all. Says nothing about
+          whether the thing it manages works.
+      - term: Readiness
+        meaning: >-
+          Whether the system can do its job right now — here, joint state
+          arriving and controllers active. What deploy gates and alerts watch.
+      - term: Staleness
+        meaning: >-
+          Data older than it should be. Shown, flagged, and never counted as
+          current.
+      - term: Strain
+        meaning: >-
+          A joint pushing at or near its effort limit and staying there.
+          Something is in its way, or the load is more than it can move.
+    quiz:
+      - q: The goal said `SUCCEEDED` and `/readyz` said 503. Which one was right, and why could the other be wrong?
+        a: >-
+          `/readyz`. The controller only checked that the trajectory's
+          time ran out; the servos reported that two joints were pushing
+          at their limit against something.
+      - q: Why is the gripper exempt from the strain check?
+        a: >-
+          A gripper closed on an object pushes at its limit by design.
+          Counting that would make every successful grasp a fault.
+      - q: Why does a second-old effort reading not count as straining?
+        a: >-
+          It says nothing about now. The robot is already not ready
+          because its state is stale, and blaming a joint would send
+          someone after the wrong fault.
+    exercise:
+      task: >-
+        Find another place in this project where a service is polled, and
+        check whether its result can go stale in the same way. If it can,
+        what would you timestamp?
+      hint: Search for `service_is_ready` across `src/`.
+    read:
+      - dashboard.md
+      - architecture.md
+
+  - id: what-happened-when-you-were-away
+    title: Metrics from a robot behind a home router
+    tags: [robops, security]
+    builds_on: [alive-is-not-ready]
+    minutes: 35
+    objective: Get metrics off a robot into one place, and avoid the traps that make a working pipeline show nothing.
+    body: |
+      A robot that only tells you things while you are watching is a robot
+      you cannot debug. The failures that matter happen at 2 a.m., once, and
+      do not reproduce.
+
+      Robots **push** metrics; nothing scrapes them, for the reasons the
+      deployment lesson gave. They use OTLP, the OpenTelemetry protocol,
+      chosen for one property: instrument once, and the backend becomes
+      swappable by editing a collector config. The robot builds OTLP's JSON
+      form with the standard library. The official SDK was measured and
+      declined — about 20 MB and a dozen packages, on an image that had just
+      been cut to a third of its size.
+
+      **The honest cost: no traces.** Tracing is what the SDK is genuinely
+      good at, and a trace across perception, planning and action is exactly
+      what you would want to answer "why did it do that". When that is
+      needed, the dependency will have earned itself. Metrics did not need
+      it.
+
+      Three traps, all hit here. **Names are translated.** The collector
+      rewrites `threevn.robot.ready` into a Prometheus-style name with a
+      suffix derived from its unit and type. The first dashboard queried the
+      original names and every panel was empty — a working pipeline behind a
+      dashboard showing nothing. **Units are load-bearing**: a count of
+      controllers declared with unit `1` arrived with a `_ratio` suffix,
+      which is simply wrong. **Labels can vanish**: without one setting, the
+      robot's id, commit and version are dropped, and every robot looks the
+      same. And Grafana's datasource must declare an explicit id, or a
+      provisioned dashboard points at one that does not exist.
+
+      The stack runs on its own small server, because monitoring that dies
+      with the host it monitors tells you nothing when you need it.
+      Grafana is reachable only through an SSH tunnel: no public login page,
+      nothing to brute force. The collector's memory limiter is first in its
+      pipeline, so under load it refuses data rather than being killed.
+
+      There is no alerting yet, on purpose. Alerts belong once there is a
+      robot whose normal behaviour is known. Alerting on a system with no
+      baseline mostly produces noise, and an alarm that cries wolf gets
+      switched off. When it comes, it will watch readiness, not liveness.
+    lab:
+      brief: >-
+        No metrics leave this page, but the idea is the same: what happened
+        is only knowable later if it was kept while it happened. Watch the
+        readings a dashboard would turn into metrics, record a run, and play
+        it back after you have looked away.
+      tasks:
+        - do: Open **Inspect**, then **/joint_states**. These positions and velocities are what the robot reports about itself.
+          check: {view: states}
+        - do: Press **Record**, jog a few joints, and press **Record** again to stop.
+          check: {did: record}
+        - do: Home the arm, then press **Replay** and watch the run you were not watching come back.
+          check: {did: replay}
+    steps:
+      - do: Bring the monitoring stack up locally.
+        run: |
+          cd monitoring && docker compose up -d && cd ..
+          docker compose -f monitoring/compose.yml ps
+        expect: >-
+          Three containers up, VictoriaMetrics `healthy`. The collector has
+          no health status on purpose — its image has no shell to run a check
+          with — so ask it from a neighbour:
+          `docker compose -f monitoring/compose.yml exec victoriametrics wget
+          -qO- http://collector:13133/` answers `"Server available"`.
+      - do: >-
+          With `make mock` running, start a dashboard that pushes to it. From
+          inside the container, your machine is `host.docker.internal`.
+        run: |
+          make shell
+          THREEVN_OTLP_ENDPOINT=http://host.docker.internal:4318/v1/metrics THREEVN_OTLP_INTERVAL=5 ros2 launch threevn_dashboard dashboard.launch.py
+        expect: '`exporting metrics to http://host.docker.internal:4318/v1/metrics every 5s` in the log.'
+      - do: >-
+          After half a minute, open **http://localhost:3000** and sign in as
+          `admin` / `admin` (local only — a real box sets
+          `GRAFANA_ADMIN_PASSWORD`). Open **3VN Robotics → Robot health**,
+          and use Explore to query `threevn_robot_ready_ratio`.
+        expect: >-
+          A value of 1, labelled with the robot's id and software version —
+          and a `git_commit` label of `unknown`, because you started this
+          dashboard by hand rather than through `make dash`, which passes the
+          commit in. The version-block lesson, visible in a time series. None
+          of the names the robot emitted are stored in their original form.
+      - do: Read where the collector puts its memory limiter, and the setting that keeps the labels.
+        run: grep -n -E "memory_limiter|resource_to_telemetry_conversion|processors:" monitoring/collector/config.yaml
+      - do: Take it down when you are done.
+        run: docker compose -f monitoring/compose.yml down
+    show:
+      kind: terminal
+    checkpoint: >-
+      You found the robot's readiness metric in Grafana under its translated
+      name, with the robot's identity attached as labels — and can say why
+      its commit label is honest about not knowing.
+    pitfalls:
+      - symptom: Every Grafana panel is empty, and the collector reports no errors.
+        cause: The dashboard queries the OpenTelemetry names; the stored names were translated.
+        fix: Query the translated names — `threevn_robot_ready_ratio`, `threevn_robot_uptime_seconds`.
+      - symptom: Every robot looks identical in Grafana.
+        cause: Resource attributes were dropped on the way to storage.
+        fix: Enable `resource_to_telemetry_conversion` in the collector's exporter.
+      - symptom: A provisioned dashboard fails to load with no useful message.
+        cause: The datasource has no explicit uid, so Grafana generated a random one.
+        fix: Declare the uid in the datasource provisioning file.
+    concepts:
+      - term: OTLP
+        meaning: >-
+          The OpenTelemetry protocol for sending metrics, logs and traces.
+          Instrument once; change backends in the collector.
+      - term: Metric name translation
+        meaning: >-
+          The collector rewriting OpenTelemetry names into Prometheus
+          conventions, adding suffixes from unit and type.
+      - term: Memory limiter
+        meaning: >-
+          A collector stage that refuses data under memory pressure rather
+          than growing until the process is killed.
+    quiz:
+      - q: The pipeline works and the dashboard is empty. What is the most likely cause here?
+        a: The dashboard queries untranslated names.
+      - q: Why no alerting yet?
+        a: >-
+          With no baseline of normal behaviour, alerts are mostly noise, and
+          noisy alerts get ignored — taking the real ones with them.
+      - q: Why decline the OpenTelemetry SDK, and what did that cost?
+        a: >-
+          About 20 MB and a dozen packages on a deliberately small robot
+          image. It cost traces and auto-instrumentation, which are exactly
+          what the SDK is good at.
+    exercise:
+      task: >-
+        Write the one alert rule you would add first, as a query over the
+        translated metric names, with a threshold and a duration. Then write
+        down what "normal" would have to look like for a week before you
+        would trust it.
+    read:
+      - monitoring.md
+      - dashboard.md
+
+  - id: who-can-reach-it
+    title: Who can reach a robot
+    tags: [security, robops]
+    builds_on: [three-ways-to-watch, what-happened-when-you-were-away]
+    minutes: 35
+    objective: >-
+      List every port the stack opens, who can reach it, and what each one
+      does with a request it cannot authenticate.
+    body: |
+      The supply chain is about what you ship. This lesson is about what you
+      leave listening. The method is the oldest one in infrastructure
+      security: list every port, then for each one ask **who can reach it,
+      and what does it do with someone it does not know?**
+
+      | port | what | bound to | when it cannot tell who you are |
+      |---|---|---|---|
+      | 8106, 5906, 8765 | noVNC, native VNC and Foxglove, on your machine | 127.0.0.1 | serves you anyway: no login, and the VNC password protects nothing |
+      | 8107, 8108 | the dashboard, in the dev and runtime containers; 8107 on the robot too | 127.0.0.1 | serves you anyway |
+      | 3000 | Grafana, on the monitoring box | 127.0.0.1 | asks for a password that defaults to `admin` |
+      | 4318 | the OTLP collector | every interface | accepts the metrics: no authenticator, no TLS |
+      | fleet ingest | the fleet view's write endpoint | the internet | refuses: a bearer token, or 401 |
+      | fleet view | the page and its JSON | the internet | serves you anyway, behind an unlisted path set on the server |
+
+      **For people: loopback, plus a tunnel.** Everything a person looks at
+      is bound to 127.0.0.1 and reached over SSH. `ssh -L
+      3000:127.0.0.1:3000` makes the remote Grafana appear on your own port
+      3000, carried inside a connection that has already authenticated you.
+      No login page faces the internet, so there is nothing to brute-force
+      and no window in which a default password is exposed. The weak point
+      is a single line per service. The dashboard listens on every interface
+      *inside* its container, so the `127.0.0.1:` in its port mapping, in
+      compose and in the deploy's `docker run`, is the whole of its access
+      control.
+
+      **For machines: authenticated, and failing closed.** The fleet view's
+      ingest is the only endpoint built to accept writes from the internet,
+      and it is built like it. Tokens are compared in constant time, so a
+      token's prefix does not leak through timing. Bodies are capped at 32
+      KB. Read timeouts stop slow clients holding sockets open. And when no
+      token is configured, it refuses **everything** rather than accepting
+      anything. CI starts the image and asserts that an unauthenticated
+      write gets a 401.
+
+      **Two rows fall short, and both are written down.** The collector
+      listens on every interface with no authenticator. Its compose file says
+      to put TLS in front before pointing a robot on the open internet at
+      it. The robot can already send a bearer token (`THREEVN_OTLP_TOKEN`),
+      but nothing on the other end checks it. And the fleet view's *read*
+      side relies on an unlisted path. That is obscurity, not access
+      control, and the first path stopped being even obscure when this
+      repository went public, because it was written in the Caddy fragment.
+      It has been rotated: the fragment now reads the prefix from
+      `THREEVN_FLEET_PREFIX` on the server, and this repository holds no real
+      value. Deleting the old one from the file was not enough on its own,
+      because git history keeps it, so it is retired for good. The read side
+      is still unauthenticated, and anyone given the new link can pass it
+      on.
+
+      The course site applies the same thinking to whole repositories. This
+      repository is public, so its deploy lives in a private one, and
+      nothing here holds a credential that can reach a host. A pull request
+      from a fork runs with a read-only token and no secrets. One leftover
+      remains: a read-only deploy key for that private repository, stored
+      here as a repository secret from before the deploy moved, and used by
+      no workflow here any more. A credential nobody uses can only be
+      misused, so it should be deleted, and finding leftovers like it is
+      part of what this audit is for.
+
+      **Honest status:** the fleet view is not deployed anywhere today, the
+      collector has never faced the internet, there is no robot, and nothing
+      here has been penetration-tested. What you can check is the design,
+      and the tests that hold it in place.
+    lab:
+      brief: >-
+        One more row for the table, below every port: the servo bus. It has
+        no authenticator at all. Whatever holds the adapter is obeyed, and a
+        packet sent to the broadcast id `FE` moves every servo on it.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**, and look for anything in the 26 bytes that says who sent them.
+          check: {view: bus}
+        - do: Jog any joint and watch which bytes change. Only a goal and the checksum; no token, no sender.
+          check: {view: bus, did: jog}
+        - do: Open the gripper all the way with its slider, past where the jaw keys stop. Any host on the bus could send this.
+          check: {view: bus, joint: gripper, at: upper}
+    steps:
+      - do: List every published port in the dev and monitoring stacks, and the address each is bound to.
+        run: grep -n -E '127\.0\.0\.1:[0-9]+:|"4318' docker/compose.yml monitoring/compose.yml
+        expect: Every mapping begins `127.0.0.1:` except one, the collector's `4318:4318`.
+      - do: With the dev container up, ask Docker the same question.
+        run: |
+          make up
+          docker ps --format '{{.Names}}  {{.Ports}}'
+        expect: Every mapping on `threevn-ros` begins `127.0.0.1:`.
+      - do: Build the fleet view and start it with no token, the way a careless deploy would. Then try to write.
+        run: |
+          docker build -f vps/fleet/cloud/Dockerfile -t fleet:local vps/fleet
+          docker run --rm -d --name fleet -p 127.0.0.1:8090:8080 fleet:local
+          curl -s -w ' %{http_code}\n' -X POST http://127.0.0.1:8090/api/telemetry -d '{"robot_id":"r1"}'
+          docker rm -f fleet
+        expect: '`{"error":"ingest is not configured"} 503`. It fails closed.'
+      - do: Start it with a token, write with no token, a wrong one and the right one, then read.
+        run: |
+          docker run --rm -d --name fleet -p 127.0.0.1:8090:8080 -e FLEET_INGEST_TOKEN=s3cret fleet:local
+          curl -s -w ' %{http_code}\n' -X POST http://127.0.0.1:8090/api/telemetry -d '{"robot_id":"r1"}'
+          curl -s -w ' %{http_code}\n' -X POST -H 'Authorization: Bearer nope' http://127.0.0.1:8090/api/telemetry -d '{"robot_id":"r1"}'
+          curl -s -w ' %{http_code}\n' -X POST -H 'Authorization: Bearer s3cret' http://127.0.0.1:8090/api/telemetry -d '{"robot_id":"r1"}'
+          curl -s http://127.0.0.1:8090/api/fleet
+          docker rm -f fleet
+        expect: >-
+          401, 401, 202, and then the read returns robot `r1` with no token at
+          all. Writes are authenticated; reads are not.
+      - do: Look for anything that authenticates the collector's receiver.
+        run: grep -n -E 'auth|tls|endpoint' monitoring/collector/config.yaml
+        expect: >-
+          Two receiver endpoints on `0.0.0.0` and no `auth` anywhere. The only
+          `tls` is on the exporter to VictoriaMetrics, inside one compose
+          network.
+      - do: Look for the fleet view's unlisted path in this public repository, then in its history.
+        run: |
+          grep -n 'FLEET_PREFIX' deploy/shared-vps/Caddyfile.fragment | head -3
+          git log --oneline -G 'fleet-[0-9a-f]{20}' -- deploy/shared-vps/Caddyfile.fragment
+        expect: >-
+          Comments naming `THREEVN_FLEET_PREFIX`, then the first route, which
+          uses `{$THREEVN_FLEET_PREFIX:...}`: a variable set on the server, not
+          a path. The history still shows the commit that wrote a real prefix
+          and the one that took it out, which is why it was rotated rather
+          than only deleted.
+    show:
+      kind: terminal
+    checkpoint: >-
+      You have your own copy of the table, filled in from `docker ps` and
+      the compose files, with one sentence for each internet-facing row on
+      what a stranger could do there.
+    pitfalls:
+      - symptom: Someone on your network cannot open your dashboard, so you change its mapping to `0.0.0.0:8107:8107`.
+        cause: The dashboard has no login. The loopback binding is its only access control.
+        fix: >-
+          Leave the binding alone and give them a tunnel instead, `ssh -L
+          8107:127.0.0.1:8107` to your machine, so access stays tied to an SSH
+          key.
+      - symptom: Every report to the fleet view gets a 503.
+        cause: >-
+          `FLEET_INGEST_TOKEN` is unset, and ingest refuses everything rather
+          than accept unauthenticated writes.
+        fix: Set the token on the server, and the same value as `THREEVN_FLEET_TOKEN` on the robot.
+      - symptom: '`admin` / `admin` signs in to Grafana on a real monitoring box.'
+        cause: '`GRAFANA_ADMIN_PASSWORD` was never set, so the compose file''s fallback applied.'
+        fix: >-
+          Set it before the first start, since Grafana stores the admin
+          password then. The loopback binding is why the fallback is
+          survivable, not why it is acceptable.
+    concepts:
+      - term: Attack surface
+        meaning: >-
+          Every way in (each listening port, endpoint and credential) that
+          someone you did not invite could try. Listing it is the first step
+          in securing it.
+      - term: Fail closed
+        meaning: >-
+          When a required check cannot be made, such as when no token is
+          configured, refuse rather than allow. Failing open turns a missing
+          setting into an open door.
+      - term: Local port forward
+        meaning: >-
+          `ssh -L port:host:port`: a port on your machine that leads, through
+          an authenticated SSH connection, to a port bound to loopback on the
+          other end.
+      - term: Security through obscurity
+        meaning: >-
+          Relying on an attacker not knowing something that is not actually
+          secret, such as an unlisted path or an unusual port. It slows a
+          stranger down; it stops nobody who has read the repository.
+    quiz:
+      - q: The dashboard has no login. What stops a stranger on the robot's network from opening it?
+        a: >-
+          Only the `127.0.0.1:` in the port mapping. Inside the container it
+          listens on every interface, so that one prefix, in compose and in
+          the deploy's `docker run`, is its entire access control.
+      - q: Why does the fleet view refuse every write when its token is unset, instead of accepting them?
+        a: >-
+          An unset token is a mistake, and a mistake should not open the
+          door. Failing closed turns a forgotten setting into refused reports,
+          which is loud and harmless, instead of letting the internet write a
+          robot's state.
+      - q: The fleet view's first path was in the repository when it went public. Why was it rotated, not just deleted from the file?
+        a: >-
+          Deleting it changes the file but not the history, and the history
+          is public too. Obscurity works only while the thing is unknown, so
+          the old path is burned for good. A new one lives only on the server,
+          and if what the view shows ever matters, the read side needs real
+          access control rather than a better-hidden path.
+    exercise:
+      task: >-
+        Make the collector check the token the robot already sends, with TLS
+        in front of it, and show that a push without the token is refused.
+      hint: >-
+        The contrib collector has a `bearertokenauth` extension, and a
+        receiver protocol can name it under `auth`. The robot sends
+        `Authorization: Bearer` with `THREEVN_OTLP_TOKEN` when that variable
+        is set.
+      answer: >-
+        Add `bearertokenauth` under `extensions`, reading the token from an
+        environment variable. Reference it as the `authenticator` in an
+        `auth` block under the HTTP receiver, and list it in
+        `service.extensions`. Terminate TLS in Caddy or a tunnel in front of
+        4318 rather than in the collector. A push with no token now gets a
+        401, while the robot's metrics keep arriving.
+    read:
+      - monitoring.md
+      - viewing.md
+      - deployment.md
+
+project:
+  title: A first-power-on runbook
+  minutes: 90
+  brief: |
+    One day the SO-101 will be assembled on a desk, and someone will plug
+    it in for the first time. Write the runbook for that day — then rehearse
+    every step that can be rehearsed, against the simulated servo bus.
+
+    A runbook is only useful if each step can be checked. Every line you
+    write must name the command, test or document that verifies it, and say
+    plainly which steps cannot be rehearsed without the arm.
+  read:
+    - safety.md
+    - so101.md
+    - dashboard.md
+  tasks:
+    - do: "**Before power.** List what must be green first, and how to check it: the fast suite, the integration tier through the real hardware interface against a simulated bus, and the profile's calibration still marked `assumed`."
+      run: "make test\nmake test-ros TARGET=feetech\n"
+    - do: "**Wiring.** From `docs/so101.md` and `docs/safety.md`: the servo supply and the voltage the profile assumes, the adapter and the daisy chain, the arm clamped to the bench, and where the power switch must be. The arm's bill of materials has no emergency stop; say where yours goes."
+    - do: '**Ids.** Each servo must be given its id alone on the bus, before assembly. Find out what this project has for doing that, and write down what is missing.'
+    - do: '**First power, torque off.** What the interface reads before it powers anything, and how you will know every servo answered. Use the start-up refusal from the failure lesson.'
+    - do: '**First motion.** The smallest, slowest command you would send first, and to which joint. Why that one?'
+    - do: '**What to watch.** Readiness, including a joint straining or a servo running hot, and the version block — and what each would tell you.'
+    - do: '**Abort.** The physical abort, and the software one. Say which leaves the arm limp and which leaves it rigid, and what you do about the rigid one.'
+    - do: 'Rehearse the software half for real: the arm against a simulated bus, the dashboard, a scenario, then pull the bus and watch readiness go red.'
+      run: "make fake-bus\nmake robot BUS=fake\nmake dash\nmake scenario NAME=home\n"
+  done_when:
+    - Every step names the command, test or document that verifies it.
+    - You rehearsed against the simulated bus, and saw `/readyz` go from 200 to 503 when you pulled it, with the reasons it gave.
+    - It says plainly which steps cannot be rehearsed without the arm, and what is missing for the ones that cannot be done at all yet.
+    - Someone else could follow it without asking you anything.
+  hints:
+    - title: The first motion
+      body: Pick the joint whose failure would hurt least and whose limit is furthest from anything — and command a few degrees, slowly, with your hand near the switch. Nothing about the first motion should be interesting.
+    - title: What readiness said when the bus went
+      body: 'With the bus pulled, `/readyz` answered 503 with three reasons: the joint state was seconds old, and `joint_state_broadcaster` and `arm_controller` were not active. Each is a line your runbook can tell someone to look for.'

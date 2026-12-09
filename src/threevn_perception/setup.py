@@ -23,6 +23,7 @@ setup(
     entry_points={
         'console_scripts': [
             'find_target = threevn_perception.find_target:main',
+            'camera_bridge = threevn_perception.camera_bridge:main',
         ],
     },
 )

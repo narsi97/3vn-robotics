@@ -381,6 +381,16 @@ def parse_urdf(text):
     return links, joints
 
 
+def profile_calibration(profile):
+    """{'provenance': 'measured', 'date': ...} if the profile's
+    `calibration:` block says its servo numbers were measured, else None.
+    Anything else -- assumed, missing, a typo -- is not measured."""
+    block = profile.get('calibration')
+    if not isinstance(block, dict) or block.get('provenance') != 'measured':
+        return None
+    return {'provenance': 'measured', 'date': str(block.get('date', ''))}
+
+
 def robot_model(root, profile):
     """
     Everything the page needs to draw and drive the robot, as one dict.
@@ -428,15 +438,34 @@ def robot_model(root, profile):
                    for name, spec in (profile.get('joints') or {}).items()
                    if isinstance(spec, dict) and all(k in spec for k in ('id', 'zero_count', 'direction'))},
         'counts_per_turn': int((servos.get(servo_name) or {}).get('resolution_counts', 4096)),
+        # Whether the servos' numbers above were measured on an arm (the
+        # profile's `calibration:` block), and when. The Arm panel offers
+        # measured numbers as a starting calibration, on a press; assumed
+        # ones it never drives on. None unless it says measured.
+        'calibration': profile_calibration(profile),
         # The real bus, for the Lab page's Arm panel: only a profile with a
         # Feetech hardware block. The page drives it only with a
-        # calibration measured in the page; the profile's numbers are
-        # labelled assumed until an arm has been measured.
+        # calibration measured in the page, or one it took from a profile
+        # that says measured.
         'bus': ({'baud': int(((profile.get('hardware') or {}).get('feetech') or {}).get('baud', 1000000))}
                 if ((profile.get('hardware') or {}).get('feetech')) else None),
         'servo': servo_name.upper(),
+        # What the Arm panel holds the real arm on: the servo's `watch:`
+        # block (supply sag, temperature, sustained load), or none.
+        'watch': {key: float(value) for key, value in
+                  ((servos.get(servo_name) or {}).get('watch') or {}).items()},
         # The profile's optional lab: block (start_pose, direct_joints).
         'lab': profile.get('lab') or {},
+        # The overhead camera's pose and lens, from the profile that the
+        # simulator's camera is built from, so the lab's inset and the
+        # simulated picture cannot drift apart. Only what the lab uses
+        # (not the Gazebo topic or rates); absent when the profile has no
+        # camera, and the lab then computes a pose from the arm.
+        **({'camera': {key: camera[key] for key in
+                       ('parent', 'xyz', 'rpy', 'hfov_deg', 'width', 'height')}}
+           if (camera := (profile.get('sensors') or {}).get('camera'))
+           and all(k in camera for k in ('parent', 'xyz', 'rpy', 'hfov_deg', 'width', 'height'))
+           else {}),
     }
 
 
@@ -1095,6 +1124,51 @@ body.lab footer.site { display: none; }
          box-shadow: 0 10px 34px rgba(0, 0, 0, .16); overflow: hidden; display: flex;
          flex-direction: column; min-height: 0; }
 .panel[hidden] { display: none; }
+/* Grips: a column's inner edge sets its width, a panel's bottom edge its
+   height, its corner both (lab.js). A panel pulled out by its title bar
+   floats: anywhere over the view, sized by its right and bottom edges
+   and its corner. Invisible until the pointer or the keyboard finds them. */
+.panel { position: relative; }
+.col-grip { position: absolute; top: 0; bottom: 0; width: 10px; cursor: ew-resize; pointer-events: auto;
+            z-index: 1; touch-action: none; }
+.col-grip.left { right: -11px; }
+.col-grip.right { left: -11px; }
+.panel-grip { position: absolute; z-index: 2; touch-action: none; }
+.panel-grip.s { left: 14px; right: 14px; bottom: 0; height: 8px; cursor: ns-resize; }
+.panel-grip.e { top: 14px; bottom: 14px; right: 0; width: 8px; cursor: ew-resize; }
+.panel-grip.se { right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; }
+.panel-grip.sw { left: 0; bottom: 0; width: 16px; height: 16px; cursor: nesw-resize; }
+.lab-col .panel-grip.e { display: none; }
+.lab-col.left .panel-grip.sw, .lab-col.right .panel-grip.se, .lab-float .panel-grip.sw { display: none; }
+.col-grip::after, .panel-grip::after { content: ''; position: absolute; border-radius: 2px;
+            background: var(--accent); opacity: 0; transition: opacity .12s; }
+.col-grip::after { top: 30%; bottom: 30%; left: 4px; width: 3px; }
+.panel-grip.s::after { left: 40%; right: 40%; bottom: 2px; height: 3px; }
+.panel-grip.e::after { top: 40%; bottom: 40%; right: 2px; width: 3px; }
+.panel-grip.se::after, .panel-grip.sw::after { width: 8px; height: 8px; bottom: 3px; background: none;
+            border: solid var(--accent); border-width: 0 2px 2px 0; border-radius: 0 0 4px 0; }
+.panel-grip.se::after { right: 3px; }
+.panel-grip.sw::after { left: 3px; border-width: 0 0 2px 2px; border-radius: 0 0 0 4px; }
+.col-grip:hover::after, .panel-grip:hover::after, .col-grip:focus-visible::after,
+.panel-grip:focus-visible::after, .col-grip.dragging::after, .panel-grip.dragging::after { opacity: .7; }
+.panel:hover > .panel-grip.se::after, .panel:hover > .panel-grip.sw::after { opacity: .35; }
+.col-grip:focus-visible, .panel-grip:focus-visible { outline: none; }
+body.resizing-x, body.resizing-x * { cursor: ew-resize !important; user-select: none; }
+body.resizing-y, body.resizing-y * { cursor: ns-resize !important; user-select: none; }
+body.resizing-se, body.resizing-se * { cursor: nwse-resize !important; user-select: none; }
+body.resizing-sw, body.resizing-sw * { cursor: nesw-resize !important; user-select: none; }
+body.moving, body.moving * { cursor: grabbing !important; user-select: none; }
+/* Floating panels: their own layer over the view, under the tool bar. */
+.lab-float { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.lab-float .panel { position: absolute; box-shadow: 0 14px 44px rgba(0, 0, 0, .24); }
+#lab:not(.inline) .panel > header { cursor: grab; touch-action: none; }
+#lab:not(.inline) .panel > header:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.panel > header .dock { display: none; border: 0; background: none; color: var(--dim); cursor: pointer;
+                        padding: 2px 6px; border-radius: 6px; }
+.panel > header .dock svg { width: 14px; height: 14px; display: block; fill: none; stroke: currentColor;
+                            stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.panel > header .dock:hover { background: var(--sunken); color: var(--ink); }
+.lab-float .panel > header .dock { display: block; }
 .panel > header { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 14px;
                   border-bottom: 1px solid var(--line); flex: none; }
 .panel > header h2 { margin: 0; font: 600 11px/1.4 var(--mono); text-transform: uppercase;
@@ -1164,8 +1238,14 @@ span.jname { cursor: default; }
 .arm-buttons input { width: 7em; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px;
                      background: var(--panel); color: var(--ink); font: inherit; letter-spacing: .08em; }
 .arm-hold:not(:disabled) { background: var(--warn); border-color: var(--warn); color: var(--bg); font-weight: 700; }
-.arm-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12.5px; }
-.arm-table th, .arm-table td { text-align: left; padding: 3px 4px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.arm-scroll { overflow-x: auto; }
+.webcam { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000;
+  border-radius: 8px; margin: 8px 0 4px; }
+#cam-pick { max-width: 100%; min-width: 0; flex: 1 1 140px; }
+.arm-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
+.arm-table th, .arm-table td { text-align: left; padding: 3px 3px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.arm-table td.warn { color: var(--warn); font-weight: 700; }
+.arm-health { margin: 4px 0; font-variant-numeric: tabular-nums; }
 .arm-table th { font-weight: 600; color: color-mix(in srgb, var(--ink) 65%, transparent); }
 .arm-live { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 5;
             padding: 6px 14px; border-radius: 999px; background: var(--warn); color: var(--bg);
@@ -1231,6 +1311,11 @@ span.jname { cursor: default; }
 .lab-dock svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7;
                 stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .lab-dock .sep { width: 1px; background: var(--line); margin: 6px 3px; }
+.lab-dock .dock-fold svg + svg, .lab-dock .dock-fold span { display: none; }
+.lab-dock.folded > :not(.dock-fold) { display: none; }
+.lab-dock.folded .dock-fold svg + svg, .lab-dock.folded .dock-fold span { display: inline; }
+.lab-dock.folded .dock-fold svg:first-child { display: none; }
+.lab.dock-folded .lab-status { bottom: 62px; }
 .lab-status { position: absolute; left: 50%; transform: translateX(-50%); bottom: 66px; z-index: 2;
               width: max-content; max-width: calc(100% - 2 * 368px); text-align: center;
               font: 11.5px/1.5 var(--mono); color: var(--dim); background: color-mix(in srgb, var(--panel) 70%, transparent);
@@ -1257,6 +1342,8 @@ span.jname { cursor: default; }
   .lab-col { width: auto; left: 10px; right: 10px; top: auto; bottom: 62px; max-height: 52%; }
   .lab-col.left { z-index: 3; }
   .lab-col .panel { max-height: 100%; }
+  .col-grip, .panel-grip { display: none; }
+  #lab:not(.inline) .panel > header { cursor: default; }
   /* The status line moves to the top of the view, one line: the sheet
      and the dock own the bottom. */
   .lab-status { top: 10px; bottom: auto; left: 10px; right: 10px; transform: none; width: auto;
@@ -1535,6 +1622,11 @@ ICONS = {
     # Solid, like the usual video-camera glyph; outlined it reads as a monitor.
     'camera': '<g fill="currentColor"><rect x="6.5" y="2" width="11" height="12.5" rx="2.4"/>'
               '<path d="M10.5 16.5h3l4.5 5.5H6z"/></g>',
+    # The usual camera: the Real camera panel, a camera the student holds.
+    'webcam': '<path d="M3.5 8.5A1.5 1.5 0 0 1 5 7h2.5l1.8-2.5h5.4L16.5 7H19a1.5 1.5 0 0 1 1.5 1.5v9'
+              'A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><circle cx="12" cy="12.8" r="3.4"/>',
+    'fold': '<path d="M6 9l6 6 6-6"/>',
+    'tools': '<path d="M4 7h16M4 12h16M4 17h16"/>',
     'code': '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
     'keys': '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
     'arm': '<path d="M9 3v6M15 3v6M7 9h10v3a5 5 0 0 1-10 0z"/><path d="M12 17v4"/>',
@@ -1554,7 +1646,7 @@ def _deg(radians):
 
 
 def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
-             scene=None, lesson=None, about=None):
+             scene=None, lesson=None, about=None, flow_href=''):
     """
     The lab's HTML, for the Lab page (`mode='page'`, every feature) or for
     one lesson (`mode='inline'`, that lesson's scene and its tasks).
@@ -1586,6 +1678,9 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
     # The real arm: the Lab page only, never a lesson, and only a robot
     # whose profile names its bus servos and their bus.
     real_arm = bool(not inline_mode and model and model.get('bus') and model.get('servos'))
+    # The Lab page's Real camera panel: a robot with a camera, on the Lab
+    # page (a lesson's scene has no room for a second picture).
+    real_camera = bool(not inline_mode and model and model.get('camera'))
     classes = 'lab' + (' inline' if inline_mode else '') + ('' if built else ' flow')
     state = ('idle' if inline_mode else 'loading') if built else 'off'
     attrs = f' data-scene="{" ".join(n for n in FEATURES if n in have)}"'
@@ -1664,10 +1759,14 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                            f'{icon("code")}<span>Code</span></button>')
         if real_arm:
             buttons.append(f'<button data-toggle="p-arm" aria-pressed="false" aria-label="Real arm" '
-                           f'title="Connect a real {esc(robot)} over USB">{icon("arm")}<span>Arm</span></button>')
+                           f'title="Connect a real {esc(robot['name'])} over USB">{icon("arm")}<span>Arm</span></button>')
             buttons.append(f'<button data-toggle="p-leader" aria-pressed="false" aria-label="Leader arm" '
                            f'title="Connect a leader arm: the sim, and an armed follower, copy it">'
                            f'{icon("leader")}<span>Leader</span></button>')
+        if real_camera:
+            buttons.append('<button data-toggle="p-webcam" aria-pressed="false" aria-label="Real camera" '
+                           'title="A real camera\'s picture: your laptop\'s, a phone\'s or a webcam">'
+                           f'{icon("webcam")}<span>Real cam</span></button>')
         tools = []
         if 'teleop' in have:
             tools.append(f'<button data-game aria-pressed="false" aria-label="Game mode" '
@@ -1690,9 +1789,15 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                    f'{icon("play")}<span>Replay</span></button>']
         # aria-label on each: on a phone the words are hidden and the
         # icon alone is left, which has no name of its own.
+        # On the Lab page the tool bar folds away to one button, so it
+        # stops covering the arm (lab.js keeps the choice).
+        fold = ('' if inline_mode else
+                f'<i class="sep"></i><button class="dock-fold" data-fold aria-expanded="true" '
+                f'aria-label="Hide the tool bar" title="Hide the tool bar">{icon("fold")}'
+                f'{icon("tools")}<span>Tools</span></button>')
         parts.append('<nav class="lab-dock js-only" aria-label="Lab tools">' + ''.join(buttons)
                      + '<i class="sep"></i>' + ''.join(tools)
-                     + ('<i class="sep"></i>' + ''.join(rec) if rec else '') + '</nav>')
+                     + ('<i class="sep"></i>' + ''.join(rec) if rec else '') + fold + '</nav>')
 
     # Left: the task, the scene, or the list of lessons that have tasks.
     parts.append('<div class="lab-col left">')
@@ -1794,6 +1899,11 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
         parts.append(f'<p class="sub">Limits from the description; speed capped at '
                      f'{speed:g} rad/s, the servo\'s datasheet derated. Poses from '
                      f'the profile.</p>')
+        # The build-up page, from the Lab page only: a lesson has its own.
+        if flow_href and not inline_mode:
+            parts.append(f'<p class="sub">How a model produces one action, followed down to '
+                         f'the servo bus: <a href="{esc(flow_href)}">From the model to the '
+                         f'motor</a>.</p>')
         parts.append('</div></section>')
     if panes:
         labels = {'states': '/joint_states', 'tf': 'tf', 'bus': 'servo bus', 'dataset': 'dataset'}
@@ -1805,12 +1915,18 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                      f'</header><div class="itabs" role="group" aria-label="View">{tabs}'
                      '</div><div class="body"><pre class="ipane" id="ipane"></pre>'
                      '<p class="sub" id="ipane-note"></p></div></section>')
+    if real_camera:
+        parts.append('<section class="panel" id="p-webcam" aria-labelledby="h-webcam" hidden>'
+                     f'<header><{hx} id="h-webcam">Real camera</{hx}>'
+                     '<button class="x" data-close="p-webcam" aria-label="Close">&times;</button>'
+                     '</header><div class="body" id="webcam-body"><p class="sub">A real camera\'s '
+                     'picture, in this page.</p></div></section>')
     if real_arm:
         parts.append('<section class="panel" id="p-arm" aria-labelledby="h-arm" hidden>'
                      f'<header><{hx} id="h-arm">Real arm</{hx}>'
                      '<button class="x" data-close="p-arm" aria-label="Close">&times;</button>'
                      '</header><div class="body" id="arm-body"><p class="sub">Connect a real '
-                     f'{esc(robot)} over USB, in Chrome or Edge on a computer.</p></div></section>')
+                     f'{esc(robot['name'])} over USB, in Chrome or Edge on a computer.</p></div></section>')
         parts.append('<section class="panel" id="p-leader" aria-labelledby="h-leader" hidden>'
                      f'<header><{hx} id="h-leader">Leader arm</{hx}>'
                      '<button class="x" data-close="p-leader" aria-label="Close">&times;</button>'
@@ -1916,7 +2032,7 @@ def front_block(view, meta, model, esc, inline, lab_href, lessons, name, stage_h
     return (head + f'<div class="stage-sim" id="stage-sim">'
             + stage_sim(shown, finished[shown['id']], meta, model, esc, inline, name)
             + '</div>'
-            + (f'<p class="pick">Pick a stage to see the {robot} as it leaves it.</p>'
+            + (f'<p class="pick">Select a stage to view the {robot} as it stands at the end of that stage.</p>'
                if compact else '')
             + f'<ol class="{cls}" aria-label="Show the arm as a stage leaves it">'
             + ''.join(cards) + '</ol>' + ''.join(templates))
@@ -1981,7 +2097,7 @@ def lab_callout(href, lessons, robot='SO-101'):
 
 # ------------------------------------------------------------------ build
 
-def build_lab(root, folder, view, meta, page, esc, inline, render):
+def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href=''):
     """
     Write the lab into the course's folder: lab.html, and lab/ beside it.
 
@@ -2031,7 +2147,8 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
             head_extra=(NOSCRIPT_STYLE if built else '')))
 
     def refuse(why, summary):
-        write(lab_body(meta, model, tasks, esc, inline, built=False, why=why), False)
+        write(lab_body(meta, model, tasks, esc, inline, built=False, why=why,
+                       flow_href=flow_href), False)
         return f'lab not built: {summary}'
 
     if missing:
@@ -2128,7 +2245,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render):
     shutil.copy(root / LAB_JS, lab / 'lab.js')
     shutil.copy(root / LAB_SERIAL, lab / 'serial.js')
 
-    write(lab_body(meta, model, tasks, esc, inline, built=True), True)
+    write(lab_body(meta, model, tasks, esc, inline, built=True, flow_href=flow_href), True)
     return (f'lab: {len(packed)} meshes, {triangles:,} triangles, '
             f'{before / 1e6:.1f} MB of STL packed to {after / 1e6:.1f} MB; '
             f'{len(tasks)} lessons with tasks'), model

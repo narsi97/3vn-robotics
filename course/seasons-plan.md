@@ -46,6 +46,21 @@ one laptop, one table. The six stages that exist today become **Season
 1, stages 1–6**, unchanged. Two new stages make the arm useful and
 finish the season.
 
+### Cameras: whatever the student has
+
+The course works with any camera the student already owns: the
+laptop's built-in camera, a phone, or a USB webcam. The code never
+assumes a model. Every camera is calibrated and located (where it is
+and which way it points) before it is used, and its numbers carry
+`provenance`, so the choice changes the numbers, not the code.
+
+The course **encourages the laptop's camera or a phone**: one is free
+and already there, the other is usually the better camera and can be
+propped above the table. A USB webcam is an option, not a requirement.
+Only stage 8's wrist camera has to be a specific part, because it must
+fit the mount on the arm. Details in
+`season-1-stages-7-8-plan.md`, section 2.
+
 ### Stage 7: the sorting table
 
 The task is sorting ordinary things on a table: vegetables, small tools,
@@ -66,12 +81,12 @@ replaces blocks with real objects.
 
 ### Stage 8: eyes on the arm, any table, one prompt
 
-- **Overhead or wrist camera: evaluate, don't assume.** Mount a wrist
-  camera, calibrate it eye-in-hand (hand-eye calibration), then compare
+- **Scene camera or wrist camera: evaluate, don't assume.** Mount a
+  wrist camera, calibrate it eye-in-hand (hand-eye calibration), then compare
   both on the same task set: occlusion, resolution at the grasp, cost of
   recalibration, success rate. The lesson's answer is a measured table,
   and "both" is an allowed answer.
-- **Placed anywhere.** The overhead camera assumes a known mount
+- **Placed anywhere.** The scene camera assumes a known mount
   (decision 0006). Here the arm finds its own pose relative to the table
   on startup: a printed marker on the table, surveyed with the wrist
   camera. Moving the arm to another table is a re-survey, not a

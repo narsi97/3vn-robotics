@@ -14,47 +14,84 @@
 # The order here is the order topics are shown in. The slug is part of a
 # public URL (/robotics/tags/<slug>/, linked from the 3vnsystems.com
 # homepage), so rename one only together with every link to it.
+#
+# FAMILIES. Colour follows the topic: every topic belongs to one of the
+# four families below, and a lesson's family is its FIRST tag's family.
+# The site sets data-family on the page and the family's accent replaces
+# the default one (scripts/build_site.py, checked for contrast by
+# scripts/test_topics.py). `accent` here is the name of the colour, for
+# people; the values live in the build script's FAMILY_LIGHT/FAMILY_DARK.
+# course-check refuses a topic with no family or an unknown one.
+families:
+  physical:
+    name: Physical
+    accent: amber
+    meaning: Things you can touch or drive -- hardware, motion, simulation. A drawing-board feel.
+  software:
+    name: Software and build
+    accent: blue
+    meaning: Code and the way it is built and shipped -- ROS 2, architecture, testing, DevOps. Plain, code-first.
+  ai:
+    name: AI
+    accent: violet
+    meaning: Data and models -- datasets, learned models, the registry. Violet, the site's old highlight, now belongs to this family alone.
+  ops:
+    name: Operations and safety
+    accent: green
+    meaning: Running robots and keeping them safe -- RobOps, security, safety. Status-first; warnings stay red.
+
 tags:
   - slug: ros2
     label: ROS 2
+    family: software
     description: Nodes, topics, services and actions, ros2_control, and describing a robot in URDF and xacro, with links, joints, frames, inertia and limits generated from one source.
 
   - slug: simulation
     label: Simulation
+    family: physical
     description: Gazebo with no GPU and no display, simulated time, mock hardware and scenarios you can watch.
 
   - slug: architecture
     label: Architecture
+    family: software
     description: The hardware seam, single sources of truth, and swapping or composing whole robots without editing them.
 
   - slug: motion
     label: Kinematics, control and perception
+    family: physical
     description: Controllers, driving, odometry, inverse kinematics, workspaces and grasping, and cameras and gyros turned into positions in metres with a measured error.
 
   - slug: hardware
     label: Hardware and firmware
+    family: physical
     description: The 3D-printed arm, CAD generated from the robot's own numbers, motors, the bill of materials and the ESP32 firmware.
 
   - slug: testing
     label: Testing
+    family: software
     description: Layers of test, suites fast enough to run, and tests that cannot pass by accident.
 
   - slug: devops
     label: DevOps and CI/CD
+    family: software
     description: Containers, pipelines that run what you run locally, releases and deploys.
 
   - slug: robops
     label: RobOps and observability
+    family: ops
     description: Operating and watching real robots, with images built for the robot, deploy gates, rollback, health versus readiness, dashboards that cannot show stale state, and metrics from robots in the field.
 
   - slug: ai
     label: AI and MLOps
+    family: ai
     description: Datasets with honest test sets, models that have to beat the geometry they replace, and a registry that gates, promotes, serves and rolls them back.
 
   - slug: security
     label: Security
+    family: ops
     description: Supply chain and access, covering what an image is built from and ships, licences, digests and provenance, auditing a deploy gate, and every port a robot leaves open, with the gaps named as gaps.
 
   - slug: safety
     label: Safety
+    family: ops
     description: Limits from the datasheet, deciding how things fail, and where safety actually lives.

@@ -1,19 +1,20 @@
 id: environment
 number: 1
 kind: stage
-title: Your environment
+title: Development environment
 price: free
 summary: >-
-  Get a robot development environment that behaves the same on your
-  machine as it does in CI, without installing ROS — and meet the one
-  architectural decision everything else in the course rests on.
+  Covers a containerised ROS 2 and Gazebo environment that behaves the same
+  on a developer machine as in CI, with no ROS installed on the host, and the
+  hardware seam that every later stage depends on. Ends with a project that
+  plants three faults and records which checks catch them.
 
 outcomes:
-  - Build and run a ROS 2 and Gazebo toolchain from one Dockerfile, with nothing installed on your machine but Docker.
-  - Say, for any file in the project, whether changing it needs a rebuild — and why.
-  - Run about nine hundred and seventy checks against a robot that is not on your desk, in under a minute.
-  - Explain the hardware seam, and prove it with two commands rather than a diagram.
-  - Recognise the environment failures that disguise themselves as robotics bugs.
+  - Build and run the ROS 2 and Gazebo toolchain from one Dockerfile, with nothing installed on the host but Docker.
+  - State, for any file in the project, whether changing it needs a rebuild, and why.
+  - Run about 970 checks against the robot description, with no robot attached, in under a minute.
+  - Explain the hardware seam, and demonstrate it with two commands.
+  - Identify the environment failures that present as robotics bugs.
 
 prerequisites:
   - Docker Desktop (or Docker Engine on Linux) with at least 6 GB of memory and about 10 GB of free disk.
@@ -25,42 +26,40 @@ prerequisites:
 scene:
   adds: []
   caption: >-
-    The robot this course builds up, to turn and look at from any side. This stage builds the environment it runs in; its joints arrive in the next.
+    The robot this course builds, viewable from any side. This stage builds the environment it runs in; its joints are introduced in the next.
 
 lessons:
   - id: docker-and-nothing-else
-    title: Docker, and nothing else
+    title: A containerised toolchain
     tags: [devops, security]
     minutes: 40
-    objective: Run a complete robotics toolchain without installing any of it.
+    objective: Run the full ROS 2 and Gazebo toolchain from one Docker image, with nothing installed on the host but Docker.
     body: |
-      Most robotics tutorials begin with twenty `apt install` lines and end
-      with a machine nobody can reproduce. Six months later something breaks
-      and nobody knows which of those lines did it.
+      The development environment is a build artefact. It is declared in
+      `docker/Dockerfile`, built from that file, and identical for every
+      developer and in CI. A toolchain assembled from host `apt install`
+      commands drifts and cannot be reproduced; when it breaks, no one can
+      tell which command caused it. An image can be rebuilt exactly.
 
-      You already solve this problem at work. The environment is a build
-      artefact: declared in a file, built from that file, identical for
-      everyone. Robotics gets no exemption, so the first thing this project
-      builds is not a robot — it is an image.
+      **Base image.** The image starts from `ros:jazzy-ros-base`, not a
+      community image with Gazebo preinstalled. A community image is quicker
+      to start from, but no one stands behind its stability, its layers
+      cannot be audited for licences, and it hides the toolchain this course
+      asks you to own (ADR-0002).
 
-      The image is built from `ros:jazzy-ros-base`, not from a ready-made
-      community image that already has Gazebo in it. That would have been
-      quicker on day one and wrong for a course: nobody stands behind it,
-      its layers cannot be audited for licences, and a course about owning
-      your environment should not begin by handing you a black box.
+      **Preflight check.** `make doctor` runs before anything else, because
+      the most common failure is not a code defect. Docker Desktop's default
+      memory is below what Gazebo needs, and an OOM-killed simulator presents
+      as a Gazebo crash. `doctor` checks memory, architecture, disk and the
+      port, and every failing check prints **the fix** rather than a
+      diagnosis.
 
-      `make doctor` runs before anything else because the most common
-      failure here is not a bug. Docker Desktop ships with less memory than
-      Gazebo needs, and when the simulator is killed for being too large,
-      what you see looks like a Gazebo crash. So `doctor` checks memory,
-      architecture, disk and the port, and every failure prints **the fix**
-      rather than a diagnosis.
-
-      Read its output even when it passes. What it checks is a list of what
-      usually goes wrong.
+      **Reading the output.** Read the `doctor` output even when every check
+      passes. The list of checks doubles as a list of the usual failure
+      modes.
     lab:
       brief: >-
-        The arm in this page is drawn from the same SO-101 description
+        The arm on this page is drawn from the same SO-101 description
         `make so101-fetch` downloads: its links, meshes and joint limits.
         The page is a kinematic drawing, not the container; drive it to
         see what the fetched file says the arm can do.
@@ -109,6 +108,11 @@ lessons:
         expect: >-
           A line per file fetched, the URDF and thirteen meshes, then
           `13 meshes in .../vendor/so101/assets` and `ok`.
+    show:
+      kind: layers
+      dockerfile: docker/Dockerfile
+      target: dev
+      change: [docker/entrypoint.sh, docker/supervisord.conf]
     checkpoint: >-
       `make doctor` prints no `FAIL` line and ends with `Environment looks
       good`, `make setup` finishes with a built workspace, and
@@ -139,7 +143,7 @@ lessons:
         meaning: >-
           A script that verifies the environment before any real work
           starts, so a resource problem fails clearly instead of
-          masquerading as a bug later. Here, `make doctor`.
+          presenting as a bug later. In this project, `make doctor`.
       - term: Architecture decision record (ADR)
         meaning: >-
           A short document recording one decision: its context, the choice,
@@ -148,16 +152,16 @@ lessons:
     quiz:
       - q: Why does `make doctor` check Docker's memory before anything else?
         a: >-
-          Because the commonest failure is not a bug. An undersized Docker VM
-          OOM-kills Gazebo, and the symptom looks like a simulator crash.
+          The most common failure is not a code defect. An undersized Docker
+          VM OOM-kills Gazebo, and the symptom looks like a simulator crash.
           Checking first turns a misleading failure into a clear one with a
           known fix.
       - q: The image is built from `ros:jazzy-ros-base` rather than a community image with Gazebo already installed. Give two reasons.
         a: >-
           Any two of: no stability contract behind a paid course; layers that
           cannot be audited for licences; no room for the toolchain layers
-          later phases add; and a course about owning your environment should
-          not start with a black box. See ADR-0002.
+          later phases add; and a course about owning the environment should
+          not start from an opaque image. See ADR-0002.
     exercise:
       task: >-
         Before reading `scripts/doctor.sh`, write down the five things you
@@ -171,42 +175,42 @@ lessons:
       - docker.md
 
   - id: inside-the-container
-    title: Living inside the container
+    title: Container storage and rebuild rules
     tags: [devops, ros2]
     builds_on: [docker-and-nothing-else]
     minutes: 30
-    objective: Know where your code, your build output and your shell actually live, and which edits need a rebuild.
+    objective: Identify where source, build output and the shell live in the container, and which edits require a rebuild.
     body: |
-      One container holds everything, deliberately. Splitting ROS nodes
-      across containers means fighting the middleware's network discovery,
-      and that is not what this course is about. The split comes later, when
-      there is a real network boundary to model.
+      **One container.** The whole stack runs in a single container by
+      design. Splitting ROS nodes across containers requires working around
+      the middleware's network discovery, which is outside this course's
+      scope. The split is introduced later, when there is a real network
+      boundary to model.
 
-      Inside it, three kinds of storage do three different jobs:
+      **Storage.** Three kinds of storage serve three purposes:
 
-      - **`src/` is bind-mounted.** It is what you edit, so your editor on
-        the host and the build inside the container see the same files.
+      - **`src/` is bind-mounted.** It is the source you edit, so the editor
+        on the host and the build inside the container see the same files.
       - **`build/`, `install/` and `log/` are named volumes.** colcon, the
         ROS build tool, writes tens of thousands of small files. Through
         the file-sharing layer Docker Desktop uses on macOS, that I/O would
-        dominate every build. Keeping it inside Docker's own storage also
-        keeps generated files out of your checkout.
-      - **ROS is sourced twice, on purpose.** The entrypoint covers
+        dominate every build. Keeping it in Docker's own storage also
+        keeps generated files out of the checkout.
+      - **ROS is sourced twice.** The entrypoint covers
         `docker compose run`; a profile script covers `docker compose exec`,
-        which bypasses the entrypoint entirely. Without the second,
-        `make build` works and `make shell` mysteriously does not.
+        which bypasses the entrypoint. Without the profile script,
+        `make build` works and `make shell` does not.
 
-      The workspace is built with `--symlink-install`: installed files are
-      symlinks back into `src/`. So **editing** a YAML, xacro or launch file
-      takes effect when you relaunch, with no rebuild. **Adding** a file
-      still needs `make build`, because the symlink for it does not exist
-      yet. That distinction is the single most common "why didn't my change
-      apply?" in this project.
+      **Symlink install.** The workspace is built with `--symlink-install`,
+      so installed files are symlinks back into `src/`. **Editing** a YAML,
+      xacro or launch file takes effect on relaunch, with no rebuild.
+      **Adding** a file still needs `make build`, because its symlink does
+      not exist yet. This distinction is the most common cause of a change
+      not applying in this project.
 
-      One more setting is worth knowing about before it bites you. ROS 2
-      discovers other nodes automatically across the network, which is
-      convenient until two developers on one Wi-Fi network silently join
-      each other's robot. The container limits discovery to itself.
+      **Discovery range.** ROS 2 discovers other nodes automatically across
+      the network, so two developers on one Wi-Fi network can silently join
+      each other's ROS graph. The container limits discovery to itself.
     lab:
       brief: >-
         The named poses under the joints panel come from the profile,
@@ -248,20 +252,26 @@ lessons:
           The prefix is Compose's project name, and Compose takes that
           from the folder the compose file is in, `docker/`, not from the
           repository.
+    show:
+      kind: layers
+      dockerfile: docker/Dockerfile
+      target: dev
+      change: [src/, docker/entrypoint.sh]
+      note: The dev image never copies `src/`, because it is bind-mounted; pick it and nothing rebuilds.
     checkpoint: >-
       You can say, for any file in the repository, whether changing it needs
       `make build`, a relaunch, or nothing.
     pitfalls:
-      - symptom: You changed something and nothing happened.
+      - symptom: A change has no effect.
         cause: >-
-          You added a file rather than editing one. `--symlink-install`
-          links files that existed at build time.
+          A file was added rather than edited. `--symlink-install` links
+          only files that existed at build time.
         fix: Run `make build`, then relaunch.
       - symptom: Tests fail with `FileNotFoundError` naming a file you deliberately deleted.
         cause: >-
           `--symlink-install` never removes a link whose source has gone, so
           a dead link stays in `install/` and anything that lists that
-          directory trips over it. Found by running this course's own
+          directory fails on it. Found while running this course's own
           "design your own arm" project.
         fix: >-
           `make build` — it now deletes dangling links after every build and
@@ -281,11 +291,11 @@ lessons:
       - term: Bind mount
         meaning: >-
           A host directory mapped into a container, so both see the same
-          files. Right for source code you edit.
+          files. Suited to source code you edit.
       - term: Named volume
         meaning: >-
           Storage Docker manages itself. Faster than a bind mount on macOS
-          for many small files, and invisible in your checkout — right for
+          for many small files, and not visible in the checkout — suited to
           build output.
       - term: Symlink install
         meaning: >-
@@ -294,7 +304,7 @@ lessons:
       - term: DDS discovery
         meaning: >-
           How ROS 2 nodes find each other automatically over the network.
-          Limited here with `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`.
+          Limited in this project with `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`.
     quiz:
       - q: Why are `build/`, `install/` and `log/` named volumes rather than folders in your checkout?
         a: >-
@@ -310,7 +320,7 @@ lessons:
       task: >-
         Find the line in `docker/compose.yml` that would let your container
         join a colleague's ROS graph if it were removed. Explain what you
-        would see if it were — and why that would be harder to diagnose
+        would observe without it, and why that would be harder to diagnose
         than an error.
       hint: >-
         Look for the discovery setting from the last step. Without it,
@@ -321,26 +331,26 @@ lessons:
       - docker.md
 
   - id: fast-tests-or-no-tests
-    title: A test suite people actually run
+    title: A fast, budgeted test suite
     tags: [testing, ros2]
     builds_on: [inside-the-container]
     minutes: 30
-    objective: Prove the robot description is sound, in under a minute, with no simulator running.
+    objective: Verify the robot description in under a minute, with no simulator running.
     body: |
-      The suite is budgeted. Not "we try to keep it fast" — budgeted, as a
-      design constraint: **60 seconds**. A suite that takes five minutes is a
-      suite people stop running before they commit, and an unrun test is an
-      expensive comment.
+      **Time budget.** The fast suite has a hard budget of **60 seconds**,
+      treated as a design constraint rather than a goal. A suite that takes
+      five minutes is skipped before commits, and a test that does not run
+      protects nothing.
 
-      That budget shapes what goes in it. Anything needing a simulator lives
-      in a different target, because physics is slow and non-deterministic
-      and does not belong in the loop you run every few minutes.
+      **Scope.** The budget decides what enters the suite. Anything that
+      needs a simulator belongs to a separate target, because physics is
+      slow and non-deterministic and does not belong in the loop run every
+      few minutes.
 
-      It is worth noticing what can be tested at this stage. There is no
-      robot, no hardware and no simulator — and there are still about nine
-      hundred checks worth making:
+      **What is checked.** At this stage there is no robot, no hardware and
+      no simulator, and the suite still makes about nine hundred checks:
 
-      - **configuration** — every mass says where its number came from,
+      - **configuration** — every mass states where its number came from,
         every name is legal, no dimension is zero or negative
       - **structure** — one root, no orphan links, every frame later phases
         depend on is present
@@ -351,16 +361,15 @@ lessons:
       - **architecture** — a hardware build contains no simulator, and the
         package that runs on the robot cannot depend on one
 
-      Plus C++ tests for the servo bus protocol and the hardware interface,
-      which you will meet in Tier 5, and the linters, which the summary
-      counts too. Robotics has far more that can be checked cheaply than
-      its reputation suggests.
+      The suite also includes C++ tests for the servo bus protocol and the
+      hardware interface, covered in Tier 5, and the linters, which the
+      summary counts too. Much more of a robotics stack can be checked
+      cheaply than is commonly assumed.
 
-      Every test also runs against every hardware target, and against
-      every robot profile in the repository: the SO-101's, and the
-      profiles of the 3VN Arm 1, the arm this project was first built
-      on, which the suite still checks. Add a profile and the matrix
-      widens by itself.
+      **Test matrix.** Every test runs against every hardware target and
+      every robot profile in the repository: the SO-101's, and the profiles
+      of the 3VN Arm 1, the arm this project was first built on, which the
+      suite still checks. Adding a profile widens the matrix automatically.
     lab:
       # The repository's code behind this lesson, in the Code tab.
       code: [limits-match]
@@ -369,7 +378,7 @@ lessons:
         model equal the limits in the source data, across a unit
         conversion. On the 3VN Arm 1's profiles that source is written in
         degrees; the SO-101's limits are upstream's, in radians, so do the
-        conversion the other way: drive a joint to its limit and turn the
+        conversion the other way: drive a joint to its limit and convert the
         radians the inspector prints into degrees.
       scene: [sliders, states]
       tasks:
@@ -424,13 +433,15 @@ lessons:
         run: |
           git checkout src/threevn_robot_description/config/so101_follower.yaml
           make test
+    show:
+      kind: terminal
     checkpoint: >-
-      The suite is green in under a minute, and you have watched it catch a
-      fault you planted, by name.
+      The suite is green in under a minute, and you have seen it catch a
+      planted fault and report it by name.
     pitfalls:
       - symptom: '`make test` suddenly takes minutes instead of seconds.'
         cause: >-
-          Something slow reached the fast suite. In `ament_cmake` packages,
+          A slow test has entered the fast suite. In `ament_cmake` packages,
           pytest is launched by CTest, which never sees colcon's
           `--pytest-args -m "not slow"` — so a marker alone does not keep a
           simulator test out.
@@ -458,9 +469,9 @@ lessons:
           and underscores, starting with a letter.
       - term: Test budget
         meaning: >-
-          A hard limit on how long the fast suite may take — here 60
-          seconds — treated as a design constraint, because speed is what
-          makes people run it.
+          A hard limit on how long the fast suite may take — in this project
+          60 seconds — treated as a design constraint, because speed is what
+          keeps the suite in use.
       - term: Test matrix
         meaning: >-
           The same tests parametrised over every robot profile and every
@@ -468,10 +479,9 @@ lessons:
     quiz:
       - q: Why is the 60-second budget a design constraint rather than an aspiration?
         a: >-
-          Because the value of a test is that it runs. A slow suite gets
-          skipped before commits, and a skipped test protects nothing. The
-          budget decides what may enter the suite, rather than being hoped
-          for afterwards.
+          A test has value only if it runs. A slow suite is skipped before
+          commits, and a skipped test protects nothing. The budget decides
+          what may enter the suite, rather than being hoped for afterwards.
       - q: There is no robot, no hardware and no simulator yet. Name three things that can still be checked.
         a: >-
           Any three of: config schema and provenance, legal names, tree
@@ -483,8 +493,8 @@ lessons:
         Pick any one assertion in
         `src/threevn_robot_description/test/test_inertia_valid.py` and write
         a sentence describing what would happen in Gazebo if the condition
-        it checks were false. Then decide: would you have found that bug
-        faster in the simulator, or with this test?
+        it checks were false. Then decide whether the simulator or this test
+        would have found that bug sooner.
       hint: >-
         An invalid inertia does not raise an error when the model loads. It
         produces NaN on first contact, which looks like an unstable
@@ -494,14 +504,14 @@ lessons:
       - decisions/0001-package-naming.md
 
   - id: the-seam
-    title: The decision everything else rests on
+    title: The hardware seam
     tags: [architecture, ros2, simulation]
     minutes: 30
-    objective: Understand — and prove — why the same code can drive a simulator, a mock or a motor.
+    objective: Explain and demonstrate how one application drives a simulator, a mock or real servos through a single ros2_control interface.
     body: |
-      The application does not know what it is driving. A physics
-      simulation, a mock, or a physical servo — they are implementations
-      behind one interface, chosen by one argument:
+      **One interface.** The application does not know what it is driving.
+      A physics simulation, a mock and a physical servo are implementations
+      behind one interface, selected by one argument:
 
       ```
                  your code, controllers, tests, dashboard
@@ -515,33 +525,31 @@ lessons:
                                                  FeetechSystemInterface)
       ```
 
-      You have made this decision before, every time you put a repository
-      interface in front of a database. The difference in robotics is how
-      tempting the alternatives are, so it is worth naming what the seam is
-      **not**: not a node that talks serial and republishes topics (that is
-      a private API the simulator does not share); not `#ifdef`; not two
-      robot descriptions; not a second copy of the controllers for the real
-      robot.
+      **Rejected alternatives.** This is the same pattern as a repository
+      interface in front of a database. In robotics the alternatives are
+      tempting, so the seam is defined by what it is **not**: not a node
+      that talks serial and republishes topics (a private API the simulator
+      does not share); not `#ifdef`; not two robot descriptions; not a
+      second copy of the controllers for the real robot.
 
-      Two of the three implementations ship with ROS. That is why this
-      project could prove the architecture before a single servo was
+      **Implementations.** Two of the three implementations ship with ROS,
+      which allowed the architecture to be proven before any servo was
       bought. The third is this project's own: `FeetechSystemInterface`,
-      which talks to the SO-101's six servos over their bus. Which plugin
-      a robot uses for real hardware is a fact about the robot, so it is
-      named in the robot's profile, and the choice is made in one place,
+      which talks to the SO-101's six servos over their bus. The plugin a
+      robot uses for real hardware is a property of the robot, so it is
+      named in the robot's profile. The choice is made in one place,
       `describe.py`, which builds the description every launch file and
       test reads.
 
-      The decoupling is enforced twice, by tests rather than by a README. A
-      build for the mock or the servos must contain no trace of the
-      simulator. And the package that runs on the robot must never declare
-      a dependency on Gazebo — because if it did, installing it on a robot
-      would pull in the whole simulator, and the claim would be quietly
-      false.
+      **Enforcement.** The decoupling is enforced by two tests, not by
+      documentation. A build for the mock or the servos must contain no
+      trace of the simulator. The package that runs on the robot must never
+      declare a dependency on Gazebo; if it did, installing it on a robot
+      would pull in the whole simulator and the decoupling would no longer
+      hold.
 
-      Everything later in this course — Gazebo, a simulated servo bus,
-      the real arm — plugs into this seam. Get it now and the rest is
-      substitution.
+      Every later part of the course — Gazebo, a simulated servo bus, the
+      real arm — plugs into this seam as a substitute implementation.
     lab:
       # The repository's code behind this lesson, in the Code tab.
       code: [pose]
@@ -549,7 +557,7 @@ lessons:
         Behind the seam, `mock`, `gz` or `feetech`, the application sees
         the same thing: the same joints, and the same /joint_states. This
         page is a kinematic stand-in, not any of the three, but what it
-        prints is that shared interface. Command poses and watch only the
+        prints is that shared interface. Command poses and observe only the
         interface, as your code would.
       scene: [sliders, states]
       tasks:
@@ -645,42 +653,42 @@ lessons:
       - so101.md
 
   - id: symptoms-that-lie
-    title: Symptoms that lie
+    title: Diagnosing misleading failures
     tags: [devops, simulation]
     builds_on: [docker-and-nothing-else]
     minutes: 25
-    objective: Map the misleading failures of a robotics environment to their real causes.
+    objective: Map the misleading failures of a robotics environment to their real causes, and confirm each with a command.
     body: |
-      Robotics stacks are deep, and the failures you see are usually several
-      layers away from what caused them. This project has collected a set of
-      them, and every one looks like something it is not:
+      Robotics stacks are deep, and an observed failure is usually several
+      layers away from its cause. The failures below have all occurred in
+      this project, and each presents as something it is not:
 
-      | You see | It is |
+      | Symptom | Cause |
       |---|---|
       | Gazebo dies with no useful message | the Docker VM ran out of memory |
-      | RViz: "OpenGL 1.5 is not supported" | you are rendering through XQuartz, not the container's own display |
+      | RViz: "OpenGL 1.5 is not supported" | rendering goes through XQuartz, not the container's own display |
       | `gz sim` segfaults | two incompatible Gazebo libraries, from mixing two apt repositories |
       | a Gazebo error about a *mock* plugin | a stale node from an earlier run published the wrong robot |
       | one controller failed: "switch timed out" | a busy machine, not a broken config |
       | `ros2 topic list` shows nothing while the robot runs | stale shared-memory files from a killed process |
 
-      The habit is the same one you use on any distributed system: when the
-      symptom is in one layer, check the layer below it first, and confirm
-      with a command rather than a theory. Three commands cover most of the
-      table — memory, disk and the port.
+      The method is the same as for any distributed system: when the symptom
+      is in one layer, check the layer below it first, and confirm the cause
+      with a command rather than a theory. Three checks cover most of the
+      table: memory, disk and the port.
 
-      Confirming matters more than it sounds. Early in this project a native
-      VNC viewer kept failing to connect, and the first diagnosis read an
-      open TCP connection as a working one. Probing the actual protocol
-      handshake showed the server offering only an authentication type the
-      client refuses. The socket was fine; the conversation never started.
-      A theory is a starting point, not an answer.
+      Confirmation is essential. Early in this project a native VNC viewer
+      repeatedly failed to connect, and the first diagnosis treated an open
+      TCP connection as a working one. Probing the protocol handshake showed
+      the server offering only an authentication type the client refuses:
+      the socket was healthy, but the session never started. A hypothesis
+      is a starting point, not a diagnosis.
     lab:
       brief: >-
-        A joint that stops short looks like a fault. Here it is a limit,
-        and the habit is the same as in the table: confirm with a number,
-        not a theory. `wrist_roll` is not symmetric, and the inspector
-        says so.
+        A joint that stops short looks like a fault. In this case it is a
+        limit, and the method is the same as in the table: confirm with a
+        number, not a theory. `wrist_roll` is not symmetric, and the
+        inspector shows it.
       scene: [sliders, states]
       tasks:
         - do: Open **Inspect**, on its **/joint_states** view.
@@ -690,7 +698,7 @@ lessons:
         - do: Now as far positive. It stops at +163°, 2.841 rad. Different from the other end, and correct.
           check: {joint: wrist_roll, at: upper, view: states}
     steps:
-      - do: Skim the symptoms this project has already paid for.
+      - do: Skim the symptoms this project has already documented.
         run: grep "^## " docs/troubleshooting.md
       - do: Check the three resources behind most of them.
         run: |
@@ -711,13 +719,15 @@ lessons:
           Docker Desktop may add a hint about debugging a Compose error.
           Nothing failed. `grep -c` exits with status 1 when it counts no
           matches, `exit` hands the shell's last status to `make`, and
-          `make` reports any status but zero as an error. That is a
-          symptom that lies, in the lesson about them.
+          `make` reports any status but zero as an error. This is itself
+          a misleading symptom.
+    show:
+      kind: terminal
     checkpoint: >-
       For each row of the table, you can name the real cause and the command
       that would confirm it.
     pitfalls:
-      - symptom: You fixed the cause, and the failure is still reported.
+      - symptom: The cause is fixed, but the failure is still reported.
         cause: >-
           Something cached the old result — test result files, a stale node,
           a container that never restarted.
@@ -748,22 +758,22 @@ lessons:
       task: >-
         Write a troubleshooting entry, in the format of
         `docs/troubleshooting.md`, for a misleading failure from your own
-        work: the symptom as you first saw it, what it actually was, and
-        the one command that would have told you sooner.
+        work: the symptom as first observed, the actual cause, and the one
+        command that would have identified it sooner.
     read:
       - troubleshooting.md
 
 project:
-  title: Prove your environment, then break it on purpose
+  title: Verifying the environment with planted faults
   minutes: 60
   brief: |
-    Before you trust a toolchain, watch it fail. You will bring the
-    environment up, time the suite, then plant three faults and record
-    which check catches each one, how quickly, and whether its message
-    would have told you what to do.
+    This project exercises the environment's checks by making them fail.
+    Bring the environment up, time the suite, then plant three faults and
+    record which check catches each one, how quickly, and whether its
+    message states what to do.
 
-    This is the habit the rest of the course builds on: a check you have
-    never seen fail is a check you are taking on trust.
+    The rest of the course relies on this practice: a check is trusted only
+    after it has been seen to fail.
   tasks:
     - do: Bring everything up and record how long each step takes.
       run: |
@@ -785,7 +795,7 @@ project:
         would two servos with one id do on a real bus? Revert.
     - do: >-
         Write two sentences: which of the three messages was the most useful,
-        and what would you change about the least useful one?
+        and what you would change about the least useful one.
   done_when:
     - '`make test` is green on your machine, and you have its time.'
     - Each planted fault was caught by a test you can name.
@@ -794,16 +804,16 @@ project:
     - title: Reverting cleanly
       body: >-
         `git checkout -- <file>` restores a single file. `git status` before
-        and after each fault tells you whether you left anything behind.
+        and after each fault shows whether anything was left behind.
     - title: Fault 1 failed five tests, fault 3 only one
       body: >-
         A model name flows into everything built from the profile, so
         three description builds fail beside the test that names the
         rule. A bus id is read only when the servos are addressed, so
-        one test sees it. Its message is two lists of numbers, which is
-        a good candidate for the message you would improve: a servo on a
-        real bus answering for another servo is a collision, and the
-        message could say so, and name both joints.
+        one test sees it. Its message is two lists of numbers, which makes
+        it a good candidate for the message to improve: a servo on a real
+        bus answering for another servo is a collision, and the message
+        could say so, and name both joints.
   read:
     - getting-started.md
     - testing.md

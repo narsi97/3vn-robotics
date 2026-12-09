@@ -151,6 +151,26 @@ servos:
     provenance: datasheet
     resolution_counts: 4096     # per revolution, 12-bit magnetic encoder
     feedback: [position, velocity, load, voltage, temperature]
+    # When a driver should stop the arm on what the servos report about
+    # themselves (the browser lab's Arm panel holds on these). The servo
+    # has its own protections behind these -- it cuts torque at about
+    # 70 C and on a long stall -- but those leave the arm limp wherever
+    # it is; holding first keeps it where it is, torque on.
+    # provenance: estimated. Starting points, not measurements: tighten
+    # or loosen them from the first sessions' logs.
+    watch:
+      # The supply falling this share below what it read at arming. A
+      # supply that sags under load is the commonest cause of servos
+      # resetting mid-move (a brownout), and they reset limp.
+      supply_sag: 0.15
+      # Degrees C. Ten below the servo's own cut-out.
+      temperature_c: 60
+      # A joint above this share of its full load ...
+      load: 0.9
+      # ... for this long, in seconds: pushing against something, or
+      # carrying more than it can. A gripper holding something is
+      # expected to work hard; its squeeze is eased off instead.
+      load_for_s: 1.5
 
 defaults:
   # Joint damping (N.m.s/rad) and Coulomb friction (N.m), added to
@@ -197,18 +217,28 @@ joints:
   # went on, which way round the servo sits -- so they cannot be known
   # before there is one.
   #
-  # provenance: assumed. 2048 is mid-travel and +1 is a guess. These are
-  # what a perfectly centred arm with every servo the right way round
-  # would have, and no real arm is that. The first thing a wrong
-  # direction does is drive a joint the wrong way, so the first motion
-  # on the physical arm is small and slow. Session R2 measures all
-  # twelve.
-  shoulder_pan:  {servo: sts3215, id: 1, zero_count: 2048, direction: 1}
-  shoulder_lift: {servo: sts3215, id: 2, zero_count: 2048, direction: 1}
-  elbow_flex:    {servo: sts3215, id: 3, zero_count: 2048, direction: 1}
-  wrist_flex:    {servo: sts3215, id: 4, zero_count: 2048, direction: 1}
-  wrist_roll:    {servo: sts3215, id: 5, zero_count: 2048, direction: 1}
-  gripper:       {servo: sts3215, id: 6, zero_count: 2048, direction: 1}
+  # Until an arm is measured these are 2048 and +1, a perfectly centred
+  # arm with every servo the right way round, and no real arm is that.
+  # The first thing a wrong direction does is drive a joint the wrong
+  # way, so the first motion on the physical arm is small and slow.
+  # Whether these twelve are measured or assumed is `calibration:`
+  # below, which tools read: the comments on each line are for people.
+  shoulder_pan:  {servo: sts3215, id: 1, zero_count: 2200, direction: 1}  # measured 2026-12-08
+  shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1}  # measured 2026-12-08
+  elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1}  # measured 2026-12-08
+  wrist_flex:    {servo: sts3215, id: 4, zero_count: 2061, direction: 1}  # measured 2026-12-08
+  wrist_roll:    {servo: sts3215, id: 5, zero_count: 2089, direction: 1}  # measured 2026-12-08
+  gripper:       {servo: sts3215, id: 6, zero_count: 2046, direction: 1}  # measured 2026-12-08
+
+# Where the twelve numbers above came from. `assumed` until an arm is
+# measured (make find-zero, or the course lab's real-arm panel), then
+# `measured`, the date, and the session's record in datasets/. The lab
+# offers measured numbers as a starting calibration; it never drives on
+# assumed ones.
+calibration:
+  provenance: measured
+  date: 2026-12-08
+  record: datasets/calibration/so101-follower-2026-12-08.yaml
 
 sensors:
   # A FIXED OVERHEAD camera, looking straight down at the bench, not
@@ -227,14 +257,25 @@ sensors:
     parent: base_link
     # Over the work area, 0.226 m in front of the base and 0.723 m up,
     # where the browser lab draws its overhead camera (half the arm's
-    # home reach out, 1.6 reaches up). The lab computes its pose from
-    # the arm; these are those numbers written down, so the two pictures
-    # match. If one moves, move the other.
+    # home reach out, 1.6 reaches up). The browser lab reads this block
+    # (pose, field of view, aspect) to place its own overhead camera, so
+    # moving it here moves both pictures. Only a profile with no camera
+    # block falls back to a pose the lab computes from the arm.
     xyz: [0.226, 0.0, 0.723]
     # Gazebo points a camera along +X of its link. Pitching +90 deg turns
     # +X straight down, and leaves the link's +Z, the picture's up,
     # pointing at the arm's forward.
     rpy: [0.0, 1.5707963, 0.0]
+    # provenance: assumed. xyz and rpy above are where the stand is meant
+    # to put the camera, not where a real one is. `make camera-mount`
+    # solves the real pose from points the arm knows and prints the
+    # numbers to put here; then this says measured. The simulator's
+    # camera is exactly here by construction.
+    provenance: assumed
+    # The camera's own numbers, intrinsics and lens distortion, in this
+    # package's config/. Assumed (a perfect pinhole from hfov_deg) until
+    # `make camera-calibrate` measures them; the file says which.
+    camera_info: so101_overhead_camera.yaml
     # REP-103 optical frame: +z forward, +x right, +y down.
     optical_rpy: [-1.5707963, 0.0, -1.5707963]
     width: 640

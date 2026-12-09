@@ -1,0 +1,1481 @@
+id: trustworthy
+number: 4
+kind: tier
+title: Make it trustworthy
+# Planned as a $5 tier once the course matures; free for everyone until
+# then (decided 2026-11-15). Put the price back when payment opens.
+price: free
+summary: >-
+  The layers that let you change a robot's code on a Friday: tests sorted
+  by what they can catch, tests that cannot pass by accident, a suite that
+  stays fast on purpose, an image that carries no simulator, a pipeline
+  that runs what you run, releases that carry evidence, and a deploy gate
+  for a machine with motors.
+
+outcomes:
+  - Place any given bug in the cheapest test layer that can catch it.
+  - Write tests that cannot pass by accident — self-checking matchers, independent oracles, controls, and inputs that must change outputs.
+  - Keep a suite inside its time budget structurally, and notice the day it stops being inside it.
+  - Test interface contracts against a real ROS graph with no physics.
+  - Build a robot image about a quarter the size of the development image, and verify what it does not contain.
+  - Run CI that executes exactly what you run locally, on two architectures.
+  - Cut a release whose tag, version and image provably agree, and gate a deploy that can move motors.
+  - Trace every input of the robot image to whoever can change it, and audit a deploy gate for what it only appears to guarantee.
+
+prerequisites:
+  - Stage 3 complete — you have run `make test`, `make mock` and `make sim`.
+  - A GitHub account for the CI lessons, and your own copy of the repository to push to.
+
+# What this stage's lesson simulations add. A stage keeps everything the
+# stages before it showed, so the world grows with the course. See
+# docs/course-site.md, "The lab".
+scene:
+  adds: []
+  caption: >-
+    The same arm as the stage before. This stage makes the software around it trustworthy, so the simulation stays as it was.
+
+lessons:
+  - id: test-layers
+    title: Four layers of test, and what each is for
+    tags: [testing]
+    builds_on: [fast-tests-or-no-tests, scenarios-are-tests]
+    minutes: 30
+    objective: Know which layer should catch a given bug, and why that layer and not another.
+    body: |
+      The test pyramid you already use survives contact with robotics, but
+      the layers mean different things. Each one earns its place by what it
+      can catch that the layer below cannot:
+
+      | layer | needs | catches | takes |
+      |---|---|---|---|
+      | `make test` | nothing | config, structure, kinematics, the seam, the servo protocol and the hardware interface | under a minute |
+      | `make test-ros` | a ROS graph, mock hardware | node startup, interface contracts, limit enforcement, transforms | a couple of minutes |
+      | `make test-sim` | Gazebo | spawning, controllers under physics, real-time factor, scenarios | a few minutes |
+      | `make acceptance` | Gazebo and the dashboard | the whole sequence, with a report naming the build | a minute or two, plus setup |
+
+      Each is slower and less deterministic than the last, which is exactly
+      the order you want to find things in. A bug caught in the fast layer
+      costs seconds. The same bug found in simulation costs a launch, a wait,
+      and a squint at a 3D view. Found on hardware, it can cost a part.
+
+      So the working rule is: **push every check down to the cheapest layer
+      that can express it.** Only what genuinely needs physics goes in the
+      simulation layer — and that layer is real-time-factor sensitive, which
+      is why its steps poll rather than sleep.
+
+      It is worth noticing how much ends up in the bottom layer. Geometry,
+      limits, inertia, naming, structure, package boundaries, forward
+      kinematics, readiness logic, the HTTP contract of the dashboard, the
+      servo bus protocol, and what the hardware interface does with a
+      missing, quiet or garbled servo all run with no simulator and no
+      hardware. That is deliberate: those tests run in
+      seconds, so they run constantly.
+    lab:
+      brief: >-
+        This page is a kinematic model: no ROS, no physics. So it can show
+        the things the fast layer checks (geometry, limits, where the tool
+        ends up) and not what needs Gazebo. Do a bottom-layer check by hand,
+        then meet one thing only physics can judge.
+      tasks:
+        - do: Open the **tf** view in the inspector. It prints what `tf2_echo base_link gripper_frame_link` would.
+          check: {view: tf}
+        - do: >-
+            Press the **ready** pose button. The fast suite asserts, from a
+            hand-worked value, that the tool lands at about (0.279, 0, 0.095) m;
+            read the translation and compare.
+          check: {pose: ready}
+        - do: >-
+            Drive the arm into the bench. The lab can only say a link is below
+            the surface; what that contact would do to the arm is a question
+            for physics, the `make test-sim` layer.
+          check: {contact: true}
+    steps:
+      - do: Run the fast layer. It needs no robot, so it is the same command.
+        run: time make test
+      - do: Run the integration layer against the SO-101. It starts a real ROS graph against mock hardware.
+        run: time make test-ros
+      - do: Run the simulation layer. Go and make tea.
+        run: time make test-sim
+      - do: >-
+          Start the SO-101 in Gazebo, run the acceptance sequence against
+          it, then copy its report out.
+        run: |
+          make sim
+          make acceptance
+          make acceptance-report
+        expect: '`./acceptance.md` in your checkout, naming the commit, the target and every step''s result.'
+    show:
+      kind: terminal
+    checkpoint: >-
+      All four layers are green on your machine, and you have a time for
+      each.
+    pitfalls:
+      - symptom: '`make test-ros` or `make test-sim` fails on startup with errors about nodes or ports.'
+        cause: A stack from an earlier run is still alive.
+        fix: Both targets run `make stop` first. If you launched something by hand, stop it the same way.
+    concepts:
+      - term: Test layer
+        meaning: >-
+          A tier of tests defined by what it needs to run — nothing, a ROS
+          graph, a simulator, the whole system — and therefore what it can
+          catch and what it costs.
+      - term: Acceptance test
+        meaning: >-
+          An end-to-end run of the whole system against a real target, with a
+          report tying the result to the exact build.
+    quiz:
+      - q: A joint limit in the profile is wrong by 10°. Which layer should catch it?
+        a: >-
+          `make test`. It is a property of the description and needs no
+          running code at all.
+      - q: The launch file stops starting the gripper controller. Which layer?
+        a: >-
+          `make test-ros` — it checks that the documented actions exist on a
+          running graph, and needs no physics to do it.
+      - q: The robot sinks into the floor when it spawns. Which layer?
+        a: >-
+          `make test-sim` for the symptom, because only physics shows it.
+          The cause is often cheaper to catch: a wrong inertia or a
+          collision shape below the root is visible in the description
+          alone, to a fast test, before anyone opens Gazebo.
+    exercise:
+      task: >-
+        Take the last three bugs you fixed in your own work. For each, name
+        the cheapest layer that could have caught it, and the layer that
+        actually did. Where they differ, what would the cheaper test have
+        needed?
+    read:
+      - testing.md
+
+  - id: tests-that-cannot-lie
+    title: Tests that cannot pass by accident
+    tags: [testing]
+    builds_on: [test-layers]
+    minutes: 40
+    objective: Recognise and write tests that cannot go green for the wrong reason.
+    body: |
+      A test that passes by accident is worse than no test. It is a green
+      light wired to nothing, and it buys confidence you have not earned.
+      This project uses five patterns against it, each learned the hard way.
+
+      **1. Check the matcher.** The test that stops the robot's package
+      depending on Gazebo uses a regular expression. A regex that matches
+      nothing would pass forever. So a companion test feeds it names it must
+      flag — `ros_gz`, `gz_ros2_control` — and names it must not — `xacro`,
+      `controller_manager`.
+
+      **2. Make the input move the output.** The SO-101's overlay derives
+      every joint's effort and velocity limit from the servo's datasheet
+      figures. Its test feeds it a toy arm whose servo stalls at 2.0 N·m,
+      derated by half, and asserts that exactly 1.0 comes out, where
+      upstream's file says 10. The numbers are chosen so the answer could
+      only have come from the input. Without that, a generator that
+      ignored its input and passed upstream's value straight through
+      would pass every other test.
+
+      **3. Use an independent oracle.** Forward kinematics is computed twice
+      — by this project's own matrix code, and by the standard library that
+      `robot_state_publisher` uses. A test asserts they agree to a
+      millimetre. Code tested only against its own arithmetic is merely
+      self-consistent, including when it is consistently wrong. On this
+      project's first robot it found a camera mount tilted up at the
+      ceiling before any camera existed. For the same reason, a few expected positions in the tests
+      are worked out **by hand** and stay that way: an expected value
+      computed by the code under test checks nothing.
+
+      **4. Run a control.** This project's grasp verifier also tries to
+      grasp empty air. A detector that says yes to nothing is not a detector.
+
+      **5. Notice when a metric stops discriminating.** Twice on this project, a summary
+      number quietly stopped measuring anything: a dataset leakage check
+      that passed everything once the data grew, and a heading error that
+      averaged turns in both directions until they cancelled. The signal
+      both times: the metric could no longer tell apart two things known to
+      be different. That means the measurement is broken, not the system.
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [poses-clear-bench, check-can-fail]
+      brief: >-
+        Two of the lesson's patterns, done with the arm. Work out an expected
+        value by hand before you look, so it can disagree with the model;
+        then read two poses known to differ, and see what a careless summary
+        number would make of them.
+      tasks:
+        - do: >-
+            Before moving: with only `shoulder_pan` at +90°, which way does the
+            tool go, and roughly how far? Write it down, then turn it past
+            +89° and read the **tf** view.
+          hint: Positive pan swings the tool to the arm's right, negative y, about 39 cm out, with x near 0.
+          check: {joint: shoulder_pan, above: 1.55, tool: {y_below: -0.3, x_below: 0.1}}
+        - do: Press **pick** and read the tool's y in the **tf** view.
+          check: {pose: pick}
+        - do: >-
+            Press **place** and read y again. It is +0.122 one way and
+            -0.122 the other. Averaged, the two give 0, as if neither pose
+            were off-centre: the summary can no longer tell them apart.
+          check: {pose: place}
+    steps:
+      - do: Read the matcher's own test.
+        run: grep -n -B2 -A12 "def test_test_dependencies_are_not_forbidden_by_accident" src/threevn_bringup/test/test_package_dependencies.py
+      - do: Read why the kinematics are checked against a second implementation.
+        run: sed -n 1,60p src/threevn_bringup/test/test_tf_matches_kinematics.py
+      - do: Find the overlay test that makes the generator prove it reads its input.
+        run: grep -n -A13 "def test_limits_are_derived_from_the_servo_not_taken_from_upstream" src/threevn_robot_description/test/test_vendor_overlay.py
+      - do: >-
+          Now mutate. In `test_package_dependencies.py`, temporarily replace
+          the pattern in `FORBIDDEN` with `r'(?!)'` — a regex that never
+          matches anything — and run the suite.
+        run: make test
+        expect: >-
+          The real boundary test still passes — it has nothing to object
+          to — and the matcher's own test fails. That is the companion test
+          doing its job.
+      - do: Revert it.
+        run: git checkout src/threevn_bringup/test/test_package_dependencies.py
+    show:
+      kind: terminal
+    checkpoint: >-
+      You broke a test's matcher and watched a second test catch it, and you
+      can name the five patterns.
+    pitfalls:
+      - symptom: A test has never failed, in its whole life.
+        cause: Possibly it cannot.
+        fix: >-
+          Break the code it guards, once, and watch it go red. If it does
+          not, you have found a test to fix.
+    concepts:
+      - term: Mutation testing
+        meaning: >-
+          Deliberately breaking the code under test to confirm the tests
+          notice. A test that survives a mutation is not testing that code.
+      - term: Control case
+        meaning: >-
+          A run where the expected answer is "no" — grasping empty air, an
+          image with no target — to prove the check can say no.
+      - term: Discriminating metric
+        meaning: >-
+          A measure that gives different answers for situations known to
+          differ. One that stops doing so is broken, whatever it reports.
+    quiz:
+      - q: Why keep hand-computed expected values in a test, rather than computing them with the function being tested?
+        a: >-
+          An expected value computed by the code under test agrees with that
+          code by construction. A hand-computed one is an independent claim
+          that can disagree.
+      - q: A leakage check passes every dataset you give it. Is that good news?
+        a: >-
+          Not necessarily. Feed it a dataset you know leaks. If it still
+          passes, it has stopped discriminating — which is exactly what
+          happened here when the dataset grew.
+    exercise:
+      task: >-
+        Pick a test you own at work that has never failed. Mutate the code
+        it guards in the most plausible way a real bug would, and run it.
+        Did it go red? If not, write down what it would need to check.
+    read:
+      - testing.md
+      - so101.md
+
+  - id: the-budget
+    title: Keeping the suite fast is a feature you maintain
+    tags: [testing, devops]
+    builds_on: [test-layers]
+    minutes: 30
+    objective: Keep a suite inside its time budget structurally, and catch the day it drifts out.
+    body: |
+      A sixty-second budget does not hold itself. It holds because of
+      structural choices — and it breaks the first time someone forgets one.
+
+      **The marker that does not reach.** Simulation tests are marked
+      `slow`, and `make test` passes `-m "not slow"` through colcon. That
+      works for Python packages. But in a CMake-built ROS package, pytest is
+      launched by CTest, which never sees colcon's pytest arguments. The
+      marker is silently ignored, and `make test` would quietly spend two
+      minutes starting a simulator. So the simulation package registers
+      with CTest only the tests that need no simulator, **by name**, and
+      `make test-sim` calls pytest directly with `-m slow`. Explicit beats
+      clever.
+
+      **The fix that made it slow.** When scenario steps changed from
+      sleeping to polling — the right fix, from Stage 3 — the suite went from
+      **35 seconds to 1 minute 22**, past its own budget. The framework's
+      unit tests include four that deliberately assert a false
+      post-condition, to prove a failing step is reported as failing. Under
+      polling, each one now waited out the full 15-second timeout before
+      failing. Correct behaviour, and an expensive test. They now pass
+      `timeout=0`, and the suite is back at about 33 seconds.
+
+      Nobody would have noticed for a while. Every test still passed. The
+      only signal was the clock, which is why the budget is measured every
+      time rather than assumed.
+
+      **The report that lies.** `colcon test-result` reports every result
+      file under `build/`, not only this run's. A failure fixed an hour ago
+      kept being reported, and a green lint run looked red. The targets now
+      clear old results first.
+    lab:
+      brief: >-
+        The arm has a budget too: no joint may move faster than 1.7434 rad/s,
+        and the controller holds that by structure, on every move, not by
+        hoping. Watch the velocities in /joint_states stay under it. The page
+        shows the speed limit; it does not time any test.
+      tasks:
+        - do: Open the **/joint_states** view in the inspector.
+          check: {view: states}
+        - do: 'Set the step to its largest, 4 of 4 (0.20 rad), and jog any joint once. A 0.20 rad jog takes 0.35 s: read the peak velocity.'
+          check: {step: 4, did: jog}
+        - do: Drive `shoulder_pan` to its upper limit, +110°.
+          check: {joint: shoulder_pan, at: upper}
+        - do: >-
+            Press `h` and watch the clock. Home takes 2 s, longer only if a
+            joint would otherwise pass 1.7434 rad/s: from +110° on the pan,
+            just over 2 s. A time that holds because of how the move is built,
+            the way the suite's 60 seconds does.
+          check: {did: home, pose: home}
+    steps:
+      - do: Time the suite.
+        run: time make test
+      - do: See which simulation tests CTest is allowed to run, and the comment explaining why.
+        run: sed -n 15,40p src/threevn_sim/CMakeLists.txt
+      - do: Find the four tests that must fail fast.
+        run: grep -n -B3 "timeout=0" src/threevn_control/test/test_scenario_framework.py
+      - do: List the slowest tests in one package.
+        run: |
+          make shell
+          cd /ws/src/threevn_control && python3 -m pytest test -q --durations=5
+        expect: The five slowest tests and their times. None should be more than a second or two.
+    show:
+      kind: terminal
+    checkpoint: >-
+      You know your suite's time, and you can explain both ways this
+      project's budget was nearly lost.
+    pitfalls:
+      - symptom: The suite slowly gets slower, and every test passes.
+        cause: Something correct but expensive was added — often a timeout being waited out.
+        fix: Run with `--durations` now and then, and treat the budget as a failing test when exceeded.
+    concepts:
+      - term: Test marker
+        meaning: >-
+          A label on a test — here `slow` — used to select or exclude it. Only
+          effective if the runner actually receives the selection.
+      - term: CTest
+        meaning: >-
+          CMake's test runner. In CMake-built ROS packages it launches
+          pytest, and does not pass colcon's pytest arguments through.
+    quiz:
+      - q: Polling is more correct than sleeping. Why did it make the suite slower?
+        a: >-
+          Tests that deliberately assert a false post-condition now waited
+          for the full timeout before failing, where before they failed after
+          one short sleep.
+      - q: Why register simulation tests with CTest by name instead of relying on the `slow` marker?
+        a: >-
+          CTest never receives colcon's `-m "not slow"`, so in a CMake
+          package the marker is ignored. Naming the safe tests explicitly
+          does not depend on an argument arriving.
+    exercise:
+      task: >-
+        Run `--durations=10` across every Python package in `src/`. Find the
+        slowest test in the fast suite and decide whether it belongs there.
+        If it does not, where should it go?
+    read:
+      - testing.md
+
+  - id: integration-without-physics
+    title: Integration tests without physics
+    tags: [testing, safety, ros2]
+    builds_on: [the-seam, test-layers, limits-from-the-datasheet]
+    minutes: 35
+    objective: Test interface contracts and limit enforcement against a real ROS graph, with mock hardware.
+    body: |
+      Between the fast suite and the simulator sits a layer that starts a
+      **real ROS graph** — real launch files, real controllers, the real
+      controller manager — against **mock hardware**. No physics, so it is
+      deterministic. A real graph, so it catches what unit tests cannot: a
+      node that never starts, a topic with the wrong type, an action that
+      does not exist, a transform nobody publishes.
+
+      It checks the interface as documented, literally: the topics,
+      services and actions in the architecture document must exist, with
+      the right types; every actuated joint must appear in `/joint_states`;
+      exactly one of each node must be running.
+
+      And it holds the line on a safety finding. Early on, commanding a
+      joint far past its limit drove it there under the mock: on the
+      SO-101, with the check off, the pan reached 200° against its 110°
+      limit.
+      Neither the description's limit nor the controller config's min and
+      max stopped it — Gazebo had only looked safe because its physics joint
+      has a hard stop. Turning on `enforce_command_limits` made the
+      controller manager clamp every command below the seam. Two tests now
+      pin it: an out-of-limit command is clamped, and an in-limit command is
+      **not** — because a clamp that clamps everything would pass the first
+      test alone.
+
+      Note one thing the clamp does not do. **A clamped goal still reports
+      `SUCCEEDED`.** The motion went somewhere you did not ask for, and the
+      status says all is well. That is why Tier 5 adds a loud check above
+      the seam as well as this silent one below it.
+
+      On the SO-101 this layer runs 14 tests, and skips two, each with
+      its reason printed. With `TARGET=feetech` it runs the same 14
+      through the real hardware interface, against a simulated servo
+      bus, in about a minute and a half.
+
+      And a warning, found while writing this lesson. **Nothing runs this
+      layer automatically** — not `make test`, not CI. On this project's
+      first robot, when a redesign raised the arm's base by 15 mm, the
+      hand-computed tool height in the fast suite was updated; the copy in
+      this layer was not, and it failed, unnoticed, for nearly two weeks,
+      until the course's own verification ran `make test-ros`. A test layer nobody runs is not a safety net. It is
+      a list of things that used to be true.
+    lab:
+      # The repository's code behind this lesson, in the Code tab.
+      code: [jog, clamp-holds]
+      brief: >-
+        The two limit tests, by hand. This page has no hard stops in a
+        physics joint, like the mock; the limits hold only because the
+        software clamps every command, as `enforce_command_limits` does below
+        the seam. It is not ROS: unlike a clamped goal, a jog here says when
+        it stopped at a limit.
+      tasks:
+        - do: Open the **/joint_states** view, and check all six joints are listed, as the interface contract requires.
+          check: {view: states}
+        - do: >-
+            The out-of-limit test: hold `.` on `shoulder_pan` (or drag its
+            slider) well past the end. It stops at 1.9199 rad, 110°, and not
+            at the 200° the unclamped mock reached.
+          check: {joint: shoulder_pan, at: upper}
+        - do: >-
+            The partner test: an in-limit command must arrive unchanged. Press
+            **ready** and read `elbow_flex` at 0.8 and `wrist_flex` at 0.5,
+            exactly.
+          check: {pose: ready}
+    steps:
+      - do: Run the integration layer against the SO-101.
+        run: make test-ros
+      - do: List what it checks.
+        run: grep -n "def test_" src/threevn_bringup/test/test_ros_integration.py src/threevn_bringup/test/test_tf_matches_kinematics.py
+      - do: Find the setting the limit tests pin, in the SO-101's controller file.
+        run: grep -n -B3 -A3 "enforce_command_limits" src/threevn_bringup/config/so101_controllers.yaml
+      - do: >-
+          Remove it — set it to `false` — and run the layer again. Then put it
+          back.
+        run: |
+          make test-ros
+          git checkout src/threevn_bringup/config/so101_controllers.yaml
+        expect: '`test_out_of_limit_command_is_clamped_below_the_seam` should fail while its partner still passes.'
+    show:
+      kind: terminal
+    checkpoint: >-
+      `make test-ros` is green, and you watched it catch limit enforcement
+      being switched off.
+    pitfalls:
+      - symptom: A test in this layer fails on code nobody touched for weeks.
+        cause: >-
+          The layer only runs when someone types `make test-ros`, so a change
+          elsewhere can break it silently.
+        fix: >-
+          Run it before every merge that touches the robot description or
+          the controllers — or put it in CI, which is this lesson's stretch.
+      - symptom: The integration tests are flaky only on a busy machine.
+        cause: Controller activation has a wall-clock window, and a loaded machine misses it.
+        fix: Run it alone. If it is still flaky, look for a wait that should be a poll.
+    concepts:
+      - term: Integration test
+        meaning: >-
+          A test that runs several real components together — here a ROS
+          graph with real controllers — rather than one in isolation.
+      - term: Interface contract
+        meaning: >-
+          The documented set of topics, services and actions, with their
+          types, that clients are entitled to rely on.
+    quiz:
+      - q: Why test that an in-limit command is NOT clamped?
+        a: >-
+          A clamp that clamped everything — or a robot that never moved —
+          would pass the out-of-limit test on its own. The pair proves the
+          clamp is selective.
+      - q: Why is the mock better than Gazebo for testing limit enforcement?
+        a: >-
+          Gazebo clamps for its own physical reasons, so a limit test there
+          passes whether or not the software enforces anything. The mock has
+          no hard stops, so only the software can make the test pass.
+    exercise:
+      task: >-
+        Put this layer in CI. Add a job to your copy of the workflows that
+        builds the `ci` image, starts the mock robot and runs
+        `pytest -m ros` in `src/threevn_bringup`. Then prove it earns its
+        place: break the hand-computed tool height in
+        `test_tf_matches_kinematics.py` on a branch and watch the job go red.
+      hint: >-
+        `simulation-tests.yml` already runs a slow layer in CI; read how it
+        starts a robot and waits for it before copying the shape.
+    read:
+      - safety.md
+      - architecture.md
+
+
+  - id: images-that-ship
+    title: An image that carries no simulator
+    tags: [devops, robops, security]
+    builds_on: [docker-and-nothing-else]
+    minutes: 35
+    objective: Build the image that would go on a robot, and verify what it does not contain.
+    body: |
+      The development image is about 6 GB of ROS, Gazebo, a CAD kernel,
+      RViz and a virtual display. None of that belongs on a robot.
+
+      So the Dockerfile has seven stages, and the robot's image is built
+      from an early one:
+
+      ```
+      base      ROS 2 and ros2_control. No simulator, no GUI.
+        ├── simdeps   + Gazebo
+        │     ├── ci      + test tools              what CI runs
+        │     │     └── cad   + geometry kernel
+        │     │           └── dev  + RViz, noVNC   what you run    6.13 GB
+        │     └── builder + the robot packages, built
+        └── runtime   base + that build             what ships      1.68 GB
+      ```
+
+      About a quarter of the size. It was a third before the CAD stage was
+      added under the dev image — and the robot image did not grow at all,
+      because nothing on the robot needs a geometry kernel. That separation
+      is only possible because the packages that run on the robot genuinely
+      do not depend on Gazebo. That is the boundary
+      test from Stage 1, paying out as a build artefact.
+
+      `make runtime-verify` then checks the claim rather than trusting it:
+      no simulator packages, no copyleft tooling from the dev stage, the
+      simulation package not installed, a git commit baked in — and then
+      it **starts the stack**, because an image that is clean and cannot run
+      has only solved the easy half.
+
+      Three details, each of which cost time:
+
+      - **"No simulator" is the honest claim; "no Gazebo code" would not
+        be.** One robot dependency pulls about 8 MB of Gazebo libraries and
+        the generic `gz` tool. `gz sim` is absent; the claim is worded to
+        match.
+      - **The runtime user needs a writable home.** `ros2 launch` creates a
+        log directory before anything else, and without a home it dies in a
+        traceback that never mentions permissions.
+      - **Health checks use `127.0.0.1`, never `localhost`.** Inside a
+        container `localhost` can resolve to the IPv6 address first, and a
+        server bound to IPv4 only then fails a perfectly healthy check.
+
+      No platform is pinned, either. The base image is published natively
+      for both architectures, so it builds natively on an Apple Silicon Mac
+      and on an x86 runner. Pinning one would force emulation on the other.
+    lab:
+      brief: >-
+        No image is built here, and the robot's image carries no simulator,
+        so a page like this one is development-side by definition. What it
+        can show is the half of `make runtime-verify` that matters most: a
+        stack that starts publishes joint states and a transform, and moves
+        when asked.
+      tasks:
+        - do: Open the **/joint_states** view. The runtime image must publish these same six joints.
+          check: {view: states}
+        - do: Press **ready**. A stack that is clean but cannot do this has solved only the easy half.
+          check: {pose: ready}
+        - do: >-
+            Open the **tf** view: the transform `robot_state_publisher` would
+            publish from the runtime image, with no Gazebo anywhere in it.
+          check: {view: tf}
+    steps:
+      - do: Build the robot image.
+        run: make runtime
+        expect: The image name and its size — about 1.7 GB, a quarter of the dev image.
+      - do: Verify it.
+        run: make runtime-verify
+        expect: '`ok` lines for every absent package, the commit, and a stack that starts with controllers active.'
+      - do: Compare the two images.
+        run: docker images | grep threevn-robotics
+      - do: Read what the image says about itself, without running it.
+        run: docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' threevn-robotics-runtime:local
+        expect: The full commit hash it was built from.
+    show:
+      kind: layers
+      dockerfile: docker/Dockerfile
+      target: runtime
+      change: [src/, docker/runtime-entrypoint.sh]
+      note: "`runtime` starts from `base` and copies in only what `builder` installed; `simdeps`, where Gazebo goes in, is not in its chain."
+    checkpoint: >-
+      The runtime image starts the control stack, contains no simulator, and
+      can tell you which commit it is.
+    pitfalls:
+      - symptom: The robot image dies at launch inside `get_logger()`, with no mention of permissions.
+        cause: The runtime user has no writable home, and `ros2 launch` writes logs under it before anything else.
+        fix: Create the home directory, and set `ROS_LOG_DIR` explicitly so the location is predictable.
+      - symptom: A health check fails against a service you can reach by hand.
+        cause: '`localhost` resolved to `::1` first, and the server listens on IPv4 only.'
+        fix: Use `127.0.0.1` in health checks.
+    concepts:
+      - term: Multi-stage build
+        meaning: >-
+          One Dockerfile producing several images from shared stages, so the
+          shipped image can stop before the heavy development layers.
+      - term: OCI labels
+        meaning: >-
+          Standard metadata baked into an image — its source, revision and
+          build time — readable with `docker inspect` without running it.
+    quiz:
+      - q: Why does the robot image's size depend on a test written in Stage 1?
+        a: >-
+          The runtime image can skip Gazebo only because the robot's packages
+          do not depend on it — and the dependency test is what keeps that
+          true.
+      - q: Why does `runtime-verify` start the stack instead of only inspecting packages?
+        a: >-
+          Small and clean but unable to run is worse than large and working.
+          Absence of the wrong things is half the claim; the other half is
+          presence of a working robot.
+    exercise:
+      task: >-
+        Run `docker history threevn-robotics-runtime:local` and find the
+        largest layer. Does a robot need what is in it? If not, what would
+        it take to remove it — and what would you have to re-verify?
+    read:
+      - docker.md
+      - deployment.md
+
+  - id: ci-runs-what-you-run
+    title: CI that runs what you run
+    tags: [devops, testing]
+    builds_on: [headless-by-default, the-budget]
+    minutes: 40
+    objective: Make CI execute exactly what you run locally, and make it check decisions as well as tests.
+    body: |
+      The principle is one sentence: **CI runs what you run.** It builds the
+      same Dockerfile, to the `ci` stage, and executes the same commands
+      your machine does. A green tick means the thing you ran passed — not
+      that a parallel pipeline happens to agree with it.
+
+      Two architectures, deliberately. Development happens on Apple Silicon
+      and most servers are x86. Running both is the only way to catch
+      divergence in either direction.
+
+      Beyond "the tests pass", CI asserts three **decisions**, because
+      decisions rot silently:
+
+      1. **No mixed Gazebo installation** — fail if any Gazebo package
+         resolves from the second apt repository, because the failure
+         otherwise appears much later as a segfault.
+      2. **`xacro.load_yaml` still exists** — the single-source design rests
+         on it, and if a future release removed it, this fails with a clear
+         message rather than a confusing expansion error.
+      3. **The seam is intact** — checked on the expanded descriptions as
+         files, not only as a unit test.
+
+      And it uploads the expanded robot descriptions as an artefact, so a
+      reviewer can diff the actual robot a pull request produces rather
+      than reasoning about macros.
+
+      What CI caught here was mostly habits, not code. A lint failure was
+      missed locally because the output was searched for text instead of
+      the exit status being checked. A release workflow raced the image it
+      was meant to publish. A version tag was pushed without the version
+      file being bumped — and the release refused.
+
+      One honest caveat, true of this repository as you read it: CI runs on
+      pushes to `main` and on pull requests. Work on a branch that has never
+      been opened as a pull request **has never been through CI**, however
+      green it is locally.
+    lab:
+      brief: >-
+        CI's promise is that the same input gives the same result wherever
+        it runs. Record and replay is the arm-sized version: the same
+        setpoints, played again, put the arm in the same place. The page runs
+        on one machine; it cannot show you two architectures, or any CI.
+      tasks:
+        - do: Press **Record**, move two or three joints, and press it again to stop.
+          check: {did: record}
+        - do: Press `h` to home the arm. Note where the recording ended.
+          check: {did: home, pose: home}
+        - do: Press **Replay**, and watch the arm end exactly where the recording did.
+          check: {did: replay}
+    steps:
+      - do: Read the workflow. Find the three decision checks.
+        run: less .github/workflows/ci.yml
+      - do: >-
+          Run CI's seam check yourself, exactly as CI does, inside the
+          container. CI runs it on the profiles this project generates
+          itself; the SO-101's is not in CI yet, because CI does not fetch
+          its description. That is a gap, and a good first contribution.
+        run: |
+          make shell
+          S=/ws/install/threevn_robot_description/share/threevn_robot_description
+          for t in mock gz esp32; do
+            ros2 run xacro xacro "$S/urdf/threevn_arm.urdf.xacro" params_file:="$S/config/threevn_arm_v1.yaml" target:=$t > /tmp/$t.urdf
+          done
+          ! grep -q "gz_ros2_control\|<gazebo" /tmp/mock.urdf && echo "mock is clean"
+      - do: >-
+          Push the repository to your own GitHub copy, open a pull request
+          with a deliberately failing test, and watch both architectures go
+          red. Then fix it and watch them go green.
+    show:
+      kind: pipeline
+      workflow: .github/workflows/ci.yml
+      focus: build-and-test
+    checkpoint: >-
+      You have seen CI fail and pass on your own copy, on both
+      architectures, for a change you made.
+    pitfalls:
+      - symptom: Lint "passed" locally and failed in CI.
+        cause: The local check searched the output for a word rather than checking the exit status.
+        fix: Exit codes are the contract. `echo $?`, or `set -e` in scripts.
+      - symptom: A failure appears only on one architecture.
+        cause: A binary dependency, a floating-point difference, or an image layer that differs by platform.
+        fix: That is the reason both run. Reproduce on the failing architecture before guessing.
+    concepts:
+      - term: CI parity
+        meaning: >-
+          CI running the same image and the same commands as a developer's
+          machine, so local green and CI green mean the same thing.
+      - term: Build matrix
+        meaning: >-
+          One job run across several configurations — here amd64 and arm64.
+      - term: Decision check
+        meaning: >-
+          A CI step that asserts an architectural decision still holds, not
+          just that tests pass.
+    quiz:
+      - q: Why check in CI that `xacro.load_yaml` exists, when every test would fail without it anyway?
+        a: >-
+          Every test would fail with a confusing expansion error. The direct
+          check fails with the actual cause, in one line, the first time it
+          happens.
+      - q: Why upload the expanded descriptions as an artefact?
+        a: >-
+          So a reviewer can diff the robot a pull request actually produces,
+          rather than reasoning about what a macro change does.
+    exercise:
+      task: >-
+        Pick a decision from `docs/decisions/` that CI does not yet check.
+        Add a step to your copy of `ci.yml` that fails when the decision is
+        violated, and prove it on a pull request that violates it.
+      hint: >-
+        A good decision check fails in one line with the actual cause. The
+        course curriculum is checked this way: `python3
+        scripts/build_site.py --check` fails a pull request whose lessons
+        point at a Make target or a document that does not exist.
+    read:
+      - cicd.md
+
+  - id: releases-are-evidence
+    title: A release is a tag plus evidence
+    tags: [devops, security]
+    builds_on: [images-that-ship, ci-runs-what-you-run]
+    minutes: 30
+    objective: Cut a release whose tag, version file and image provably agree.
+    body: |
+      A robot in the field is running *something*. When it misbehaves, the
+      first question is "what, exactly?" — and a version you cannot trust is
+      worse than none.
+
+      **One source for the version.** `VERSION` is the only place the
+      software version is written. Every package manifest and every
+      `setup.py` must agree with it, and a test fails the build if one does
+      not. That test exists because of a real incident: a running robot
+      reported `software_version: 0.3.0` while all six package manifests said
+      `0.1.0`. Nothing broke, which was the problem — nobody would have
+      noticed the version was lying until they tried to reproduce a fault
+      from it.
+
+      **Three versions, deliberately independent.** Software, firmware and
+      wire protocol change on different schedules. On the SO-101 the
+      firmware is inside each servo, written by Feetech rather than here,
+      and a host updated a dozen times can still be talking to servos
+      running whatever they shipped with. One number would hide exactly
+      that. So the running robot's version block keeps a field for firmware
+      apart from the software version. For the SO-101 that field is empty
+      today: nothing yet reads a servo's firmware version off the bus, and
+      that is a gap worth closing before there is more than one arm.
+
+      **A release cannot ship something untested.** The release workflow
+      refuses to run if the tag and `VERSION` disagree, because every
+      artefact it produced would be mislabelled. And it does not build its
+      own image: it looks up the one the image workflow already built and
+      verified from that commit. If that image is not in the registry, the
+      release fails and says to tag a commit that has been through CI.
+
+      **Digests, not tags.** A tag can be moved; a content digest cannot.
+      The release manifest records the digest for each architecture, and
+      anything that must be reproducible pulls by digest.
+    lab:
+      brief: >-
+        A named pose is like a tag: a name that could be redefined. The five
+        numbers in /joint_states are like the digest: what the arm actually
+        did. Read the numbers behind a name, then reproduce them without it.
+      tasks:
+        - do: >-
+            Press **ready**, open the **/joint_states** view, and read its positions:
+            0, -0.6, 0.8, 0.5, 0.
+          check: {pose: ready, view: states}
+        - do: Press `h` to home the arm.
+          check: {did: home, pose: home}
+        - do: >-
+            Now reach ready with the sliders alone, not the button:
+            `shoulder_lift` -34.4°, `elbow_flex` 45.8°, `wrist_flex` 28.6°.
+            The numbers, not the name, are the evidence.
+          hint: Each joint must be within about 1° of its value.
+          check: {pose: ready}
+    steps:
+      - do: Find the single source, and check the packages agree with it.
+        run: |
+          cat VERSION
+          grep -h "<version>" src/*/package.xml | sort | uniq -c
+        expect: One version, the same in every package.
+      - do: Read where the release refuses a mismatched tag.
+        run: grep -n -B2 -A16 "The tag and VERSION must agree" .github/workflows/release.yml
+      - do: >-
+          Bump `VERSION` alone — say to `9.9.9` — and run the suite. Then
+          revert.
+        run: |
+          make test
+          git checkout VERSION
+        expect: >-
+          Three failures from one change: every package manifest, every
+          `setup.py`, and the version the running robot would report all
+          disagree with `VERSION` — each named by its own test.
+      - do: See the phase boundaries, which are tags too.
+        run: git tag -l "phase-*"
+    show:
+      kind: pipeline
+      workflow: .github/workflows/release.yml
+      focus: verify
+    checkpoint: >-
+      You watched the version-consistency test catch a lone `VERSION` bump,
+      and can explain why the release reuses CI's image instead of building
+      its own.
+    pitfalls:
+      - symptom: The release workflow fails immediately after you push a tag.
+        cause: The tag and `VERSION` disagree.
+        fix: Bump `VERSION` and every package together, commit, then tag that commit.
+      - symptom: The release fails saying the image is not in the registry.
+        cause: The tagged commit never went through the image workflow.
+        fix: Tag a commit that has been through CI. That refusal is the feature.
+    concepts:
+      - term: Single source of version
+        meaning: >-
+          One file holds the version; everything else must agree with it,
+          checked by a test.
+      - term: Image digest
+        meaning: >-
+          A content hash identifying an exact image. Unlike a tag, it can
+          never point at something else later.
+      - term: Release manifest
+        meaning: >-
+          A record shipped with a release of every version a deployed robot
+          can be asked about — software, firmware, protocol, commit — and
+          the image digests.
+    quiz:
+      - q: Why keep firmware and protocol versions separate from the software version?
+        a: >-
+          They change on different schedules. One number would hide the case
+          that matters most in the field — a new host talking to old
+          firmware.
+      - q: Why does the release look up CI's image rather than building a fresh one?
+        a: >-
+          A fresh build is a different artefact from the one that was tested.
+          Reusing the verified image means a release can only ship what CI
+          actually checked.
+    exercise:
+      task: >-
+        Write the five fields you would want a robot to report if it woke
+        you at 2 a.m. For each, name where in this project it comes from —
+        or note that nothing provides it yet.
+    read:
+      - versioning.md
+      - cicd.md
+
+  - id: gate-the-motors
+    title: A pipeline for a machine with motors
+    tags: [robops, devops, safety, security]
+    builds_on: [releases-are-evidence]
+    minutes: 25
+    objective: Design a deploy gate for a target that can physically move.
+    body: |
+      Continuous deployment is a virtue for a web service. For a robot it is
+      a hazard. The thing being updated has motors, and someone may be
+      standing next to it. **A robot that moves on every merged pull request
+      is not a pipeline; it is an accident with a schedule.**
+
+      So hardware deployment here is a separate workflow that can only be
+      started by hand, and it has three gates, deliberately redundant:
+
+      1. **You type `DEPLOY`.** A confirmation that a physical arm may move,
+         not a checkbox.
+      2. **A GitHub Environment named `robot` requires a human reviewer**
+         before the deploy job may start. The point is a person deciding,
+         so nothing automated approves it — including the AI tooling that
+         helped write this project.
+      3. **The tag is resolved to a digest before approval.** So a tag moved
+         between "yes" and "deploy" cannot change what lands. What was
+         approved is what ships.
+
+      Then the deploy itself is written to fail safe. It **pulls before it
+      stops** the running container, so a slow or failed download never
+      leaves a robot down. It waits on **readiness**, not liveness —
+      liveness only says a process answered, while readiness says the robot
+      can actually move. You will build both endpoints in Tier 5.
+
+      **It has never run against hardware, because no arm exists.** It fails
+      at the SSH step, with an explanation. That is the correct behaviour: a
+      deploy pipeline that reports success against nothing is worse than one
+      that admits it cannot proceed.
+    lab:
+      brief: >-
+        GitHub's gates are not on this page, but the last line of defence is:
+        the machine's own refusals. A joint will not pass its limit, a command
+        for hardware that does not exist is refused out loud, and a move is
+        done only when the arm has arrived and stopped, which is readiness,
+        not liveness.
+      tasks:
+        - do: Drive `wrist_flex` to its lower limit, -95°, and try to go further.
+          check: {joint: wrist_flex, at: lower}
+        - do: >-
+            Press `w`, the drive-forward key. The arm has no base, and it says
+            so instead of pretending, as the deploy fails at SSH with no arm.
+          check: {did: no-base}
+        - do: >-
+            Press `h`. This task completes only when every joint is home and
+            the arm has stopped moving, not when the key was pressed.
+          check: {did: home, pose: home}
+    steps:
+      - do: Find the three gates in the workflow.
+        run: grep -n -E "DEPLOY|environment:|digest" .github/workflows/hardware-deploy.yml
+      - do: Find the order of operations on the robot — pull, remove the old container, run, wait.
+        run: grep -n -E "docker pull|docker rm|docker run|readyz" .github/workflows/hardware-deploy.yml
+      - do: >-
+          On your own copy, run the workflow from the Actions tab without
+          typing `DEPLOY`, and read how it refuses.
+    show:
+      kind: pipeline
+      workflow: .github/workflows/hardware-deploy.yml
+      focus: deploy
+      note: Fail `preflight` and `deploy`, the job that touches the arm, never starts.
+    checkpoint: >-
+      You can name the three gates, and say what each one protects against
+      that the other two do not.
+    pitfalls:
+      - symptom: A deploy "succeeded" and the robot is not doing anything.
+        cause: The deploy waited on liveness — the process answered — rather than readiness.
+        fix: Gate on readiness. Tier 5 builds the endpoint and explains the difference.
+    concepts:
+      - term: Approval gate
+        meaning: >-
+          A step a deploy cannot pass without a human decision — here, a
+          required reviewer on a GitHub Environment.
+      - term: Pull before stop
+        meaning: >-
+          Downloading the new image before stopping the old container, so a
+          failed download leaves the old version running.
+    quiz:
+      - q: Why resolve the tag to a digest before approval rather than after?
+        a: >-
+          The reviewer approves a specific artefact. If the digest were
+          resolved afterwards, the tag could move in between and something
+          unreviewed would ship.
+      - q: Why is failing at the SSH step, with no robot, the right behaviour?
+        a: >-
+          Reporting success against nothing would teach everyone that a green
+          deploy means nothing. Failing honestly keeps green meaningful.
+    exercise:
+      task: >-
+        Pick the riskiest deploy you are responsible for at work. Write its
+        gate in the same shape: what a human must type, who must approve,
+        what is pinned before approval, and what the deploy waits on before
+        calling itself done.
+    read:
+      - cicd.md
+      - deployment.md
+
+  - id: every-input-is-a-dependency
+    title: Every input is a dependency
+    tags: [security, devops]
+    builds_on: [images-that-ship, releases-are-evidence]
+    minutes: 40
+    objective: >-
+      List everything the robot image is built from, and say for each input
+      whether it is verified, only pinned, or open.
+    body: |
+      Earlier lessons each secured one link: an image that provably
+      carries no simulator, a release whose tag and digest agree. This one
+      walks the whole chain from a commit to a robot and asks one question
+      of every link: **who, or what, can change this without anyone here
+      deciding to?**
+
+      There are three possible answers, and only the first is comforting:
+
+      - **Verified.** Something checks the input and refuses a different one.
+      - **Pinned.** The input is named exactly, but nothing checks what arrives.
+      - **Open.** The input is whatever its publisher says it is today.
+
+      | link | what this repository uses | state |
+      |---|---|---|
+      | the SO-101 description | one upstream commit, the URDF checked against a SHA-256 | the URDF verified; its meshes pinned by the commit alone |
+      | Python packages for the site | `markdown==3.7`, `pyyaml==6.0.2` | pinned by version, not by hash |
+      | base images | `ros:jazzy-ros-base`, `python:3.12-alpine`, `nginx:1.30-alpine`, `golang:1.23-alpine`, `alpine:3.20` | open: every one is a tag |
+      | CI actions | `actions/checkout@v4` and eight more | open: a tag its owner can move |
+      | Ubuntu and Alpine packages | whatever the mirror serves at build time | open; the site image runs `apk upgrade`, the robot image never upgrades |
+      | what the robot image contains | the no-simulator, no-copyleft check on every build | verified, by package name |
+      | the published image | a digest per architecture, OCI labels, a provenance attestation | identified, but nothing signs it |
+
+      Two of those are worth a closer look, because they are better and
+      worse than they first seem.
+
+      **The provenance is real, and unsigned.** Every image CI pushes carries
+      an attestation BuildKit writes by default. They are the
+      `unknown/unknown` entries the deploy workflow filters out when it
+      lists architectures. It records the build's arguments and the base
+      image **by digest**, so although the Dockerfile says only
+      `ros:jazzy-ros-base`, you can find out afterwards exactly which base a
+      given robot image was built on. What it cannot do is prove who wrote
+      it. It is a statement the build made about itself, not a signature,
+      and anyone able to push to the registry can push a statement too.
+
+      **A tag is a decision to take updates.** `nginx:1.30-alpine` moves with
+      every patch release, and that is deliberate: security fixes arrive on
+      a rebuild without anyone editing a file. Pinning by digest stops the
+      tag moving under you, and stops the fixes with it. The honest pattern
+      is both at once: a digest in the file, and a scheduled job that bumps
+      it and runs the tests, so updates arrive as reviewed changes. This
+      repository does neither half yet.
+
+      What is missing, stated as missing:
+
+      - **No vulnerability scan of the robot image** in this repository. The
+        course-site image is scanned, by the private pipeline that deploys
+        it, not here.
+      - **No SBOM.** Asked for one, the registry returns an empty object.
+      - **Nothing is signed**, so nothing on a robot could check a signature
+        even if it wanted to.
+      - **No branch protection on `main`, and Dependabot off.** These are
+        repository settings rather than files, and both were unset as of
+        November 2026.
+
+      One thing is on: GitHub's secret scanning and push protection. They
+      are settings too, and settings belong to a repository, not to its
+      files, so check your own copy's rather than assuming them.
+    lab:
+      brief: >-
+        The arm on this page is an input too: its joints, axes and limits come
+        from the pinned SO-101 description, not from anything written here.
+        Read a few of those inputs off the model. The page checks no checksum;
+        it only shows what the description says.
+      tasks:
+        - do: Turn on **Frames** (`f`). Every axis and ring is a joint origin taken from the description.
+          check: {view: frames}
+        - do: Drive `elbow_flex` to its upper limit and read it, 1.69 rad, 97°, the description's number.
+          check: {joint: elbow_flex, at: upper}
+        - do: >-
+            Drive `wrist_roll` to its lower limit, -157°. It is +163° the other
+            way: an asymmetry nobody would guess, which is why it is read from
+            the input and not assumed.
+          check: {joint: wrist_roll, at: lower}
+    steps:
+      - do: List the base images. Most lines name an earlier stage; the rest name someone else's image.
+        run: grep -n "^FROM" docker/Dockerfile docker/Dockerfile.site vps/fleet/cloud/Dockerfile
+        expect: >-
+          Eleven lines. Five name an image from outside this repository, and
+          every one of the five ends in a tag, never a digest.
+      - do: Count the actions CI runs, and how each one is referenced.
+        run: grep -hE '^\s*(- )?uses:' .github/workflows/*.yml | sort | uniq -c
+        expect: Nine actions, each pinned to a major-version tag such as `@v4`, not to a commit.
+      - do: Make the one verified input refuse. Give the SO-101 fetch a wrong checksum.
+        run: SO101_URDF_SHA256=0000 make so101-fetch
+        expect: >-
+          `so101.urdf does not match its pinned checksum`, both checksums
+          printed, and `Nothing was installed.`
+      - do: Now fetch it properly.
+        run: make so101-fetch
+      - do: Ask the registry what the published robot image is made of.
+        run: docker buildx imagetools inspect ghcr.io/narsi97/3vn-robotics:latest
+        expect: >-
+          Four manifests: `linux/arm64`, `linux/amd64`, and two
+          `unknown/unknown` entries whose reference type is
+          `attestation-manifest`, one per architecture.
+      - do: Read which base the provenance recorded, then compare it with what that tag points at today.
+        run: |
+          docker buildx imagetools inspect ghcr.io/narsi97/3vn-robotics:latest --format '{{json .Provenance}}' | grep -B3 '"uri": "pkg:docker/ros@'
+          docker buildx imagetools inspect ros:jazzy-ros-base | head -3
+        expect: >-
+          The same `sha256` in both, for now. The day upstream republishes
+          `jazzy-ros-base`, the second changes and the first does not, and a
+          rebuild of the same commit produces a different image.
+      - do: Ask for the image's SBOM, then read its labels.
+        run: |
+          docker buildx imagetools inspect ghcr.io/narsi97/3vn-robotics:latest --format '{{json .SBOM}}'
+          docker buildx imagetools inspect ghcr.io/narsi97/3vn-robotics:latest --format '{{json (index .Image "linux/amd64").Config.Labels}}'
+        expect: >-
+          `{}` for the SBOM. Among the labels, `org.opencontainers.image.version`
+          says `24.04`. Nobody here set it: it is inherited from the Ubuntu
+          base, and it is wrong about what this image is.
+    show:
+      kind: layers
+      dockerfile: docker/Dockerfile
+      target: runtime
+    checkpoint: >-
+      You have a table of every input to the robot image, each marked
+      verified, pinned or open, with the one you would close first and what
+      closing it would cost.
+    pitfalls:
+      - symptom: You pin every base image by digest, and six months later the robot image is full of known vulnerabilities.
+        cause: A digest never moves, so it never takes a fix either.
+        fix: Pin and refresh together. A scheduled job bumps the digest and runs the tests, so updates arrive as reviewed changes.
+      - symptom: '`docker buildx imagetools inspect ghcr.io/narsi97/3vn-robotics:main` says not found.'
+        cause: The image is tagged `latest`, `sha-<commit>` and `v<version>`, never with a branch name.
+        fix: Use `latest`, or a `sha-` tag from the Docker workflow's summary.
+      - symptom: Someone cites the provenance as proof that an image came from CI.
+        cause: It is an unsigned statement the build wrote about itself.
+        fix: >-
+          Treat it as a record, not as evidence. Proof needs a signature
+          checked against an identity you trust, which this repository does
+          not have yet.
+    concepts:
+      - term: Software supply chain
+        meaning: >-
+          Everything in what you ship that you did not write (base images,
+          packages, actions, third-party files) plus the systems that build
+          and carry it. Each is a place where someone else can change your
+          product.
+      - term: Pin versus checksum
+        meaning: >-
+          A pin names an input exactly: a version, a commit, a digest. A
+          checksum checks what actually arrived. A pinned input from a
+          compromised source still arrives; a checksummed one is refused.
+      - term: Build provenance
+        meaning: >-
+          A record, written by the build, of what was built from what.
+          BuildKit attaches one to every pushed image by default. Unless it
+          is signed, it says what happened, not who vouches for it.
+      - term: SBOM
+        meaning: >-
+          Software bill of materials: a list of every package inside an
+          artefact, so that a newly published vulnerability can be matched to
+          the images that contain it without unpacking them.
+    quiz:
+      - q: The SO-101 URDF is checked against a SHA-256, but its meshes are not. What protects the meshes, and how well?
+        a: >-
+          The commit in the URL. A file fetched at a fixed commit cannot
+          change without the commit changing, so the pin holds. But it trusts
+          GitHub to serve that commit faithfully, and nothing here checks the
+          bytes that arrive.
+      - q: Why is `nginx:1.30-alpine` not really pinned, and why is that partly deliberate?
+        a: >-
+          The tag moves with every patch release, so two builds of the same
+          commit can differ. That is also how security fixes arrive without
+          anyone editing a file. A digest would stop both.
+      - q: What does the image's provenance prove, and what does it not?
+        a: >-
+          It records what the build says it used, including the base image
+          by digest. It does not prove who wrote it: it is unsigned, and
+          anyone who can push to the registry can push one.
+    exercise:
+      task: >-
+        On your own copy, make the Docker workflow publish an SBOM with the
+        image and fail the build on a critical vulnerability. Then decide, and
+        write down, what you will do the first time it fails on a
+        vulnerability that has no fix yet.
+      hint: >-
+        `docker/build-push-action` accepts `sbom: true` and
+        `provenance: mode=max`. Any image scanner (Trivy and Grype are common)
+        can run against `verify:local` before the push step.
+      answer: >-
+        The first two are a few lines each. The third is the real work: a gate
+        that fails on findings nobody can fix gets switched off. It needs an
+        allowlist where every entry has an owner and an expiry date, so each
+        exception has to be renewed rather than quietly forgotten.
+    read:
+      - docker.md
+      - cicd.md
+      - so101.md
+
+  - id: audit-the-gate
+    title: Audit the gate before someone else does
+    tags: [security, devops, robops]
+    builds_on: [gate-the-motors]
+    minutes: 30
+    objective: >-
+      Read a deploy workflow the way an auditor would, and separate what it
+      guarantees from what it only appears to.
+    body: |
+      The previous lesson designed a gate. This one attacks it. The skill is
+      the one an auditor or a red team brings to any pipeline: read every
+      line that runs near a credential, and for each one ask **who can make
+      this line do something else?**
+
+      Start with what holds, because it is a good deal. The workflow asks for
+      read-only tokens, and the repository's default token is read-only
+      too. The tag becomes a digest before anyone approves, so what was
+      approved is what lands. A typed `DEPLOY` stops a misclick. With no
+      robot to reach, it fails honestly at the SSH step.
+
+      The first version of this workflow had five gaps. An audit in November
+      2026 found them. Four are now closed in the file, and one cannot be
+      closed. Each is shown with what was wrong and what replaced it, because
+      the before is where the lesson is. The version the audit read is still
+      in the history, at commit `99cb2a4`.
+
+      **1. Whoever starts a deploy can approve it. Still open.** The `robot`
+      environment has one required reviewer, the repository's owner, and
+      GitHub's "Prevent self-review" is off. So the gate is a deliberate
+      pause, not separation of duties: one person can dispatch and approve.
+      With a single maintainer it cannot be otherwise, and saying so is
+      better than letting "required reviewer" suggest a second pair of eyes.
+
+      **2. The audit line named the wrong person. Closed.** The summary wrote
+      `approved by @${{ github.actor }}`, but `github.actor` is whoever
+      started the run, not whoever approved it. Here they were the same
+      person, so the line was right by accident, which is the worst way for
+      an audit record to be right. It now asks GitHub for the run's approvals
+      (`gh api repos/{owner}/{repo}/actions/runs/{run_id}/approvals`) and
+      records who started the run on a separate line.
+
+      **3. Inputs became code. Closed.** `${{ inputs.image_tag }}` and
+      `${{ inputs.robot_id }}` were pasted into the scripts by GitHub
+      *before* the shell read them. A robot id containing a quote and a
+      command would have closed the quoting and run the command: in the
+      preflight, which runs **before** anyone approves, and again in the
+      script sent over SSH, where it would run on the robot. Now every input
+      enters through `env:` and is used as a shell variable, so it arrives as
+      data. The robot's script is a quoted heredoc (`<<'SSH'`), so the runner
+      splices nothing into it, and the values cross as arguments quoted with
+      `printf %q`. shellcheck had flagged the unquoted heredoc as SC2087 all
+      along. A new preflight step also refuses any tag or id that is not a
+      plain name, because nothing needs one that is not.
+
+      **4. The key would have sat outside the gate. Closed in the file; the
+      setting is a separate check.** The workflow said to store `ROBOT_HOST`,
+      `ROBOT_USER` and `ROBOT_SSH_KEY` as *repository* secrets. Every workflow
+      in the repository, on every branch, can read a repository secret, so a
+      branch carrying a new workflow file could have used the robot's key
+      without ever meeting the approval. It now says **environment secrets**
+      on `robot`, which are released only to a job that has passed the gate.
+      A deployment-branch rule would also limit that job to `main`. That is a
+      setting, not a line in the file, so no file can prove it is there: look
+      at Settings → Environments → robot.
+
+      **5. The robot was never authenticated. Closed.**
+      `StrictHostKeyChecking=accept-new` trusted the first host key it saw
+      and remembered it. A fresh CI runner remembers nothing, so every run
+      would have trusted whatever answered at `ROBOT_HOST`, and anything able
+      to sit between the runner and the robot would have received the
+      deploy. The robot's host key is now a fourth secret, `ROBOT_HOST_KEY`,
+      written to a `known_hosts` file, and SSH runs with
+      `StrictHostKeyChecking=yes`. With no host key set, the deploy refuses to
+      start.
+
+      **None of these was ever exploitable**, because no robot exists and
+      none of the `ROBOT_*` secrets has been set. That is exactly why they
+      were fixed then: before the first key exists, each fix costs a few
+      lines. Afterwards, each one comes with a key rotation.
+    lab:
+      brief: >-
+        Audit this page's gate the way the lesson audits the workflow: try
+        every route a command can take, and separate what holds from what only
+        looks like it does. The joint limits hold on every route. The bench
+        does not: it is reported, never refused.
+      tasks:
+        - do: Route one, the slider. Drag `shoulder_lift` to the bottom of its range, -100°.
+          check: {joint: shoulder_lift, at: lower}
+        - do: Route two, the keys. Jog `shoulder_pan` with `,` until it reaches its lower limit, -110°.
+          check: {did: jog, joint: shoulder_pan, at: lower}
+        - do: Press `h` to home the arm.
+          check: {did: home, pose: home}
+        - do: >-
+            Now drive the arm into the bench. It goes, turns red, and is
+            reported, but nothing stopped it: a gap like a clamped goal that
+            still reports `SUCCEEDED`.
+          check: {contact: true}
+    steps:
+      - do: Find every place the workflow uses an input.
+        run: grep -n 'inputs\.' .github/workflows/hardware-deploy.yml
+        expect: >-
+          A comment, then `inputs.confirm` once, in an `if:` that GitHub
+          evaluates. Every `inputs.image_tag` and `inputs.robot_id` is on an
+          `env:` line or in the job's display name, never inside a `run:`
+          script.
+      - do: Ask the same question of the version the audit read.
+        run: git show 99cb2a4:.github/workflows/hardware-deploy.yml | grep -n 'inputs\.'
+        expect: >-
+          `inputs.image_tag` and `inputs.robot_id` inside scripts: in the
+          preflight, which runs before approval, in the `docker run` sent to
+          the robot, and in the deployment record.
+      - do: Find the token's permissions, the gate, the secrets, the host-key check and the audit line.
+        run: grep -n -E 'permissions|environment:|secrets\.|StrictHostKeyChecking|approvals' .github/workflows/hardware-deploy.yml
+        expect: >-
+          The `permissions:` block (every line under it is `read`, including
+          `actions: read` for the approvals), the registry login's
+          `GITHUB_TOKEN`, four `ROBOT_*` secrets used only in the gated deploy
+          job, `StrictHostKeyChecking=yes`, and the approvals API in the
+          record step.
+      - do: >-
+          On your own copy, open Settings → Environments → robot (create it if
+          it does not exist yet) and read four things: the required
+          reviewers, whether "Prevent self-review" is ticked, the
+          deployment-branch rule, and whether any `ROBOT_*` secret is stored
+          there or, wrongly, under the repository's secrets.
+      - do: >-
+          On your copy, run the workflow with `DEPLOY` and an image tag that
+          exists in your registry, and approve it yourself. When it fails at
+          the SSH step, read the summary's "approved by" and "started by"
+          lines, and compare them with the reviewer the run page shows.
+        expect: >-
+          Your name in all three places, because you did both. The difference
+          from the old version is where "approved by" comes from: the run's
+          approval record, so it stays right when the reviewer is someone
+          else.
+    show:
+      kind: pipeline
+      workflow: .github/workflows/hardware-deploy.yml
+      focus: deploy
+    checkpoint: >-
+      You can name the five gaps, point at the line or setting behind each
+      and at what replaced it, and say which one a project with a single
+      maintainer cannot close.
+    pitfalls:
+      - symptom: Secrets were "behind the approval", and a new workflow on a branch read them anyway.
+        cause: >-
+          They were repository secrets. An environment's rules guard its own
+          secrets and the jobs that use it, nothing else.
+        fix: Move them to environment secrets on `robot`, and add a deployment-branch rule for `main`.
+      - symptom: Quoting the input as `'${{ inputs.robot_id }}'` did not stop the injection.
+        cause: >-
+          GitHub substitutes the expression into the script text before the
+          shell parses anything, so a quote inside the input closes yours.
+        fix: >-
+          Put the input in `env:` and use `"$ROBOT_ID"` in the script. The
+          shell then receives it as a value, never as code.
+      - symptom: The deploy stops with "ROBOT_HOST_KEY is not set".
+        cause: >-
+          It refuses to trust whatever answers at `ROBOT_HOST`, and no host
+          key was given to check against.
+        fix: >-
+          Read `/etc/ssh/ssh_host_ed25519_key.pub` on the robot itself, not
+          over the network, and store `ROBOT_HOST`, a space and that line as
+          the `ROBOT_HOST_KEY` environment secret on `robot`.
+    concepts:
+      - term: Separation of duties
+        meaning: >-
+          No single person can both request and approve a sensitive change. A
+          required reviewer provides it only when the reviewer cannot be the
+          requester.
+      - term: Expression injection
+        meaning: >-
+          Untrusted text substituted into a script before the script is
+          parsed, so the text can become commands. In GitHub Actions, any
+          `${{ }}` inside a `run:` block.
+      - term: Environment secret
+        meaning: >-
+          A secret released only to jobs that use a given environment, and
+          therefore only after that environment's reviewers and branch rules
+          are satisfied.
+      - term: Trust on first use (TOFU)
+        meaning: >-
+          Accepting a server's identity the first time you see it and
+          checking it from then on. On a machine that starts fresh every
+          run, every use is the first.
+    quiz:
+      - q: The preflight job had only a read token and runs before approval. Why did an injection there still matter?
+        a: >-
+          It runs before anyone has looked at anything, so the approval
+          cannot prevent it, and a read token can still pull private images
+          or leak whatever the job can see. The gate protects the deploy job,
+          not the steps before it.
+      - q: Why does moving the SSH key to an environment secret change who can use it, with the workflow file unchanged?
+        a: >-
+          A repository secret is available to every workflow on every branch.
+          An environment secret is released only to a job that names the
+          environment and has passed its rules, so the key exists only after
+          approval.
+      - q: Why do the values reach the robot as `printf %q` arguments rather than being written into the heredoc?
+        a: >-
+          An unquoted heredoc is expanded by the runner's shell, so a value
+          becomes part of the remote script's text and the robot's shell
+          parses it as code. A quoted heredoc sends the script verbatim. The
+          values travel as arguments, quoted for the one shell that parses
+          them on the robot, and arrive as `$1` and `$2`.
+      - q: Which of the five gaps can a one-person project not close, and what is the honest response?
+        a: >-
+          Separation of duties: with one maintainer, the requester and the
+          approver are the same person. The honest response is to say so,
+          that the gate is a deliberate pause and not a second opinion,
+          rather than let "required reviewer" suggest otherwise.
+    exercise:
+      task: >-
+        Make gap 3 stay closed. Write a check that fails CI if any workflow
+        in `.github/workflows/` has a `${{ inputs.* }}` or
+        `${{ github.event.* }}` expression inside a `run:` script, and show
+        it failing on the version at `99cb2a4` and passing on today's.
+      hint: >-
+        A linter is not enough on its own: actionlint, run on the old file,
+        reported the unquoted heredoc and nothing about the inputs. Parse the
+        YAML rather than grepping it, so an expression on an `env:` line is
+        allowed and the same expression in `run:` is not.
+      answer: >-
+        Load each workflow with a YAML parser, walk `jobs.*.steps[*].run`,
+        and fail on any match of `\$\{\{\s*(inputs|github\.event)\.` with
+        the file, job and step named. Run it as a fast test beside the
+        others, so it fails in seconds. On `99cb2a4` it names the preflight's
+        resolve step and the deploy step; on today's file it finds nothing.
+    read:
+      - cicd.md
+      - deployment.md
+
+project:
+  title: Bug hunt
+  minutes: 90
+  brief: |
+    Six faults, planted one at a time. For each, **predict** the cheapest
+    layer that will catch it, then plant it, run the layers in order, and
+    record which one actually caught it and how long that took. Revert
+    before the next.
+
+    Then do the part that matters most: find a fault that **nothing**
+    catches, and write the test that would.
+  tasks:
+    - do: >-
+        **Boundary.** Add `<exec_depend>ros_gz_sim</exec_depend>` to
+        `src/threevn_bringup/package.xml`.
+    - do: >-
+        **Version drift.** Change `VERSION` without touching any package.
+    - do: >-
+        **A pose at the edge.** In `config/so101_follower.yaml`, change the
+        third value of the `ready` pose, `elbow_flex`, from `0.8` to `1.68`:
+        inside its 1.69 rad limit, by half a degree. A pose that close to a
+        limit is one a real arm may never arrive at; find out what notices.
+    - do: >-
+        **Impossible motor.** In the same file, raise `limit_derate.effort`
+        from `0.68` to `1.2`, so the derived effort limit exceeds what the
+        servo can deliver.
+    - do: >-
+        **Unenforced limits.** Set `enforce_command_limits: false` in
+        `src/threevn_bringup/config/so101_controllers.yaml`.
+    - do: >-
+        **Silent matcher.** Replace the pattern in `FORBIDDEN` in
+        `test_package_dependencies.py` with `r'(?!)'`.
+    - do: >-
+        For each, run `make test` first, then `make test-ros` only if needed,
+        then `make test-sim` only if needed. Revert with `git checkout` after
+        each.
+    - do: >-
+        Now find a seventh fault that passes every layer. Write the test that
+        catches it, and show it failing on the fault and passing without it.
+  done_when:
+    - A table with six rows — fault, predicted layer, actual layer, time to red — every cell filled in.
+    - At least one prediction was wrong, and you can say why.
+    - A seventh fault, uncaught before, now caught by a test you wrote.
+    - '`git status` is clean apart from your new test.'
+  hints:
+    - title: Where to look for an uncaught fault
+      body: >-
+        Look for documented promises with no test behind them — a sentence
+        in `docs/` that says something "must" or "never" happens. Then look
+        for the test. Sometimes it is not there.
+  read:
+    - testing.md
+    - safety.md
