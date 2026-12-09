@@ -14,13 +14,16 @@ wrist). `scripts/verify_camera.py` moves the cube to 30 places, finds it
 in each picture with the detector below, turns the pixel into a ray with
 `/camera/camera_info`, carries the ray into `base_link` with TF, and meets
 it with the plane through the cube's centre (`ray_onto_plane()` in
-`detector.py`). Measured on 2026-11-30:
+`detector.py`). Measured on 2026-11-30, and again on 2026-12-03 after
+the two parts of the error were fitted together rather than one after
+the other (`mount.error_shape()`; fitted in turn, part of the constant
+leaked into the growing part):
 
 | assumption | median | worst | the same everywhere | growing with distance |
 |---|---|---|---|---|
-| plane at the cube's centre | 1.3 mm | 2.0 mm | +1.0 mm x, +0.8 mm y | +0.4 mm per 100 mm |
-| the same, plus half a pixel | 0.4 mm | 0.9 mm | +0.2 mm x, +0.0 mm y | +0.2 mm per 100 mm |
-| plane on the bench, z = 0 | 4.8 mm | 8.2 mm | +1.9 mm x, +0.9 mm y | +2.9 mm per 100 mm |
+| plane at the cube's centre | 1.3 mm | 2.0 mm | +0.9 mm x, +0.8 mm y | +0.2 mm per 100 mm |
+| the same, plus half a pixel | 0.4 mm | 0.9 mm | +0.1 mm x, +0.0 mm y | +0.2 mm per 100 mm |
+| plane on the bench, z = 0 | 4.8 mm | 8.2 mm | +0.9 mm x, +0.9 mm y | +2.7 mm per 100 mm |
 
 One pixel is 1.6 mm on the bench. The constant part is half a pixel: a
 blob's centre is an average of pixel indices, which put the first
@@ -33,6 +36,81 @@ camera) x (height error) / (depth), 2.5 mm per 100 mm for 17.5 mm.
 It renders only in worlds that load `gz-sim-sensors-system`. On a CPU,
 with upstream's meshes, that is the expensive part of the simulation;
 `empty_bench` does not, and `so101_bench` turns shadows off.
+
+## A real camera over the real arm
+
+```bash
+make camera-host-test         # the host tools, on photographs drawn through a known lens
+make camera-board             # a checkerboard to print; measure a square with a ruler
+make camera-capture           # photograph it (host, webcam)
+make camera-calibrate SQUARE_MM=24.6   # intrinsics and distortion, measured
+make camera-bridge            # container: frames in, /camera/* out
+make camera-send              # host: the webcam (CAMERA=fake: a test pattern)
+make camera-mount             # the camera's pose, with the arm as the ruler
+```
+
+The simulated camera is exact. A real one is three claims, each labelled
+`assumed` until it is measured:
+
+| what | where it lives | measured by |
+|---|---|---|
+| intrinsics and lens distortion | `threevn_robot_description/config/so101_overhead_camera.yaml`, camera_info_manager's format plus `provenance` | `make camera-calibrate` |
+| the mount's pose | the profile's `sensors.camera` `xyz`, `rpy`, `provenance` | `make camera-mount` |
+| the arm, which is the ruler | the profile's servo calibration | `find-zero`, first |
+
+**How frames get in.** Docker on macOS cannot hand a USB device to a
+container, so the webcam is opened on the host (`scripts/camera_host.py`,
+OpenCV in `.venv-host`) and its frames are pushed over TCP to
+`camera_bridge` in the container, on port 6570, published on the host's
+127.0.0.1 only. The same path on Linux, so there is one way a real camera
+reaches ROS and the robot image carries no OpenCV. Frames are raw RGB:
+4.6 MB/s at 640 x 480 and 5 Hz is nothing on one machine, and JPEG would
+blur the edges a calibration measures. Stamps are taken on arrival in
+the container. Do not run the bridge beside a world that renders a
+camera: both publish `/camera/image_raw`.
+
+**Calibration.** `calibrate` refuses what would make its numbers
+untrustworthy, each rule found by testing it on synthetic photographs
+first (`scripts/test_camera_host.py`):
+
+- **Fewer than 12 photographs, or a corner of the picture with no board in it.**
+  The picture is split 3 x 3 and every cell needs corners: distortion is
+  largest exactly where boards held in the middle never go.
+- **A photograph that disagrees with the rest.** One synthetic photograph
+  with a single corner found 19 px out moved the image centre by 20 px;
+  photographs over 3 times the median error are dropped by name, and the
+  fit run again.
+- **k3, unless asked for.** With the sixth-power term free, a synthetic lens
+  that was fine to its corners came back folding the picture over a few
+  pixels inside the corner. Held at zero, the fit agreed with the true lens
+  to within the renderer's own error everywhere the boards reached.
+- **A lens model that folds the picture anywhere on its edge.**
+- It also reports the box the corners reached: outside it the lens model
+  is extrapolation (on the synthetic lens, under 1 px inside the box and
+  4 to 5 px past it).
+
+`undistort_pixel()` in `camera_model.py` uses Newton's method, not the
+fixed-point loop OpenCV's `undistortPoints` runs by default, which does
+not converge at the corners of a strongly barrelled lens.
+
+**The mount.** A 1 deg tilt at 0.723 m moves every estimate about 13 mm,
+the same everywhere; 10 mm of height costs 1.4 mm per 100 mm from the
+point under the camera. `mount.py` solves the optical frame's pose from
+(truth, pixel) pairs by Levenberg-Marquardt from the profile's claim, and
+reports the tilt and shift from the claim with one standard deviation
+each, and the error on each place with that place left out of the fit.
+On the real arm the truth is the jaw: close it on the cube and TF gives
+the cube's centre from the servos (`PINCH`, from the grasp lesson). The
+ruler's limit is about 0.46 mm per servo count at 30 cm, plus backlash.
+
+Rehearsed in Gazebo with `make camera ARGS="--claim-tilt-deg 1 --solve-mount"`:
+the claimed pose is tilted 1 deg on purpose, and the solve must undo it.
+
+One trap the tests pin down: analyse a session as if the lens were a
+perfect pinhole and the solve does not fail. It bends the pose to soak
+up the lens (on the test's lens, 0.7 deg of extra tilt and 9 mm of shift)
+and the bench error stays small at that height. A small error does not
+prove the pose; calibrate the lens first.
 
 The rest of this page is the 3VN Arm 1 on its mobile base, where
 perception was first built.

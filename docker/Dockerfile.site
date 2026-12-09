@@ -23,8 +23,15 @@ RUN ./scripts/fetch_so101.sh && ./scripts/fetch_lab.sh
 COPY docs ./docs
 COPY VERSION ./
 COPY course ./course
-COPY scripts/build_site.py scripts/build_lab.py scripts/build_assembly.py ./scripts/
+COPY scripts/build_site.py scripts/build_lab.py scripts/build_assembly.py scripts/build_flow.py ./scripts/
 COPY scripts/lab ./scripts/lab
+# The lesson pictures (`show:`): the registry, each kind's module and
+# script, and the files the pipeline and layers kinds draw from, which
+# they read at build.
+COPY scripts/build_show.py scripts/show_*.py ./scripts/
+COPY scripts/show ./scripts/show
+COPY .github/workflows ./.github/workflows
+COPY docker/Dockerfile ./docker/Dockerfile
 # The lab reads the robot from its profile and its jog steps from the
 # teleop, and its Code view extracts snippets from the source by symbol
 # (course/traces.yaml), so the source tree comes in, text only.

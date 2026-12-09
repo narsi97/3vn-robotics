@@ -49,7 +49,9 @@ RVIZ    ?= 1
         view mock sim robot stop scenario dash acceptance clean nuke test-ros \
         cad cad-test cad-masses play drive vnc foxglove workspace grasp \
         so101 so101-fetch site site-serve course-check fake-bus watch camera \
-        leader leader-lag \
+        leader leader-lag servo-ids serial-relay find-zero \
+        camera-board camera-capture camera-calibrate camera-send camera-bridge \
+        camera-mount camera-host-test camera-host \
         terms-check lab-fetch
 
 help:
@@ -71,6 +73,8 @@ help:
 	@echo "  make workspace Where the gripper can reach (PITCH=90 for side-on)"
 	@echo "  make grasp     Grasp the cube and prove it (needs WORLD=so101_bench)"
 	@echo "  make camera    Pixels to metres, error measured (needs WORLD=so101_bench)"
+	@echo "  make camera-calibrate  A real webcam's lens, measured (host; see docs/perception.md)"
+	@echo "  make camera-mount      Where the real camera is, with the arm as the ruler"
 	@echo "  make so101-fetch  Fetch the SO-101's upstream description (once)"
 	@echo "  make site      Render the docs into a static course site, lab included"
 	@echo "  make lab-fetch Fetch three.js for the lab, pinned (make site does it)"
@@ -87,6 +91,9 @@ help:
 	@echo "  make robot     Run against real hardware (the SO-101's servo bus)"
 	@echo "  make fake-bus  A simulated SO-101 servo bus (then: make robot BUS=fake)"
 	@echo "  make leader    Read a leader arm and drive the follower (LEADER=host:port)"
+	@echo "  make servo-ids Number a new arm's servos 1-6, one at a time (on the host, over USB)"
+	@echo "  make find-zero Measure the arm's joint zeros by hand, read-only (on the host)"
+	@echo "  make serial-relay  Serve the arm's USB port as TCP for make robot (on a Mac host)"
 	@echo "  make leader-lag  How far behind the leader the follower runs"
 	@echo ""
 	@echo "  make dash      Live dashboard             -> $(DASH)"
@@ -244,7 +251,8 @@ course-check:
 	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
 	   python3 scripts/build_site.py --root /src --check && \
-	   PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_assembly.py"
+	   PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_assembly.py && \
+	   for t in scripts/test_show*.py scripts/test_topics.py scripts/test_flow.py scripts/test_servo_ids.py scripts/test_find_zero.py scripts/test_serial_relay.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
 
 # Recordings are dubbed and subtitled into other languages, and
 # recordings/terms.yaml says which words stay in English when they are.
@@ -292,6 +300,51 @@ grasp: build
 # ARGS passes options through, e.g. ARGS="--plane-z 0".
 camera: build
 	$(RUN_TTY) "python3 /ws/scripts/verify_camera.py $(ARGS)"
+
+# -- the real camera ---------------------------------------------------
+#
+# The host half needs OpenCV and the webcam, so it runs on the host in
+# .venv-host, as servo-ids does: a Mac cannot hand a USB device to Docker.
+# The container half is camera_bridge, which publishes what the host
+# sends as /camera/image_raw and /camera/camera_info.
+#
+#   make camera-board                 a checkerboard to print (SQUARE_MM=25)
+#   make camera-capture               photograph it (CAMERA=0)
+#   make camera-calibrate SQUARE_MM=24.6   the square as MEASURED on the print
+#   make camera-bridge                in the container; leave it running
+#   make camera-send                  on the host; CAMERA=fake for a test pattern
+#   make camera-mount                 the pose, with the arm as the ruler
+CAMERA    ?= 0
+SQUARE_MM ?= 25
+HOST_PY   := .venv-host/bin/python
+camera-host:
+	@test -x $(HOST_PY) || python3 -m venv .venv-host
+	@$(HOST_PY) -c "import cv2, numpy, yaml" 2>/dev/null || \
+	  .venv-host/bin/pip -q install opencv-python numpy pyyaml
+
+camera-board: camera-host
+	$(HOST_PY) -I scripts/camera_host.py board --square-mm $(SQUARE_MM)
+
+camera-capture: camera-host
+	$(HOST_PY) -I scripts/camera_host.py capture --camera $(CAMERA)
+
+camera-calibrate: camera-host
+	$(HOST_PY) -I scripts/camera_host.py calibrate --square-mm $(SQUARE_MM) $(ARGS)
+
+camera-send: camera-host
+	$(HOST_PY) -I scripts/camera_host.py send --camera $(CAMERA)
+
+# The host tools' tests: photographs drawn through a known lens, and a
+# saved mount session from a stand 1 deg out. No camera, no arm.
+camera-host-test: camera-host
+	$(HOST_PY) -I scripts/test_camera_host.py
+	$(HOST_PY) -I scripts/test_camera_mount.py
+
+camera-bridge: build
+	$(RUN_TTY) "ros2 run threevn_perception camera_bridge --ros-args -p profile:=$(PROFILE)"
+
+camera-mount: build
+	$(RUN_TTY) "python3 /ws/scripts/camera_mount.py --profile $(PROFILE) $(ARGS)"
 
 # Pure geometry from the URDF: no simulator, no robot, nothing running.
 # PROFILE chooses the arm. The 3VN Arm 1 fits the closed-form IK; the
@@ -358,6 +411,34 @@ HW_LAUNCH := $(if $(TRANSPORT),transport:=$(TRANSPORT),) $(if $(ENDPOINT),endpoi
 # ID:AMPLITUDE_COUNTS:PERIOD_S, comma separated. The leader's bus is a
 # second fake bus on its own port:
 #   make fake-bus BUS_PORT=6561 HAND=1:600:4
+# A new arm's servos all leave the factory as id 1, and answer at once.
+# This numbers them 1 to 6, one plugged in at a time. It runs on the
+# host, not in the container: a Mac cannot hand a USB port to Docker.
+#   make servo-ids                 # walk through all six
+#   make servo-ids CMD=check       # afterwards: all six answer?
+#   make servo-ids CMD=scan PORT=/dev/cu.usbmodem...
+servo-ids:
+	@test -x .venv-host/bin/python || (python3 -m venv .venv-host && .venv-host/bin/pip -q install pyserial)
+	.venv-host/bin/python -I scripts/servo_ids.py $(or $(CMD),setup) $(or $(PORT),$(firstword $(wildcard /dev/cu.usbmodem* /dev/ttyACM*)))
+
+# Joint calibration, by hand and read-only: pose the limp arm at zero,
+# then turn each joint a little. It refuses an arm with torque on.
+#   make find-zero                 # print the twelve numbers, keep a record
+#   make find-zero ARGS=--write    # and put them in the profile
+#   make find-zero ARGS=--leader   # the leader arm's own block
+find-zero:
+	@test -x .venv-host/bin/python || python3 -m venv .venv-host
+	@.venv-host/bin/python -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	.venv-host/bin/python -I scripts/find_zero.py $(PORT) $(ARGS)
+
+# The arm's serial port as a TCP port on 127.0.0.1:6560, for a Mac,
+# whose Docker cannot open USB. Leave it running, then in the container:
+#   make robot TRANSPORT=tcp ENDPOINT=host.docker.internal:6560
+serial-relay:
+	@test -x .venv-host/bin/python || python3 -m venv .venv-host
+	@.venv-host/bin/python -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	.venv-host/bin/python -I scripts/serial_relay.py $(PORT) $(ARGS)
+
 fake-bus: build
 	@echo ""
 	@echo "  Simulated servo bus on 127.0.0.1:$(BUS_PORT) (inside the container)."

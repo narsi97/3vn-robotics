@@ -31,6 +31,14 @@ export function encode(id, instruction, params = []) {
 
 const u16 = (v) => [v & 0xff, (v >> 8) & 0xff];
 
+// The servo's sign-and-magnitude values, as fromSignMagnitude in
+// feetech_protocol.hpp: speed keeps its sign in bit 15, load in bit 10.
+export function signMagnitude(raw, signBit) {
+  const mask = 1 << signBit;
+  const magnitude = raw & (mask - 1);
+  return raw & mask ? -magnitude : magnitude;
+}
+
 // One packet for every servo: the same register, a value each. No servo
 // answers a broadcast, so nothing waits for a reply.
 export function syncWrite(address, length, rows) {
@@ -163,6 +171,33 @@ export class Bus {
   async positions(ids) {
     const out = {};
     for (const id of ids) out[id] = await this.position(id);
+    return out;
+  }
+
+  // Everything the servo says about itself, in ONE read of registers
+  // 56..63: position (counts), speed (counts/s), load (a share of full,
+  // -1..1), volts, degrees C, and the reply's error byte. Null if the
+  // servo did not answer. One transaction, as a position read is: the
+  // six extra bytes cost about 60 us at a megabaud.
+  async state(id) {
+    const r = await this.send(encode(id, INSTR.read, [REG.present, 8]), id);
+    if (!r || r.params.length !== 8) return null;
+    const p = r.params;
+    const position = p[0] | (p[1] << 8);
+    if (position >= this.countsPerTurn) return null;
+    return {
+      position,
+      speed: signMagnitude(p[2] | (p[3] << 8), 15),
+      load: signMagnitude(p[4] | (p[5] << 8), 10) / 1000,
+      volts: p[6] / 10,
+      celsius: p[7],
+      error: r.error,
+    };
+  }
+
+  async states(ids) {
+    const out = {};
+    for (const id of ids) out[id] = await this.state(id);
     return out;
   }
 

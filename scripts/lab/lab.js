@@ -1090,7 +1090,12 @@ async function main() {
         next.forEach((q, k) => { J[SOLVE[k]].q = q; target[SOLVE[k]] = q; });
       }
       if (blocked) {
-        gameNote = 'a joint is on its limit: the tool can go no further that way';
+        // Name the joint: "a joint" leaves the reader guessing which one to
+        // move off its limit (with the wrist keys, or another direction).
+        const k = next.findIndex((q, i) => q < J[SOLVE[i]].lower || q > J[SOLVE[i]].upper);
+        const j = J[SOLVE[k]];
+        const end = next[k] > j.upper ? j.upper : j.lower;
+        gameNote = `${SOLVE[k]} is on its limit (${fmt(end * 180 / Math.PI, 0)}°): the tool can go no further that way`;
         toolV.x = toolV.y = toolV.z = 0;
       } else {
         gameNote = '';
@@ -1103,7 +1108,10 @@ async function main() {
       wristV[w] = approach(wristV[w], Math.sign(wristWant[w]) * j.velocity * (boost ? 1 : 0.45), dt, 6, 14);
       if (!wristV[w]) continue;
       const next = clamp(j.q + wristV[w] * dt, j.lower, j.upper);
-      if (next !== j.q + wristV[w] * dt) { wristV[w] = 0; gameNote = `${name} at its limit`; }
+      if (next !== j.q + wristV[w] * dt) {
+        gameNote = `${name} at its limit, ${fmt(wristV[w] > 0 ? j.upper : j.lower, 2)} rad (the description's)`;
+        wristV[w] = 0;
+      }
       j.q = next;
       target[name] = next;
       moved = true;
@@ -1238,12 +1246,16 @@ async function main() {
                                          .getPropertyValue('--accent').trim() || '#8ab4ff');
   let hovered = null;
   let touching = new Set();
+  // Joints the build-up page (flow.js, through flowApi.highlight) has lit.
+  // While any are, they, not the selected joint, show their rings.
+  const flowLit = new Set();
   function highlight(hover) {
     if (hover !== undefined) hovered = hover;
     const lit = hovered || ARM[selected];
     const glow = accent();
     for (const name of ALL) {
-      J[name].ring.visible = name === lit && (has('teleop') || has('sliders'));
+      J[name].ring.visible = (flowLit.size ? flowLit.has(name) : name === lit) &&
+        (has('teleop') || has('sliders'));
       for (const m of J[name].ring.children) m.material.color.copy(glow);
     }
     for (const [name, meshes] of Object.entries(linkMeshes)) {
@@ -1263,10 +1275,14 @@ async function main() {
   highlight();
   onTheme = () => { highlight(); if (game) markKeys(); };  // the floor card too
 
+  // The Real camera panel's stop, set up below: closing the panel turns
+  // the camera off, so its light never stays on behind a hidden panel.
+  let stopWebcam = () => {};
   function toggle(id, on) {
     const panel = document.getElementById(id);
     if (!panel) return;
     panel.hidden = on === undefined ? !panel.hidden : !on;
+    if (id === 'p-webcam' && panel.hidden) stopWebcam();
     // A phone has room for one panel at a time: opening one closes the rest.
     if (!panel.hidden && (phone() || INLINE)) {
       for (const other of $$('.panel[id]')) if (other !== panel && !other.hidden) toggle(other.id, false);
@@ -1280,6 +1296,397 @@ async function main() {
   }
   for (const b of $$('[data-toggle]')) b.addEventListener('click', () => toggle(b.dataset.toggle));
   for (const b of $$('[data-close]')) b.addEventListener('click', () => toggle(b.dataset.close, false));
+
+  // ------------------------------------------------------------ the layout
+  // The panels start in two columns at the sides. A column's inner edge
+  // sets its width, a panel's bottom edge its height, and its outer
+  // bottom corner both. A panel dragged by its title bar comes out of its
+  // column and floats wherever it is dropped, sized by its right and
+  // bottom edges and its corner; the button in its title bar (or a
+  // double-click on it) puts it back. A double-click on a grip gives
+  // that size back. Arrow keys move a focused grip. What a person sets is
+  // kept in this browser for next time. Not on a phone, where the panels
+  // are one sheet over the bottom of the view, nor in a lesson, where the
+  // scene is a figure in the page.
+  if (!INLINE) {
+    const SIZE_KEY = '3vn-lab:layout';
+    let sizes = {};
+    try { sizes = JSON.parse(localStorage.getItem(SIZE_KEY) || '{}') || {}; } catch (e) { sizes = {}; }
+    if (!sizes.float || typeof sizes.float !== 'object') sizes.float = {};
+    const keep = () => { try { localStorage.setItem(SIZE_KEY, JSON.stringify(sizes)); } catch (e) { /* off */ } };
+    const narrow = () => window.matchMedia('(max-width: 899px)').matches;
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const COL_MIN = 240;
+    const PANEL_MIN = 90;
+    const FLOAT_W = 340;
+    const FLOAT_H = 360;
+    const FLOAT_MAX_H = 520;
+    const layer = document.createElement('div');
+    layer.className = 'lab-float';
+    lab.appendChild(layer);
+    const room = () => layer.getBoundingClientRect();
+    const colMax = () => Math.max(COL_MIN, Math.min(760, room().width * 0.48));
+    // The renderer's canvas is sized by the stage, not the panels, but
+    // the inset camera and the status line sit between them: redraw.
+    const relayout = () => { dirty = true; window.dispatchEvent(new Event('resize')); };
+
+    // Where each panel lives when it is not floating: its column, and its
+    // place in it.
+    const homes = new Map();
+    $$('.lab-col .panel[id]').forEach((panel, i) => homes.set(panel, { col: panel.parentElement, i }));
+    const floating = (panel) => panel.parentElement === layer;
+    let top = 1;
+    const raise = (panel) => { panel.style.zIndex = String(++top); };
+
+    // A floating panel's box, kept inside the view: its title bar can
+    // always be reached. Only what is drawn is clamped, not what is kept,
+    // so a window made smaller and then larger again gets its layout back.
+    function fit(f) {
+      const r = room();
+      const w = clamp(f.w, COL_MIN, Math.max(COL_MIN, r.width - 8));
+      const h = clamp(f.h, PANEL_MIN, Math.max(PANEL_MIN, r.height - 8));
+      return { x: clamp(f.x, 0, Math.max(0, r.width - w)), y: clamp(f.y, 0, Math.max(0, r.height - h)), w, h };
+    }
+    // A set height is the most a panel takes, never more than its
+    // content needs: a short panel stays short, with no empty space under
+    // it, and grows again (up to that height) when its content does.
+    function draw(panel) {
+      const b = fit(sizes.float[panel.id]);
+      Object.assign(panel.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: '',
+                                   maxHeight: `${b.h}px`, flex: '' });
+    }
+    // How tall a panel would be with nothing cut off: its title bar and
+    // the whole of its body.
+    const natural = (panel) => [...panel.children]
+      .filter((c) => !c.classList.contains('panel-grip'))
+      .reduce((sum, c) => sum + (c.classList.contains('body') ? c.scrollHeight : c.offsetHeight), 2);
+
+    function apply() {
+      for (const [panel, home] of homes) {
+        const f = sizes.float[panel.id];
+        const want = !narrow() && f && [f.x, f.y, f.w, f.h].every(Number.isFinite);
+        if (want) {
+          if (!floating(panel)) { layer.appendChild(panel); raise(panel); }
+          draw(panel);
+        } else if (floating(panel)) {
+          const next = [...homes].find(([p, h]) => h.col === home.col && h.i > home.i && p.parentElement === home.col);
+          home.col.insertBefore(panel, next ? next[0] : null);
+          Object.assign(panel.style, { left: '', top: '', width: '', height: '', maxHeight: '', zIndex: '' });
+        }
+      }
+      for (const col of $$('.lab-col')) {
+        const side = col.classList.contains('left') ? 'left' : 'right';
+        const w = sizes[`col-${side}`];
+        col.style.width = !narrow() && Number.isFinite(w) ? `${clamp(w, COL_MIN, colMax())}px` : '';
+        const panels = $$('.panel[id]', col);
+        const isSet = (p) => !narrow() && Number.isFinite(sizes[`panel-${p.id}`]);
+        const any = panels.some(isSet);
+        for (const panel of panels) {
+          // A set height is a cap, as for a floating panel: the panel takes
+          // what its content needs, up to it. A column too short for every
+          // panel still shrinks them, rather than pushing the last ones off
+          // the bottom of the view; beside a set one, the others give up
+          // their room first (the larger shrink), so making one panel
+          // taller takes the room from them, not from it.
+          panel.style.flex = isSet(panel) ? '0 1 auto' : any ? '0 100 auto' : '';
+          panel.style.maxHeight = isSet(panel) ? `${Math.max(PANEL_MIN, sizes[`panel-${panel.id}`])}px` : '';
+        }
+      }
+    }
+
+    // A drag: `begin(e)` reads where things start (or says no with
+    // false), `move(state, dx, dy)` follows the pointer, and `end(state)`
+    // tidies up. `slop` pixels of travel first, so a click stays a click.
+    function drag(el, look, { begin, move, end = () => {}, slop = 0 }) {
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || narrow()) return;
+        const state = begin(e);
+        if (state === false) return;
+        e.preventDefault();
+        try { el.setPointerCapture(e.pointerId); } catch (err) { /* a pointer already gone */ }
+        const x0 = e.clientX;
+        const y0 = e.clientY;
+        let going = slop === 0;
+        const follow = (ev) => {
+          if (ev.pointerId !== e.pointerId) return;
+          const dx = ev.clientX - x0;
+          const dy = ev.clientY - y0;
+          if (!going && Math.hypot(dx, dy) < slop) return;
+          going = true;
+          el.classList.add('dragging');
+          document.body.classList.add(look);
+          move(state, dx, dy);
+        };
+        // On the window, not the element: a panel pulled out of its column
+        // moves in the page, which ends the element's pointer capture.
+        const up = (ev) => {
+          if (ev.pointerId !== e.pointerId) return;
+          window.removeEventListener('pointermove', follow);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+          el.classList.remove('dragging');
+          document.body.classList.remove(look);
+          if (going) { end(state); keep(); relayout(); }
+        };
+        window.addEventListener('pointermove', follow);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+      });
+    }
+
+    // A size grip: dragged, double-clicked to reset, or moved with the
+    // arrow keys (Shift for bigger steps) on the axes it has.
+    function grip(el, axes, label, { begin, set, reset }) {
+      el.setAttribute('role', 'separator');
+      if (axes !== 'xy') el.setAttribute('aria-orientation', axes === 'x' ? 'vertical' : 'horizontal');
+      el.setAttribute('aria-label', label);
+      el.title = `${label}: drag, or double-click to reset`;
+      el.tabIndex = 0;
+      const look = { x: 'resizing-x', y: 'resizing-y' }[axes]
+        || (el.classList.contains('sw') ? 'resizing-sw' : 'resizing-se');
+      drag(el, look, { begin, move: set });
+      el.addEventListener('dblclick', () => { reset(); keep(); apply(); relayout(); });
+      el.addEventListener('keydown', (e) => {
+        const step = e.shiftKey ? 60 : 20;
+        const x = axes.includes('x') ? { ArrowLeft: -1, ArrowRight: 1 }[e.key] || 0 : 0;
+        const y = axes.includes('y') ? { ArrowUp: -1, ArrowDown: 1 }[e.key] || 0 : 0;
+        if (!x && !y) return;
+        e.preventDefault();
+        e.stopPropagation();   // the lab's own keys (arrows jog the arm) stay out of it
+        set(begin(), x * step, y * step);
+        keep();
+        relayout();
+      });
+    }
+
+    for (const col of $$('.lab-col')) {
+      const side = col.classList.contains('left') ? 'left' : 'right';
+      // The right column grows as its left edge is dragged left.
+      const sign = side === 'left' ? 1 : -1;
+      const g = document.createElement('div');
+      g.className = `col-grip ${side}`;
+      col.appendChild(g);
+      grip(g, 'x', `Width of the ${side} panels`, {
+        begin: () => col.getBoundingClientRect().width,
+        set: (w0, dx) => { sizes[`col-${side}`] = Math.round(clamp(w0 + sign * dx, COL_MIN, colMax())); apply(); },
+        reset: () => { delete sizes[`col-${side}`]; },
+      });
+    }
+
+    for (const [panel, home] of homes) {
+      const name = ((panel.querySelector('header h2, header h3') || {}).textContent || panel.id).trim();
+      const side = home.col.classList.contains('left') ? 'left' : 'right';
+      const sign = side === 'left' ? 1 : -1;
+      const begin = () => ({
+        float: floating(panel),
+        box: panel.getBoundingClientRect(),
+        col: home.col.getBoundingClientRect(),
+        f: { ...(sizes.float[panel.id] || {}) },
+      });
+      // Each grip sizes a floating panel's own box, or, in a column, the
+      // panel's height and (a corner) the column's width.
+      const set = (axes) => (s, dx, dy) => {
+        if (s.float) {
+          const f = sizes.float[panel.id];
+          if (axes.includes('x')) f.w = Math.round(fit({ ...s.f, w: s.box.width + dx }).w);
+          if (axes.includes('y')) {
+            f.h = Math.round(Math.min(natural(panel), fit({ ...s.f, h: s.box.height + dy }).h));
+          }
+          draw(panel);
+          return;
+        }
+        if (axes.includes('y')) {
+          sizes[`panel-${panel.id}`] = Math.round(clamp(s.box.height + dy, PANEL_MIN,
+                                                        Math.min(s.col.height, natural(panel))));
+        }
+        if (axes.includes('x')) {
+          sizes[`col-${side}`] = Math.round(clamp(s.col.width + sign * dx, COL_MIN, colMax()));
+        }
+        apply();
+      };
+      const reset = (axes) => () => {
+        if (floating(panel)) {
+          const f = sizes.float[panel.id];
+          if (axes.includes('x')) f.w = FLOAT_W;
+          if (axes.includes('y')) f.h = FLOAT_H;
+          return;
+        }
+        if (axes.includes('y')) delete sizes[`panel-${panel.id}`];
+        if (axes.includes('x')) delete sizes[`col-${side}`];
+      };
+      for (const [cls, axes, what] of [['s', 'y', 'Height'], ['e', 'x', 'Width'],
+                                       ['se', 'xy', 'Size'], ['sw', 'xy', 'Size']]) {
+        const g = document.createElement('div');
+        g.className = `panel-grip ${cls}`;
+        panel.appendChild(g);
+        grip(g, axes, `${what} of ${name}`, { begin, set: set(axes), reset: reset(axes) });
+      }
+
+      // The title bar: drag it to float the panel, or to move it.
+      const header = panel.querySelector(':scope > header');
+      if (!header) continue;
+      header.title = 'Drag to move this panel anywhere';
+      const dock = document.createElement('button');
+      dock.className = 'dock';
+      dock.type = 'button';
+      dock.setAttribute('aria-label', `Put ${name} back in the side bar`);
+      dock.title = 'Put back in the side bar';
+      dock.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/>'
+        + `<path d="${side === 'left' ? 'M9 4v16' : 'M15 4v16'}"/></svg>`;
+      const x = header.querySelector('.x');
+      header.insertBefore(dock, x || null);
+      const putBack = () => { delete sizes.float[panel.id]; apply(); keep(); relayout(); };
+      dock.addEventListener('click', putBack);
+      header.addEventListener('dblclick', (e) => { if (floating(panel) && !e.target.closest('button')) putBack(); });
+      panel.addEventListener('pointerdown', () => { if (floating(panel)) raise(panel); });
+      drag(header, 'moving', {
+        slop: 4,
+        begin: (e) => {
+          if (e.target.closest('button, a, input, select')) return false;
+          const r = room();
+          const b = panel.getBoundingClientRect();
+          return { r, b, was: floating(panel) };
+        },
+        move: (s, dx, dy) => {
+          if (!floating(panel)) {
+            // Out of the column at the width it had there; a panel that
+            // filled the column's height comes out shorter, so it does not
+            // cover the view top to bottom (its bottom edge makes it taller).
+            sizes.float[panel.id] = { x: s.b.left - s.r.left, y: s.b.top - s.r.top,
+                                      w: Math.round(s.b.width), h: Math.round(Math.min(s.b.height, FLOAT_MAX_H)) };
+            apply();
+          }
+          const f = sizes.float[panel.id];
+          const b = fit({ ...f, x: s.b.left - s.r.left + dx, y: s.b.top - s.r.top + dy });
+          f.x = Math.round(b.x);
+          f.y = Math.round(b.y);
+          draw(panel);
+        },
+      });
+    }
+    apply();
+    window.matchMedia('(max-width: 899px)').addEventListener('change', apply);
+    // A smaller window keeps every floating panel inside it.
+    window.addEventListener('resize', () => { for (const panel of homes.keys()) if (floating(panel)) draw(panel); });
+
+    // The tool bar folds to one button, so it stops covering the arm.
+    const fold = $('[data-fold]');
+    if (fold) {
+      const bar = fold.closest('.lab-dock');
+      const setFold = (on) => {
+        bar.classList.toggle('folded', on);
+        lab.classList.toggle('dock-folded', on);
+        fold.setAttribute('aria-expanded', String(!on));
+        const words = on ? 'Show the tool bar' : 'Hide the tool bar';
+        fold.setAttribute('aria-label', words);
+        fold.title = words;
+      };
+      setFold(sizes.folded === true);
+      fold.addEventListener('click', () => {
+        sizes.folded = !bar.classList.contains('folded');
+        setFold(sizes.folded);
+        keep();
+        relayout();
+      });
+    }
+  }
+
+  // ------------------------------------------------------------ a real camera
+  // Whatever camera the student has -- the laptop's own, a phone (an
+  // iPhone appears here through Continuity Camera), a USB webcam -- shown
+  // in the page, beside the sim's overhead camera. The picture never
+  // leaves the page: nothing is sent, stored or recorded. Getting frames
+  // into ROS is the host tools' job (make camera-send), because a page
+  // cannot reach the container. 640 x 480 is asked for because it is what
+  // the profile's camera and its calibration are sized for.
+  const webcamBody = $('#webcam-body');
+  if (webcamBody) {
+    const ok = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && window.isSecureContext;
+    webcamBody.innerHTML =
+      '<p class="sub">Your laptop\'s camera, a phone\'s, or a USB webcam: whatever you have. The picture ' +
+      'stays in this page; nothing is sent or recorded.</p>' +
+      (ok ? '' : '<p class="sub">This browser cannot open a camera here: it needs a current browser, over HTTPS ' +
+        'or on localhost.</p>') +
+      '<div class="arm-buttons"><select id="cam-pick" aria-label="Which camera"></select>' +
+      `<button class="chip" id="cam-start"${ok ? '' : ' disabled'}>Start</button>` +
+      '<button class="chip" id="cam-stop" hidden>Stop</button></div>' +
+      '<video id="cam-video" class="webcam" playsinline muted hidden></video>' +
+      '<p class="sub" id="cam-state" role="status"></p>';
+    const q = (id) => webcamBody.querySelector(`#${id}`);
+    const pick = q('cam-pick');
+    const video = q('cam-video');
+    let stream = null;
+    let starting = 0;          // which start is current: a later one wins
+    const tell = (text) => { q('cam-state').textContent = text; };
+    // Labels are empty until the person has allowed a camera once, so
+    // the list starts as "Camera 1, 2..." and gains names after Start.
+    async function list() {
+      if (!ok || !navigator.mediaDevices.enumerateDevices) return;
+      const keep = pick.value;
+      const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      pick.innerHTML = cams.length
+        ? cams.map((d, i) => `<option value="${escHTML(d.deviceId)}">${escHTML(d.label || `Camera ${i + 1}`)}</option>`).join('')
+        : '<option value="">No camera found</option>';
+      if (cams.some((d) => d.deviceId === keep)) pick.value = keep;
+    }
+    function paintCam() {
+      q('cam-start').hidden = !!stream;
+      q('cam-stop').hidden = !stream;
+      video.hidden = !stream;
+    }
+    stopWebcam = () => {
+      starting += 1;           // a start still waiting on the browser is dropped
+      if (stream) for (const track of stream.getTracks()) track.stop();
+      stream = null;
+      video.srcObject = null;
+      paintCam();
+    };
+    async function start() {
+      const mine = ++starting;
+      if (stream) { for (const track of stream.getTracks()) track.stop(); stream = null; }
+      tell('Asking for the camera…');
+      try {
+        const got = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { ...(pick.value ? { deviceId: { exact: pick.value } } : {}),
+                   width: { ideal: 640 }, height: { ideal: 480 } },
+        });
+        // Stopped, closed or restarted while the browser was asking.
+        if (mine !== starting) { for (const track of got.getTracks()) track.stop(); return; }
+        stream = got;
+        video.srcObject = stream;
+        await video.play().catch(() => {});
+        const track = stream.getVideoTracks()[0];
+        const s = track ? track.getSettings() : {};
+        await list();
+        if (s.deviceId) pick.value = s.deviceId;
+        tell(`${track ? track.label : 'Camera'} · ${s.width || '?'} x ${s.height || '?'}` +
+             (s.width && s.height && (s.width !== 640 || s.height !== 480)
+               ? '. Not 640 x 480: a calibration made at 640 x 480 does not apply to this picture.' : ''));
+        if (track) track.addEventListener('ended', () => { if (stream === got) { stopWebcam(); tell('The camera went away.'); } });
+      } catch (error) {
+        if (mine !== starting) return;
+        const why = {
+          NotAllowedError: 'The browser was not allowed the camera. Allow it from the camera icon in the address ' +
+            'bar; on a Mac the browser itself also needs System Settings, Privacy & Security, Camera.',
+          NotFoundError: 'No camera found. Plug one in, or turn on the phone\'s camera link, then Start.',
+          NotReadableError: 'The camera is there but would not start: another app may be holding it.',
+          OverconstrainedError: 'That camera is gone. Pick another.',
+        }[error && error.name];
+        tell(why || `The camera did not start: ${error && error.message ? error.message : error}`);
+      } finally {
+        if (mine === starting) paintCam();
+      }
+    }
+    q('cam-start').addEventListener('click', start);
+    q('cam-stop').addEventListener('click', () => { stopWebcam(); tell('Stopped.'); });
+    pick.addEventListener('change', () => { if (stream) start(); });
+    if (ok && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', list);
+    // Leaving the page turns it off; the panel's close button does too.
+    window.addEventListener('pagehide', () => stopWebcam());
+    list();
+    paintCam();
+  }
   // A phone has room for one panel: start with the task, or the joints.
   if (phone() && !INLINE) {
     toggle(new URLSearchParams(location.search).get('task') ? 'p-joints' : 'p-tasks', false);
@@ -1697,6 +2104,69 @@ async function main() {
     // Taking the controls back stops it (command(), below, calls this).
     takeBack = () => stopPolicy('you took the controls');
 
+    // The plan the policy would follow for the next block, for the build-up
+    // page, WITHOUT running it. The policy plans one waypoint at a time as
+    // it goes, so there is no whole plan to read out; this solves the same
+    // waypoints it would (above the block, down on it, the lift, over the
+    // tray, down into it, the release), with the same solver, and joins
+    // them with straight lines in joint space. That is a SAMPLING of the
+    // planned waypoints, not the quintic path the controller would
+    // really draw between them, and it says so wherever it is shown.
+    //
+    // Returns n arrays of targets, in the order of flowApi.joints() (the
+    // arm's joints, then the gripper): the n points are evenly spaced along
+    // the path, measured by the largest joint's travel (what limits a move
+    // at its speed limit), and the first is one step AHEAD of where the arm
+    // is, because an action is where to go next, not where it is. Null
+    // when every block is already where the prompt says, or a waypoint is
+    // out of the arm's reach. The pose is left as it was found.
+    function planAhead(n) {
+      if (!(n >= 1)) return null;
+      const from = tool.getWorldPosition(new THREE.Vector3());
+      const todo = targeted().filter((b) => trayUnder(b.getWorldPosition(where)) !== want[b.userData.colour])
+        .sort((a, b) => a.getWorldPosition(new THREE.Vector3()).distanceTo(from) -
+                        b.getWorldPosition(new THREE.Vector3()).distanceTo(from));
+      if (!todo.length) return null;
+      const b = todo[0];
+      const at = b.getWorldPosition(new THREE.Vector3());
+      const g = trays[want[b.userData.colour]];
+      // The first drop of a fresh run: spots[0], as runPolicy's `filled` starts.
+      const drop = new THREE.Vector3(-0.22 * tray.d, 0, 0);
+      g.localToWorld(drop);
+      const waypoints = [
+        [new THREE.Vector3(at.x, at.y, at.z + 0.05 * SCALE), model.gripper.open],
+        [new THREE.Vector3(at.x, at.y, at.z + 0.1 * side), model.gripper.open],
+        [new THREE.Vector3(at.x, at.y, at.z + 0.1 * side), model.gripper.closed],
+        [new THREE.Vector3(at.x, at.y, at.z + 0.05 * SCALE), model.gripper.closed],
+        [new THREE.Vector3(drop.x, drop.y, 0.1 * SCALE), model.gripper.closed],
+        [new THREE.Vector3(drop.x, drop.y, 0.06 * SCALE), model.gripper.closed],
+        [new THREE.Vector3(drop.x, drop.y, 0.06 * SCALE), model.gripper.open],
+      ];
+      const keys = [[...ARM.map((name) => J[name].q), model.gripper.open]];
+      for (const [point, jaw] of waypoints) {
+        const goal = solveFor(point);
+        if (!goal) return null;
+        keys.push([...ARM.map((name) => goal[name]), jaw]);
+      }
+      // Cumulative distance along the keys, by the largest joint's travel.
+      const along = [0];
+      for (let i = 1; i < keys.length; i += 1) {
+        along.push(along[i - 1] + Math.max(...keys[i].map((v, k) => Math.abs(v - keys[i - 1][k]))));
+      }
+      const total = along[along.length - 1];
+      if (!(total > 0)) return null;
+      const out = [];
+      for (let i = 0; i < n; i += 1) {
+        const s = (total * (i + 1)) / n;
+        let k = 1;
+        while (k < along.length - 1 && along[k] < s) k += 1;
+        const span = along[k] - along[k - 1];
+        const f = span > 0 ? (s - along[k - 1]) / span : 1;
+        out.push(keys[k].map((v, j) => keys[k - 1][j] + f * (v - keys[k - 1][j])));
+      }
+      return out;
+    }
+
     function update() {
       const c = shut();
       if (c < 0.35) opened = true;
@@ -1725,7 +2195,7 @@ async function main() {
     }
     reset();
     show();
-    return { update, show, blocks, trays, reset };
+    return { update, show, blocks, trays, reset, plan: planAhead };
   }
 
   let overhead = null;
@@ -1734,14 +2204,43 @@ async function main() {
   let cameraLabel = null;
   const cameraButton = $('[data-camera]');
   if (has('camera')) {
-    overhead = new THREE.PerspectiveCamera(58, 4 / 3, 0.05 * SCALE, 1.7 * REACH);
-    // Over the work area in front of the arm, looking straight down, with
-    // the arm's forward at the top of its picture.
-    const over = new THREE.Vector3(homeBase.x + FORWARD.x * 0.5 * REACH,
-                                   homeBase.y + FORWARD.y * 0.5 * REACH, 0);
-    overhead.position.set(over.x, over.y, 1.6 * REACH);
-    overhead.up.set(FORWARD.x, FORWARD.y, 0);
-    overhead.lookAt(over);
+    const cam = model.camera;
+    // The profile's camera is the one source for where the overhead camera
+    // is and what it sees, because the simulator's camera is built from
+    // the same block: the two pictures match by construction. The pose is
+    // in the parent link's frame (ROS: x forward, y left, z up), and ROS
+    // rpy is extrinsic roll, pitch, yaw, which is three.js's 'ZYX'.
+    // A three.js camera looks along its own -Z with +Y up; a ROS camera
+    // link looks along +X with +Z up, so the matrix below turns one into
+    // the other. Near and far stay the lab's own, sized from the arm.
+    if (cam && links[cam.parent]) {
+      const aspect = cam.width / cam.height;
+      const vfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.hfov_deg) / 2) / aspect);
+      overhead = new THREE.PerspectiveCamera(THREE.MathUtils.radToDeg(vfov), aspect,
+                                             0.05 * SCALE, 1.7 * REACH);
+      links[cam.parent].updateWorldMatrix(true, false);
+      const inLink = new THREE.Matrix4().compose(
+        new THREE.Vector3(...cam.xyz),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(...cam.rpy, 'ZYX')),
+        new THREE.Vector3(1, 1, 1));
+      const rosToThree = new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0));
+      overhead.matrixAutoUpdate = false;
+      overhead.matrix.copy(links[cam.parent].matrixWorld).multiply(inLink).multiply(rosToThree);
+      overhead.matrix.decompose(overhead.position, overhead.quaternion, overhead.scale);
+      overhead.matrixAutoUpdate = true;
+    } else {
+      // Fallback for a profile with no camera block: a pose computed from
+      // the arm. Over the work area in front of it, looking straight down,
+      // with the arm's forward at the top of its picture. (For the SO-101
+      // this agrees with its profile's block to a millimetre.)
+      overhead = new THREE.PerspectiveCamera(58, 4 / 3, 0.05 * SCALE, 1.7 * REACH);
+      const over = new THREE.Vector3(homeBase.x + FORWARD.x * 0.5 * REACH,
+                                     homeBase.y + FORWARD.y * 0.5 * REACH, 0);
+      overhead.position.set(over.x, over.y, 1.6 * REACH);
+      overhead.up.set(FORWARD.x, FORWARD.y, 0);
+      overhead.lookAt(over);
+    }
     overhead.updateMatrixWorld(true);
     overheadHelper = new THREE.CameraHelper(overhead);
     // Its frustum, quietly: where it looks, not a second thing to look at.
@@ -1755,6 +2254,57 @@ async function main() {
     cameraLabel.setAttribute('aria-hidden', 'true');
     cameraLabel.textContent = 'overhead camera';
     host.parentElement.appendChild(cameraLabel);
+    if (!INLINE) {
+      // Its frame is the handle: drag it to move the picture, drag the
+      // corner to size it (it keeps the camera's 4:3), double-click to
+      // put it back at the top of the view.
+      cameraLabel.classList.add('movable');
+      cameraLabel.title = 'Drag to move the overhead camera\'s picture; drag its corner to size it; double-click to put it back';
+      const corner = document.createElement('div');
+      corner.className = 'cam-size';
+      cameraLabel.appendChild(corner);
+      const saveInset = () => { try { localStorage.setItem(INSET_KEY, JSON.stringify(insetAt)); } catch (e) { /* off */ } };
+      cameraLabel.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || phone()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const sizing = e.target === corner;
+        const b = insetBox();
+        const h = host.clientHeight;
+        const start = { x: b.x, y: h - b.y - b.h, w: b.w };
+        const x0 = e.clientX;
+        const y0 = e.clientY;
+        document.body.classList.add(sizing ? 'resizing-se' : 'moving');
+        const follow = (ev) => {
+          if (ev.pointerId !== e.pointerId) return;
+          const dx = ev.clientX - x0;
+          const dy = ev.clientY - y0;
+          // The corner follows the pointer on whichever axis moved more.
+          insetAt = sizing
+            ? { ...start, w: Math.max(INSET_MIN, start.w + Math.max(dx, (dy * 4) / 3)) }
+            : { ...start, x: start.x + dx, y: start.y + dy };
+          const fit = insetBox();
+          insetAt = { x: fit.x, y: host.clientHeight - fit.y - fit.h, w: fit.w };
+          dirty = true;
+        };
+        const up = (ev) => {
+          if (ev.pointerId !== e.pointerId) return;
+          window.removeEventListener('pointermove', follow);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+          document.body.classList.remove('resizing-se', 'moving');
+          if (insetAt) saveInset();
+        };
+        window.addEventListener('pointermove', follow);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+      });
+      cameraLabel.addEventListener('dblclick', () => {
+        insetAt = null;
+        try { localStorage.removeItem(INSET_KEY); } catch (e) { /* off */ }
+        dirty = true;
+      });
+    }
     // On in a lesson, where the world is the point; off on the Lab page,
     // where its picture would sit over the arm. The button turns it on.
     cameraOn = INLINE;
@@ -1770,9 +2320,29 @@ async function main() {
   // Where the inset goes, in CSS pixels from the bottom left, as three.js
   // counts: top right in a lesson; top centre on the Lab page, where
   // the panels own the sides.
+  // On the Lab page the person can move it (drag its frame) and size it
+  // (drag its corner), and this browser keeps where they put it:
+  // `insetAt` is its top left from the view's top left, and its width.
+  const INSET_KEY = '3vn-lab:inset';
+  let insetAt = null;
+  if (!INLINE) {
+    try {
+      const got = JSON.parse(localStorage.getItem(INSET_KEY) || 'null');
+      if (got && [got.x, got.y, got.w].every(Number.isFinite)) insetAt = got;
+    } catch (e) { insetAt = null; }
+  }
+  const INSET_MIN = 112;
   function insetBox() {
     const w = host.clientWidth;
     const h = host.clientHeight;
+    if (insetAt && !phone()) {
+      // Kept inside the view, as drawn; what is kept stays as it was set.
+      const iw = Math.round(Math.min(Math.max(INSET_MIN, insetAt.w), Math.max(INSET_MIN, w - 8, 0), 720));
+      const ih = Math.round((iw * 3) / 4);
+      const left = Math.round(Math.min(Math.max(0, insetAt.x), Math.max(0, w - iw)));
+      const topY = Math.round(Math.min(Math.max(0, insetAt.y), Math.max(0, h - ih)));
+      return { x: left, y: h - topY - ih, w: iw, h: ih };
+    }
     const iw = Math.round(Math.max(w < 600 ? 112 : 150, Math.min(320, w * (INLINE ? 0.3 : 0.22))));
     const ih = Math.round((iw * 3) / 4);
     // In a lesson, top right: the bench and what is on it are low in the
@@ -2265,6 +2835,58 @@ async function main() {
     const SLOW = 0.5;          // rad/s: the first motions are small and slow
     const BEHIND = 0.25;       // rad between goal and arm before it is a fault ...
     const BEHIND_FOR = 600;    // ... for this long, in ms
+    // A jaw that stops short while closing has closed on something: a
+    // grasp, not a fault. Its goal is kept this far past where it stopped,
+    // so it squeezes with a bounded push instead of the whole gap.
+    // provenance: estimated (about 78 counts on an STS3215), not measured.
+    const SQUEEZE = 0.12;      // rad, under BEHIND
+    const CLOSING = Math.sign(model.gripper.closed - model.gripper.open) || -1;
+    let gripping = false;
+    const capped = new Set();  // joints already told they stop at the encoder's end
+    let squeeze = SQUEEZE;     // eased off while the jaw works too hard
+    // What the servos say about themselves, and the profile's rules for
+    // when that stops the arm (servos.<model>.watch). A rule the profile
+    // leaves out is not checked.
+    const W = model.watch || {};
+    let lastStates = {};
+    let supplyAtArm = null;    // volts, the lowest servo's, when armed
+    let sagged = 0;            // cycles in a row under the sag line
+    let loadSince = {};
+    const nameOf = (id) => named.find((n) => model.servos[n].id === id);
+    const lowest = (states) => Math.min(...ids.map((id) => (states[id] ? states[id].volts : Infinity)));
+    const hottest = (states) => ids.reduce((a, id) => (states[id] && (!a || states[id].celsius > a.celsius)
+      ? { id, celsius: states[id].celsius } : a), null);
+    // Why the arm must stop, from one read of every servo, or null. A
+    // single low reading is not a brownout (a reply can be read mid-dip):
+    // two cycles in a row are.
+    function unwell(states, now) {
+      const hot = hottest(states);
+      if (Number.isFinite(W.temperature_c) && hot && hot.celsius >= W.temperature_c) {
+        return `${nameOf(hot.id)} is at ${hot.celsius} °C (the line is ${W.temperature_c} °C): let it cool`;
+      }
+      const v = lowest(states);
+      if (Number.isFinite(W.supply_sag) && supplyAtArm && Number.isFinite(v) && v < supplyAtArm * (1 - W.supply_sag)) {
+        sagged += 1;
+        if (sagged >= 2) {
+          return `the supply fell to ${v.toFixed(1)} V from ${supplyAtArm.toFixed(1)} V at arming: ` +
+                 'it cannot keep up with the motors (a brownout resets servos limp)';
+        }
+      } else {
+        sagged = 0;
+      }
+      if (Number.isFinite(W.load) && Number.isFinite(W.load_for_s)) {
+        for (const n of named) {
+          const st = states[model.servos[n].id];
+          if (n === GRIP || !st || Math.abs(st.load) <= W.load) { delete loadSince[n]; continue; }
+          loadSince[n] = loadSince[n] || now;
+          if (now - loadSince[n] > W.load_for_s * 1000) {
+            return `${n} has worked at ${Math.round(Math.abs(st.load) * 100)}% of its torque for ` +
+                   `${W.load_for_s} s: it is pushing against something, or carrying too much`;
+          }
+        }
+      }
+      return null;
+    }
     const CAL_KEY = `3vn-lab:calibration:${model.profile}`;
     const named = ALL.filter((n) => model.servos[n]);
     const ids = named.map((n) => model.servos[n].id);
@@ -2299,6 +2921,50 @@ async function main() {
     const toCount = (n, rad) => clamp(Math.round(calOf(n).zero_count + (calOf(n).direction * rad) / per),
                                       0, model.counts_per_turn - 1);
     const saveCal = () => { try { localStorage.setItem(CAL_KEY, JSON.stringify(cal)); } catch (e) { /* off */ } };
+    // The profile's own numbers, when its `calibration:` block says they
+    // were measured on an arm (make find-zero, or this panel, written
+    // into the profile). Then they are offered as a calibration, on a
+    // press -- never taken silently: which numbers drive the arm is the
+    // person's choice, and this browser may have measured another arm.
+    // Checked as strictly as storage is: a measured label on numbers a
+    // servo cannot have is not a calibration.
+    const profileCal = model.calibration && model.calibration.provenance === 'measured' &&
+      named.every((n) => isCount(model.servos[n].zero_count) && isDir(model.servos[n].direction))
+      ? model.calibration : null;
+    // Joints whose numbers in this browser differ from the profile's.
+    const unlikeProfile = () => (profileCal && cal && cal.joints
+      ? named.filter((n) => !cal.joints[n] || cal.joints[n].zero_count !== model.servos[n].zero_count ||
+          cal.joints[n].direction !== model.servos[n].direction)
+      : []);
+    // Where a joint can really be sent: inside the URDF's limits AND inside
+    // the one turn its servo's encoder counts. A zero recorded far from
+    // mid-travel leaves less than the URDF's range on one side; a goal past
+    // the encoder's end is clamped there by toCount while `sent` went on,
+    // and the gap read as a blocked joint and held the arm. EDGE counts are
+    // kept clear of the ends, where a reading can wrap to the other end.
+    const EDGE = 16;
+    // Arming or armed: the calibration and the gate's inputs stay as they
+    // were when the Arm press was approved.
+    const busy = () => armed || arming;
+    // Joints the calibration in use reads outside where they may be sent.
+    // Arming starts from where the arm is, clamped into its limits, so a
+    // joint read outside them would be driven to the limit at once, faster
+    // than SLOW: what numbers from another arm (a horn a tooth round) or a
+    // wrong zero look like. REACH_SLACK covers a jaw squeezed a little past
+    // closed, which upstream's -10 degrees of slack allows for.
+    const REACH_SLACK = 0.05;   // rad
+    const outOfReach = () => named.filter((n) => {
+      const c = lastCounts[model.servos[n].id];
+      if (!Number.isFinite(c)) return false;
+      const [lo, hi] = reach(n);
+      const q = toRad(n, c);
+      return q < lo - REACH_SLACK || q > hi + REACH_SLACK;
+    });
+    function reach(n) {
+      const a = toRad(n, EDGE);
+      const b = toRad(n, model.counts_per_turn - 1 - EDGE);
+      return [Math.max(J[n].lower, Math.min(a, b)), Math.min(J[n].upper, Math.max(a, b))];
+    }
 
     const supported = 'serial' in navigator && window.isSecureContext;
     armBody.innerHTML =
@@ -2307,19 +2973,25 @@ async function main() {
         'computer, over HTTPS or on localhost. Everything else on this page works without it.</p>') +
       `<div class="arm-buttons"><button class="chip" id="arm-connect"${supported ? '' : ' disabled'}>Connect…</button>` +
       '<button class="chip" id="arm-disconnect" hidden>Disconnect</button></div>' +
-      '<table class="arm-table"><thead><tr><th>joint</th><th>id</th><th>count</th><th>rad</th>' +
+      '<p class="sub arm-health" id="arm-health"></p>' +
+      '<div class="arm-scroll"><table class="arm-table"><thead><tr><th>joint</th><th>id</th><th>count</th><th>rad</th>' +
+      '<th title="Share of the servo\'s full torque">load</th><th>°C</th>' +
       '<th>zero</th><th>dir</th></tr></thead><tbody>' +
       named.map((n) => `<tr data-arm="${escHTML(n)}"><td>${escHTML(n)}</td><td>${model.servos[n].id}</td>` +
-        '<td class="c">–</td><td class="r">–</td><td class="z"></td>' +
+        '<td class="c">–</td><td class="r">–</td><td class="l">–</td><td class="t">–</td><td class="z"></td>' +
         `<td><button class="tiny" data-dir="${escHTML(n)}" disabled title="Check which way is positive">±?</button></td></tr>`).join('') +
-      '</tbody></table>' +
+      '</tbody></table></div>' +
       '<p class="arm-step">1 · Calibrate, with the arm limp</p>' +
       '<p class="sub">Hold the arm in the zero pose -- the sim at <b>home</b>, jaw closed: upper arm ' +
       'vertical, forearm and wrist level -- and press <b>Record zero</b>. Then, for each joint, press its ' +
       '<b>±?</b> and move that joint by hand a little the way its ring\'s arrow points (turn on ' +
       '<b>Frames</b> to see the arrows): the page reads which way the count went.</p>' +
       '<div class="arm-buttons"><button class="chip" id="arm-zero" disabled>Record zero</button>' +
-      '<button class="chip" id="arm-forget" disabled>Forget calibration</button></div>' +
+      '<button class="chip" id="arm-forget" disabled>Forget calibration</button>' +
+      (profileCal
+        ? `<button class="chip" id="arm-use-profile" disabled>Use the profile's (measured ${escHTML(profileCal.date)})</button>`
+        : '') +
+      '</div>' +
       '<p class="sub" id="arm-cal"></p>' +
       '<details><summary>For the profile</summary><p class="sub">Measured numbers belong in the ' +
       'profile, never in code: these lines replace the <code>joints:</code> block\'s.</p>' +
@@ -2331,6 +3003,7 @@ async function main() {
       '<div class="arm-buttons"><input id="arm-word" aria-label="Type MOVE to arm" autocomplete="off" ' +
       'spellcheck="false" placeholder="MOVE" maxlength="8"><button class="chip" id="arm-arm" disabled>Arm</button>' +
       '<button class="chip arm-hold" id="arm-hold" disabled>Hold (Esc)</button></div>' +
+      '<p class="sub" id="arm-why"></p>' +
       '<div class="arm-buttons"><button class="chip" id="arm-release" disabled>Release torque</button></div>';
     const live = document.createElement('div');
     live.className = 'arm-live';
@@ -2347,40 +3020,104 @@ async function main() {
     // The gate, as one test. paint() uses it to enable the Arm button and
     // the click handler checks it again, so the button's disabled
     // attribute is a display of the gate, not the gate itself.
-    const mayArm = () => !!(bus && !armed && measured() &&
-      ids.every((id) => Number.isFinite(lastCounts[id])) && el('arm-word').value.trim() === 'MOVE');
+    const mayArm = () => !!(bus && !armed && measured() && !watching &&
+      ids.every((id) => Number.isFinite(lastCounts[id])) && !outOfReach().length &&
+      el('arm-word').value.trim() === 'MOVE');
+    // What still stands between the reader and the Arm button, in the
+    // order they will meet it: the same tests as mayArm(), said in words.
+    function armLock() {
+      if (!bus) return 'connect first';
+      const zeroless = named.filter((n) => !(cal && cal.joints && cal.joints[n] && isCount(cal.joints[n].zero_count)));
+      if (zeroless.length) return 'record the zero first (step 1)';
+      const dirless = named.filter((n) => !isDir(cal.joints[n].direction));
+      if (dirless.length) return `check the direction (±?) of ${dirless.join(', ')}`;
+      if (watching) return `finish the direction check of ${watching.name}: move it, or Forget`;
+      if (!ids.every((id) => Number.isFinite(lastCounts[id]))) return 'a servo is silent';
+      const out = outOfReach();
+      if (out.length) {
+        return `with this calibration ${out.join(', ')} ${out.length > 1 ? 'read' : 'reads'} outside ` +
+          'its limits: the first goal would snap it there. Check the calibration is this arm\'s';
+      }
+      if (el('arm-word').value.trim() !== 'MOVE') return 'type MOVE in the box';
+      return 'wait';
+    }
     function paint() {
       const connected = !!bus;
       el('arm-connect').hidden = connected;
       el('arm-disconnect').hidden = !connected;
-      el('arm-zero').disabled = !connected || armed;
-      el('arm-forget').disabled = !cal || armed;
+      el('arm-zero').disabled = !connected || busy();
+      el('arm-forget').disabled = !cal || busy();
+      const useProfile = el('arm-use-profile');
+      if (useProfile) {
+        // Nothing to take when this browser already holds exactly these.
+        const same = measured() && !unlikeProfile().length;
+        useProfile.disabled = busy() || same;
+        useProfile.title = busy() ? 'Not while armed' : same ? 'Already in use' : 'Take the profile\'s measured numbers';
+      }
       el('arm-arm').disabled = !mayArm();
+      el('arm-why').textContent = armed || mayArm() ? '' : `Arm is locked: ${armLock()}.`;
       el('arm-hold').disabled = !armed;
       el('arm-release').disabled = !connected || armed;
       el('arm-release').textContent = releaseAsk > performance.now() ? 'The arm will fall: press again' : 'Release torque';
-      for (const b of $$('[data-dir]', armBody)) b.disabled = !connected || armed || !(cal && cal.joints);
+      for (const b of $$('[data-dir]', armBody)) {
+        b.disabled = !connected || busy() || !(cal && cal.joints);
+        // Say why it is locked: a greyed button with no reason reads as broken.
+        b.title = !connected ? 'Connect first' : busy() ? 'Not while armed'
+          : !(cal && cal.joints) ? 'Record zero first (step 1, below): then this unlocks'
+            : 'Check which way is positive';
+      }
       for (const n of named) {
         const row = $(`tr[data-arm="${n}"]`, armBody);
         const c = lastCounts[model.servos[n].id];
         $('.c', row).textContent = c === null || c === undefined ? (connected ? 'silent' : '–') : String(c);
         $('.r', row).textContent = Number.isFinite(c) ? fmt(toRad(n, c), 2) : '–';
+        const st = connected && lastStates[model.servos[n].id];
+        $('.l', row).textContent = st ? `${Math.round(Math.abs(st.load) * 100)}%` : '–';
+        $('.t', row).textContent = st ? String(st.celsius) : '–';
+        $('.l', row).classList.toggle('warn', !!st && Number.isFinite(W.load) && Math.abs(st.load) > 0.7 * W.load);
+        $('.t', row).classList.toggle('warn', !!st && Number.isFinite(W.temperature_c) && st.celsius > W.temperature_c - 10);
+        $('.c', row).title = st && st.error ? `the servo flags error bits 0x${st.error.toString(16)}` : '';
         const j = cal && cal.joints && cal.joints[n];
         $('.z', row).textContent = j && Number.isFinite(j.zero_count) ? String(j.zero_count) : '';
         const b = $('[data-dir]', row);
         b.textContent = watching && watching.name === n ? 'move it…'
           : j && (j.direction === 1 || j.direction === -1) ? (j.direction > 0 ? '+1' : '−1') : '±?';
       }
-      el('arm-cal').textContent = measured()
-        ? `Calibration measured in this browser, ${cal.measured || ''}.`
+      const differ = unlikeProfile();
+      el('arm-cal').textContent = (measured()
+        ? (cal.source === 'profile'
+          ? `Calibration from the profile, measured ${cal.measured || ''}. Check it: at home, every rad reads about 0.`
+          : cal.source === 'profile-edited'
+            ? `Calibration from the profile, measured ${cal.measured || ''}, with directions re-checked here ${cal.edited || ''}.`
+            : `Calibration measured in this browser, ${cal.measured || ''}.`)
         : cal ? 'Calibration started: every joint needs its zero and its direction.'
-          : 'Using the profile\'s calibration, labelled assumed: the sim can follow the arm, but the page will not drive it.';
+          : profileCal
+            ? `The profile's calibration was measured ${profileCal.date}, but the page does not drive on it until you ` +
+              'choose it: press Use the profile\'s, or Record zero to measure your own.'
+            : 'Using the profile\'s calibration, labelled assumed: the sim can follow the arm, but the page will not drive it. ' +
+              'Start with Record zero: the ±? buttons unlock after it.') +
+        (measured() && differ.length
+          ? ` The profile's (measured ${profileCal.date}) differs for ${differ.join(', ')}: ` +
+            differ.map((n) => {
+              const here = cal.joints[n] || {};
+              const there = model.servos[n];
+              const sign = (d) => (d > 0 ? '+1' : d < 0 ? '−1' : '?');
+              return `${n} ${here.zero_count} ${sign(here.direction)} here, ` +
+                `${there.zero_count} ${sign(there.direction)} there`;
+            }).join('; ') + '.'
+          : '');
       el('arm-yaml').textContent = named.map((n) => {
         const s = calOf(n);
         return `  ${(n + ':').padEnd(15)}{servo: ${model.servo.toLowerCase()}, id: ${model.servos[n].id}, ` +
                `zero_count: ${s.zero_count}, direction: ${s.direction}}`;
       }).join('\n');
       live.hidden = !armed;
+      const v = lowest(lastStates);
+      const hot = hottest(lastStates);
+      el('arm-health').textContent = !connected || !Number.isFinite(v) ? '' :
+        `Supply ${v.toFixed(1)} V` + (armed && supplyAtArm ? ` (${supplyAtArm.toFixed(1)} V at arming)` : '') +
+        (hot ? ` · hottest ${nameOf(hot.id)}, ${hot.celsius} °C` : '') +
+        (gripping ? ` · gripping, squeeze ${squeeze.toFixed(2)} rad` : '');
     }
     el('arm-word').addEventListener('input', paint);
 
@@ -2424,15 +3161,24 @@ async function main() {
 
     // One cycle: read every servo; then, armed, send the next goals.
     async function cycle() {
-      const counts = await bus.positions(ids);
+      const states = await bus.states(ids);
+      const counts = Object.fromEntries(ids.map((id) => [id, states[id] ? states[id].position : null]));
+      lastStates = states;
       lastCounts = counts;
       const silent = ids.filter((id) => !Number.isFinite(counts[id]));
       missed = silent.length ? missed + 1 : 0;
+      if (watching && !(cal && cal.joints && cal.joints[watching.name])) watching = null;
       if (watching) {
         const c = counts[model.servos[watching.name].id];
         if (Number.isFinite(c) && Math.abs(c - watching.from) > 60) {
           cal.joints[watching.name].direction = Math.sign(c - watching.from);
-          if (measured()) cal.measured = new Date().toISOString().slice(0, 10);
+          const today = new Date().toISOString().slice(0, 10);
+          // Changed here, so no longer exactly the profile's numbers; its
+          // zeros and its measured date still are, so say both.
+          if (cal.source === 'profile' || cal.source === 'profile-edited') {
+            cal.source = 'profile-edited';
+            cal.edited = today;
+          } else if (measured()) cal.measured = today;
           saveCal();
           say(`${watching.name}: direction ${cal.joints[watching.name].direction > 0 ? '+1' : '−1'}`);
           watching = null;
@@ -2441,16 +3187,39 @@ async function main() {
       if (armed) {
         if (missed >= 3) { await hold(`servo ${silent.join(', ')} stopped answering`); return; }
         const now = performance.now();
+        const why = unwell(states, now);
+        if (why) { await hold(why); return; }
         const dt = Math.min(0.2, (now - sentAt) / 1000);
         sentAt = now;
         const goals = {};
         for (const n of named) {
-          const want = clamp(J[n].q, J[n].lower, J[n].upper);
+          const [lo, hi] = reach(n);
+          const want = clamp(J[n].q, lo, hi);
+          if (want !== clamp(J[n].q, J[n].lower, J[n].upper) && !capped.has(n)) {
+            capped.add(n);
+            say(`real ${n} stops at ${fmt(want, 2)} rad: its servo's encoder ends there with this zero`);
+          }
           sent[n] += clamp(want - sent[n], -SLOW * dt, SLOW * dt);
+          const at = toRad(n, counts[model.servos[n].id]);
+          // The jaw closed on something: hold it there, squeezing.
+          // Free, the jaw keeps within a few hundredths of its goal, so this
+          // only bites when something stops it.
+          if (n === GRIP && (sent[n] - at) * CLOSING > squeeze) {
+            // Working too hard on what it holds: ease the squeeze off, to
+            // a floor that still holds; under the line, let it back up.
+            const st = states[model.servos[n].id];
+            const load = st ? Math.abs(st.load) : 0;
+            if (Number.isFinite(W.load) && load > W.load) squeeze = Math.max(0.02, squeeze - 0.005);
+            else if (Number.isFinite(W.load) && load < 0.7 * W.load) squeeze = Math.min(SQUEEZE, squeeze + 0.002);
+            sent[n] = at + CLOSING * squeeze;
+            if (!gripping) { gripping = true; say('real gripper: closed on something, holding it'); }
+          } else if (n === GRIP && (sent[n] - at) * CLOSING < squeeze / 2) {
+            gripping = false;
+            squeeze = SQUEEZE;
+          }
           goals[model.servos[n].id] = toCount(n, sent[n]);
           // The arm should be where it was sent. Far behind for long is a
           // joint blocked, overloaded, or turning the wrong way.
-          const at = toRad(n, counts[model.servos[n].id]);
           if (Math.abs(at - sent[n]) > BEHIND) {
             behindSince[n] = behindSince[n] || now;
             if (now - behindSince[n] > BEHIND_FOR) {
@@ -2510,6 +3279,8 @@ async function main() {
       paint();
     });
     el('arm-zero').addEventListener('click', () => {
+      if (busy()) return;
+      watching = null;
       const joints = {};
       for (const n of named) {
         const c = lastCounts[model.servos[n].id];
@@ -2523,7 +3294,7 @@ async function main() {
     });
     armBody.addEventListener('click', (e) => {
       const b = e.target.closest('[data-dir]');
-      if (!b || b.disabled) return;
+      if (!b || b.disabled || busy() || !(cal && cal.joints)) return;
       const n = b.dataset.dir;
       const c = lastCounts[model.servos[n].id];
       if (!Number.isFinite(c)) return;
@@ -2535,7 +3306,23 @@ async function main() {
       show(`Move ${n} by hand a little the way its ring's arrow points.`);
       paint();
     });
+    const useProfileButton = el('arm-use-profile');
+    if (useProfileButton) useProfileButton.addEventListener('click', () => {
+      if (busy() || !profileCal) return;
+      const joints = {};
+      for (const n of named) {
+        joints[n] = { zero_count: model.servos[n].zero_count, direction: model.servos[n].direction };
+      }
+      cal = { joints, measured: profileCal.date, source: 'profile' };
+      watching = null;
+      saveCal();
+      show(`Using the profile's calibration, measured ${profileCal.date}. Hold the arm at home: every rad should read about 0. ` +
+           'Arming still takes MOVE.');
+      paint();
+    });
     el('arm-forget').addEventListener('click', () => {
+      if (busy()) return;
+      watching = null;
       cal = null;
       try { localStorage.removeItem(CAL_KEY); } catch (e) { /* off */ }
       show('Calibration forgotten: back to the profile\'s assumed numbers.');
@@ -2546,12 +3333,15 @@ async function main() {
       el('arm-word').value = '';
       arming = true;
       holdAsked = null;
+      const calAtArm = cal;
       try {
         // The first goal is where the arm already is, then torque on: a
         // first goal of anywhere else would be a jump at full speed.
         const counts = await bus.positions(ids);
         if (ids.some((id) => !Number.isFinite(counts[id]))) { show('A servo is silent: not arming.'); paint(); return; }
         lastCounts = counts;
+        const out = outOfReach();
+        if (out.length) { show(`Not arming: ${out.join(', ')} reads outside its limits with this calibration.`); paint(); return; }
         mirror();
         sent = {};
         for (const n of named) sent[n] = clamp(toRad(n, counts[model.servos[n].id]), J[n].lower, J[n].upper);
@@ -2560,6 +3350,10 @@ async function main() {
       } finally {
         arming = false;
       }
+      // Nothing above can change it (every calibration button refuses
+      // while arming), but `sent` is in this calibration's radians, so a
+      // change would make the first goal a jump: hold instead.
+      if (cal !== calAtArm) holdAsked = holdAsked || 'the calibration changed while arming';
       // Esc, a hidden tab or a lost focus while the lines above were
       // waiting on the bus found nothing armed to hold. It still counts:
       // the arm stays where it is (its goal is its own position, torque
@@ -2573,6 +3367,14 @@ async function main() {
       }
       sentAt = performance.now();
       behindSince = {};
+      capped.clear();
+      gripping = false;
+      squeeze = SQUEEZE;
+      loadSince = {};
+      sagged = 0;
+      // The supply's own level, read with the arm still: what a sag is
+      // measured from.
+      supplyAtArm = Number.isFinite(lowest(lastStates)) ? lowest(lastStates) : null;
       armed = true;
       show(`Armed: the arm follows the sim at up to ${SLOW} rad/s. Esc holds.`);
       say('real arm armed');
@@ -2968,6 +3770,36 @@ async function main() {
 
   // ------------------------------------------------------------- the loop
   lab.dataset.state = 'ready';
+  // A small read-only window onto the lab for the build-up page
+  // (scripts/lab/flow.js): it reads, it never moves the arm. Everything is
+  // copied out, so a caller cannot reach the model through it.
+  //   joints()       the six joint names, the arm's then the gripper
+  //   targets()      {joint: radians} now being commanded
+  //   angles()       {joint: radians} the arm is at
+  //   calibration()  {counts_per_turn, servos: {joint: {id, zero_count,
+  //                  direction}}}: the PROFILE's, which is assumed
+  //   packetFor(g)   the SYNC WRITE for goal g ({joint: radians}), as the
+  //                  hex string the Code panel shows: the same function
+  //   plan(n)        the sorting policy's next plan at n points (see
+  //                  planAhead), or null with no plan
+  //   highlight(l)   rings on the named joints; [] gives them back
+  lab.flowApi = Object.freeze({
+    joints: () => [...ALL],
+    targets: () => Object.fromEntries(ALL.map((n) => [n, n === GRIP ? gripTarget : target[n]])),
+    angles: () => Object.fromEntries(ALL.map((n) => [n, J[n].q])),
+    calibration: () => ({
+      counts_per_turn: model.counts_per_turn,
+      servos: Object.fromEntries(Object.entries(model.servos || {}).map(([n, s]) => [n, { ...s }])),
+    }),
+    packetFor: (goal) => packetFor(typeof goal === 'function' ? goal : (n) => goal[n]),
+    plan: (n) => (sorter ? sorter.plan(n) : null),
+    highlight: (names) => {
+      flowLit.clear();
+      for (const n of names || []) if (J[n] && ALL.includes(n)) flowLit.add(n);
+      highlight();
+    },
+  });
+  lab.dispatchEvent(new CustomEvent('3vn-lab-ready', { bubbles: true, detail: { api: lab.flowApi } }));
   let last = performance.now();
   let slow = 0;
   let movedSinceTick = false;  // so the tick after a move ends still sees it

@@ -100,4 +100,10 @@ on. Resolution barely matters once shadows are off. So:
   from the point under the camera. The camera lesson is built on taking
   that apart.
 - A real camera needs intrinsics measured by calibration, and lens
-  distortion this simulated one does not have. Both wait on hardware.
+  distortion this simulated one does not have, and its stand is never
+  exactly where the profile says. The tooling for all three exists
+  (2026-12-03): `make camera-calibrate` on the host, `camera_bridge` for
+  the frames, and `make camera-mount`, which solves the pose with the
+  arm as the ruler. The profile's pose and the committed camera_info
+  file both say `provenance: assumed` until a real session measures
+  them. See docs/perception.md, "A real camera over the real arm".

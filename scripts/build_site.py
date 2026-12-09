@@ -107,7 +107,9 @@ import urllib.parse
 import yaml
 
 import build_assembly
+import build_flow
 import build_lab
+import build_show
 
 #: The reading order for the reference section. Anything in docs/ not
 #: named here is still rendered, under "Everything else" -- so adding a
@@ -171,7 +173,8 @@ STAGE_KINDS = ('stage', 'tier', 'track')
 LESSON_FIELDS = ('id', 'title', 'tags', 'minutes', 'objective', 'body',
                  'steps', 'checkpoint')
 PROJECT_FIELDS = ('title', 'minutes', 'brief', 'tasks', 'done_when')
-TAG_FIELDS = ('slug', 'label', 'description')
+TAG_FIELDS = ('slug', 'label', 'description', 'family')
+FAMILY_FIELDS = ('name', 'accent', 'meaning')
 
 #: The topic vocabulary, in course/ beside the stages but not one of them.
 TAGS_FILE = 'tags.yaml'
@@ -179,6 +182,9 @@ TAGS_FILE = 'tags.yaml'
 #: How many "often studied alongside" lessons a topic page recommends,
 #: after every lesson its own lessons build on.
 RELATED_PICKS = 4
+
+#: Where this file lives: the `show:` scripts are under it.
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 
 #: The course and its robot, in course/ beside the stages but not one.
 COURSE_FILE = 'course.yaml'
@@ -219,6 +225,32 @@ DARK = """
     --grid: rgba(138, 180, 255, .075); --term: #080d18; --term-ink: #e4e8f1;
     color-scheme: dark;
 """
+
+#: Each family's accent, per theme. A page with data-family on <body>
+#: takes it for both --accent (links, markers, the eyebrow) and --violet
+#: (numbers, terms, the lesson's left rule), so the page still reads as
+#: this site, in one more colour. A page with no family sets neither and
+#: keeps the variables above exactly. Warnings stay --warn/--bad: red is
+#: never a topic colour. scripts/test_topics.py parses these and fails a
+#: value below 4.5:1 on --bg, --panel or --sunken, so change them there.
+FAMILY_LIGHT = {'physical': '#8a5200', 'software': '#1d4ed8',
+                'ai': '#6d28d9', 'ops': '#166534'}
+FAMILY_DARK = {'physical': '#f0b24a', 'software': '#8ab4ff',
+               'ai': '#b9a2ff', 'ops': '#5fd08a'}
+
+
+def family_style():
+    """The family rules, written out for the light and both dark selectors."""
+    def rules(prefix, colours):
+        return ''.join(f'{prefix}body[data-family="{name}"] '
+                       f'{{ --accent: {c}; --violet: {c}; }}\n'
+                       for name, c in colours.items())
+    return ('/* Topic families: colour follows the topic. */\n'
+            + rules('', FAMILY_LIGHT)
+            + '@media (prefers-color-scheme: dark) {\n'
+            + rules(':root:not([data-theme="light"]) ', FAMILY_DARK)
+            + '}\n' + rules(':root[data-theme="dark"] ', FAMILY_DARK))
+
 
 STYLE = """
 /* Two themes: paper by day, blueprint by night. The reader's system
@@ -827,7 +859,7 @@ h2[id] { scroll-margin-top: 16px; }
 @media (max-width: 340px) {
   .theme label { width: 22px; }
 }
-""".replace('@DARK@', DARK) + build_lab.CARD_STYLE
+""".replace('@DARK@', DARK) + build_lab.CARD_STYLE + family_style()
 
 # The 3VN mark: the logo's three strokes and its dot (brand/3vn-mark.svg
 # in the homepage repository), the dot recoloured to follow the theme.
@@ -1101,7 +1133,8 @@ def load_course(root):
     if not course.is_dir():
         return []
     stages = [yaml.safe_load(f.read_text()) for f in sorted(course.glob('*.yaml'))
-              if f.name not in (TAGS_FILE, COURSE_FILE, pathlib.Path(build_lab.TRACES).name)]
+              if f.name not in (TAGS_FILE, COURSE_FILE, pathlib.Path(build_lab.TRACES).name,
+                              pathlib.Path(build_flow.FLOW).name)]
     number = 0
     for stage in stages:
         lessons = stage.get('lessons') or []
@@ -1132,6 +1165,37 @@ def load_tags(root):
     if not isinstance(data, dict):
         return []
     return data.get('tags') or []
+
+
+def load_families(root):
+    """
+    The four topic families from course/tags.yaml: {slug: {name, accent, meaning}}.
+
+    Which colour a topic gets is data in that file, not a table here, so a
+    new topic is one edit. None when the file or the section is missing.
+    """
+    path = root / 'course' / TAGS_FILE
+    if not path.exists():
+        return None
+    data = yaml.safe_load(path.read_text()) or {}
+    families = data.get('families') if isinstance(data, dict) else None
+    return families if isinstance(families, dict) else None
+
+
+def lesson_family(lesson, vocab):
+    """A lesson's family is its FIRST tag's family; None without tags."""
+    tags = lesson.get('tags') or []
+    return (vocab.get(tags[0]) or {}).get('family') if tags else None
+
+
+def stage_family(stage, vocab):
+    """
+    A project's family: the most common among its stage's lessons, the
+    earliest lesson's winning a tie (so the answer does not depend on
+    dict or set order).
+    """
+    seen = [f for f in (lesson_family(le, vocab) for le in stage['lessons']) if f]
+    return max(dict.fromkeys(seen), key=seen.count) if seen else None
 
 
 def load_meta(root):
@@ -1245,7 +1309,7 @@ def lesson_text(lesson):
 
 # ------------------------------------------------------------- validation
 
-def validate(stages, root, tags=None, meta=None):
+def validate(stages, root, tags=None, meta=None, families=None):
     """
     Return every problem with the curriculum, as a list of strings.
 
@@ -1363,6 +1427,15 @@ def validate(stages, root, tags=None, meta=None):
     known, used = {}, set()
     if tags is None:
         errors.append(f'course/{TAGS_FILE}: missing -- every lesson needs tags from it')
+    if tags is not None and not isinstance(families, dict):
+        errors.append(f'course/{TAGS_FILE}: no `families:` -- every topic belongs '
+                      f'to one, and the family picks its colour')
+        families = {}
+    for fslug, fam in (families or {}).items():
+        if not isinstance(fam, dict):
+            errors.append(f'course/{TAGS_FILE}: family {fslug} is not name/accent/meaning')
+            continue
+        need(f'family {fslug}', fam, FAMILY_FIELDS)
     for i, tag in enumerate(tags or [], 1):
         if not isinstance(tag, dict):
             errors.append(f'course/{TAGS_FILE}: entry {i} is not a slug/label/description')
@@ -1370,6 +1443,10 @@ def validate(stages, root, tags=None, meta=None):
         twhere = f'tag {tag.get("slug", i)}'
         need(twhere, tag, TAG_FIELDS)
         name = str(tag.get('slug', ''))
+        if tag.get('family') and tag['family'] not in (families or {}):
+            errors.append(f'{twhere}: family {tag["family"]!r} is not one of '
+                          f'{", ".join(sorted(families or {})) or "(none defined)"} '
+                          f'(course/{TAGS_FILE} `families:`)')
         if name and not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', name):
             errors.append(f'{twhere}: a slug is lower-case letters, digits and hyphens '
                           f'(it is part of a URL)')
@@ -1513,6 +1590,7 @@ def validate(stages, root, tags=None, meta=None):
                 elif quote not in text:
                     errors.append(f'{mwhere}: quote {quote!r} is not in the lesson')
 
+            errors.extend(build_show.validate_show(lwhere, lesson, root))
             check_lesson_content(lwhere, lesson)
 
             for concept in lesson.get('concepts') or []:
@@ -2195,7 +2273,10 @@ def course_nav(meta, view, current, ready_total):
     parts.append('<p class="map-title">Look things up</p><ul class="flat">')
     guide = ((('build.html', f'Build the {esc(robot["name"])}'),)
              if meta.get('has_build') else ())
-    for href, label in (('lab.html', f'Lab: drive the {esc(robot["name"])}'), *guide,
+    flow = ((('flow.html', 'From the model to the motor'),)
+            if meta.get('has_flow') else ())
+    for href, label in (('lab.html', f'Lab: drive the {esc(robot["name"])}'),
+                        *flow, *guide,
                         ('tags/index.html', 'Topics'), ('glossary.html', 'Glossary'),
                         ('robot.html', f'About the {esc(robot["name"])}'),
                         ('../reference.html', 'Reference docs')):
@@ -2304,7 +2385,7 @@ def outline(html, least=3):
 
 # ------------------------------------------------------------------ pages
 
-def lesson_page(lesson, sequence, position, vocab, by_id, sim=None):
+def lesson_page(lesson, sequence, position, vocab, by_id, sim=None, shown=''):
     """
     Render one lesson.
 
@@ -2324,7 +2405,7 @@ def lesson_page(lesson, sequence, position, vocab, by_id, sim=None):
         f'{hours(lesson["minutes"])}<span class="dots" aria-hidden="true">'
         f'{dots}</span></div>',
         f'<h1>{esc(lesson["title"])}</h1>',
-        f'<p class="objective"><b>You will:</b> {inline(lesson["objective"])}</p>',
+        f'<p class="objective"><b>Objective:</b> {inline(lesson["objective"])}</p>',
         tag_chips(lesson['tags'], vocab),
     ]
     deps = [by_id[dep] for dep in lesson.get('builds_on') or [] if dep in by_id]
@@ -2345,7 +2426,11 @@ def lesson_page(lesson, sequence, position, vocab, by_id, sim=None):
     # The lesson's simulation: its stage's scene, with its tasks if it has
     # them. Without a built lab, a lesson with tasks still lists them.
     block = sim(lesson) if sim else ''
-    if not block and lesson.get('lab') and lesson.get('status') != 'planned':
+    if shown:
+        # A `show:` of another kind stands in for the simulation, and for
+        # its task list: those stay on the Lab page.
+        block = f'<h2>In the picture</h2>{shown}'
+    elif not block and lesson.get('lab') and lesson.get('status') != 'planned':
         block = build_lab.lesson_card(lesson, inline, lambda t: rewrite_links(render(t)))
 
     if lesson.get('status') == 'planned':
@@ -2375,8 +2460,8 @@ def lesson_page(lesson, sequence, position, vocab, by_id, sim=None):
         parts.append(''.join(piece))
     parts.append('</ol>')
 
-    parts.append(f'<div class="check"><strong>You will know it worked '
-                 f'when:</strong> {inline(lesson["checkpoint"])}</div>')
+    parts.append(f'<div class="check"><strong>Checkpoint:'
+                 f'</strong> {inline(lesson["checkpoint"])}</div>')
 
     if lesson.get('pitfalls'):
         parts.append('<h2>When it goes wrong</h2>')
@@ -2661,10 +2746,10 @@ LESSON_PARTS = (
 
 HOW_IT_WORKS = (
     'Every stage ends in a **project** with a definition of done.\n\n'
-    'You need Docker and a machine with 6 GB of memory to give it. You '
-    'do not need a robot to start: hardware is one of three interchangeable '
-    'targets, and the course is built so the other two teach '
-    'everything except the screwdriver.')
+    'Requirements: Docker, with at least 6 GB of memory allocated to it. '
+    'No robot is needed to start. Hardware is one of three interchangeable '
+    'backends, and the other two (a mock and a simulator) cover everything '
+    'except physical assembly.')
 
 
 def how_it_works(short=False):
@@ -2679,11 +2764,11 @@ def how_it_works(short=False):
         return (f'<h2>How every lesson works</h2>'
                 f'<ol class="anatomy six">{tiles}</ol>')
     return (f'<h2>How every lesson works</h2>'
-            f'<p>Each lesson has the same shape, so you always know where to look.</p>'
+            f'<p>Every lesson follows the same structure.</p>'
             f'<ol class="anatomy">{tiles}</ol>{render(HOW_IT_WORKS)}')
 
 
-def index_html(stages, meta, counts, vocab, sim=None):
+def index_html(stages, meta, counts, vocab):
     """Render the course's front page: what it is, and how far it has got."""
     robot = meta['robot']
     tracks = [st for st in stages if is_track(st)]
@@ -2726,9 +2811,8 @@ def index_html(stages, meta, counts, vocab, sim=None):
                  f'they teach is here, their steps on the {esc(robot["name"])} '
                  f'are not written yet.')
     parts.append(note + '</div>')
-    parts.append(sim or build_lab.lab_callout('lab.html', len(build_lab.lab_lessons(stages)),
-                                              esc(robot['name'])))
-
+    # No simulation here: the home page's course card has one, and every
+    # lesson and stage page carries its own. The Lab is in the course map.
     parts.append(how_it_works())
     parts.append('<h2>The course</h2>')
     parts.append(ladder_html(stages))
@@ -2953,12 +3037,39 @@ def relink_docs(html, doc_pages):
     return re.sub(r'href="([^"/:#]+\.html)(#[^"]*)?"', fix, html)
 
 
+def write_flow(fwrite, flow, root, folder, view, finished, stage_sim, lab_model):
+    """
+    <course>/flow.html: the build-up page, with the lab's finished sorting
+    scene inline (the last stage that has one, as the stage page shows it).
+    Without the lab (a checkout that never fetched the meshes) the page is
+    still written, as the list of steps alone: its panel stays hidden and
+    no script loads, because there would be nothing for it to read.
+    """
+    scene_stage = next((st for st in reversed(view) if 'sort' in finished[st['id']][0]), None)
+    lab_html = stage_sim(scene_stage) if scene_stage and lab_model else ''
+    body = build_flow.render_body(flow, lab_html, build_flow.controller_rate(root), esc)
+    extra = {}
+    if lab_model:
+        script = 'lab/flow.js'
+        digest = build_show.script_version(SCRIPTS_DIR, script)
+        shutil.copyfile(SCRIPTS_DIR / script, folder / script)
+        # After lab.js (the page's module, in <head>), so the lab it reads
+        # is already starting; flow.js also waits for the lab's own event.
+        body += f'\n<script type="module" src="{script}?v={digest}"></script>'
+        extra = {'module': f'lab/lab.js?v={lab_model["version"]}',
+                 'head_extra': build_lab.INLINE_NOSCRIPT_STYLE}
+    fwrite('flow.html', 'From the model to the motor', body,
+           extra_style=(build_lab.LAB_STYLE if lab_model else '') + build_flow.STYLE,
+           family='ai', **extra)
+
+
 def build(root, out, stages, meta, tags):
     """Render the whole site into `out`. Returns the page count."""
     docs = root / 'docs'
     out.mkdir(parents=True, exist_ok=True)
     assembly = build_assembly.load(root, meta['robot']['profile'])
-    meta = dict(meta, has_build=assembly is not None)
+    flow = build_flow.load(root)
+    meta = dict(meta, has_build=assembly is not None, has_flow=flow is not None)
 
     version = (root / 'VERSION').read_text().strip() if (root / 'VERSION').exists() else ''
     # git is absent inside the build image, so the commit is passed in.
@@ -2967,7 +3078,7 @@ def build(root, out, stages, meta, tags):
     stamp = f'v{version} · {commit or "no commit"} · built {datetime.date.today().isoformat()}'
 
     def page(title, body, home='index.html', tabs='', side='', label='', toc='',
-             body_class='', extra_style='', module='', head_extra=''):
+             body_class='', extra_style='', module='', head_extra='', family=''):
         # A page with a side map is framed: map, page, and -- when the page
         # is long enough to have one -- its outline. Without one (the front
         # page) it is the page alone, at reading width.
@@ -2993,7 +3104,8 @@ def build(root, out, stages, meta, tags):
                            body=body, home=home, mark=MARK, tabs=tabs,
                            toggle=toggle, menu=menu, wide=wide, script=script,
                            theme_js=theme_js, theme=THEME_SWITCH,
-                           body_class=f' class="{body_class}"' if body_class else '',
+                           body_class=(f' class="{body_class}"' if body_class else '')
+                           + (f' data-family="{family}"' if family else ''),
                            module=(f'\n<script type="module" src="{module}"></script>'
                                    if module else ''),
                            head_extra=f'\n{head_extra}' if head_extra else '')
@@ -3069,7 +3181,8 @@ def build(root, out, stages, meta, tags):
     lab_inline = lambda t: relink_docs(inline(t), doc_pages)  # noqa: E731
     lab_render = lambda t: relink_docs(rewrite_links(render(t)), doc_pages)  # noqa: E731
     summary, lab_model = build_lab.build_lab(root, folder, view, meta, lab_page, esc,
-                                             lab_inline, lab_render)
+                                             lab_inline, lab_render,
+                                             flow_href='flow.html' if flow else '')
     print('  ' + summary)
     lesson_scenes = build_lab.scenes(view)
 
@@ -3097,27 +3210,57 @@ def build(root, out, stages, meta, tags):
                 + build_lab.stage_sim(stage, finished[stage['id']], meta, lab_model, esc,
                                       lab_inline, stage_name))
 
+    # A lesson whose `show:` is not the robot gets that picture, its CSS
+    # and its own script in place of the simulation and lab.js.
+    shows_used = set()
+
+    def lesson_extras(lesson):
+        kind = build_show.uses(lesson)
+        if kind is None:
+            return '', sim_page
+        html, style, script = build_show.render_show(lesson, root, esc, inline)
+        extra = {'extra_style': style}
+        if script:
+            shows_used.add(script)
+            extra['module'] = (f'{script}?v='
+                               f'{build_show.script_version(SCRIPTS_DIR, script)}')
+        return html, extra
+
     for position, (kind, obj) in enumerate(sequence):
         if kind == 'lesson':
+            shown, extra = lesson_extras(obj)
             fwrite(f'lesson-{obj["id"]}.html', obj['title'],
-                   lesson_page(obj, sequence, position, vocab, by_id, sim), **sim_page)
+                   lesson_page(obj, sequence, position, vocab, by_id, sim, shown),
+                   family=lesson_family(obj, vocab) or '', **extra)
         else:
             fwrite(f'project-{obj["stage"]["id"]}.html', f'Project: {obj["title"]}',
-                   project_page(obj['stage'], sequence, position))
+                   project_page(obj['stage'], sequence, position),
+                   family=stage_family(obj['stage'], vocab) or '')
+    # The build-up page is about the sorting scene, so it hangs off the
+    # stage whose finished scene has one (stage 6), and off the Lab page
+    # and the course map.
+    def flow_link(stage):
+        if not flow or 'sort' not in finished[stage['id']][0]:
+            return ''
+        return ('<p class="flow-link"><a href="flow.html">From the model to the motor &rarr;</a> '
+                'How a model produces one action, built up a step at a time, then followed '
+                'down to the servo bus, beside this scene.</p>')
     for stage in view:
         fwrite(f'stage-{stage["id"]}.html', stage['title'],
-               stage_page(stage, sequence, vocab, stage_sim(stage)), **sim_page)
+               stage_page(stage, sequence, vocab, stage_sim(stage) + flow_link(stage)),
+               **sim_page)
+    if flow:
+        write_flow(fwrite, flow, root, folder, view, finished, stage_sim, lab_model)
     for tag in tags:
         fwrite(tag_href(tag['slug']), f'Topic: {tag["label"]}',
-               tag_page(tag, view, vocab))
+               tag_page(tag, view, vocab), family=tag['family'])
     fwrite('tags/index.html', 'Topics', tags_index(view, vocab))
     fwrite('glossary.html', 'Glossary', glossary_page(view))
     if assembly is not None:
         for name, title, body in build_assembly.pages(assembly, lambda t: relink_docs(inline(t), doc_pages)):
-            fwrite(name, title, body, extra_style=build_assembly.STYLE)
+            fwrite(name, title, body, extra_style=build_assembly.STYLE, family='physical')
     fwrite('robot.html', meta['robot']['name'], robot_page(meta, view, counts))
-    fwrite('index.html', 'The course', index_html(view, meta, counts, vocab, front('lab.html')),
-           **sim_page)
+    fwrite('index.html', 'The course', index_html(view, meta, counts, vocab))
 
 
     # Old addresses keep working. The course was once one copy per robot
@@ -3150,6 +3293,10 @@ def build(root, out, stages, meta, tags):
     (out / 'nav.js').write_text(NAV_JS)
     (out / 'theme.js').write_text(THEME_JS)
     (out / 'account.js').write_text(ACCOUNT_JS)
+    for script in sorted(shows_used):
+        target = folder / script
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SCRIPTS_DIR / script, target)
     return len(list(out.rglob('*.html')))
 
 
@@ -3168,7 +3315,12 @@ def main(argv=None):
     stages = load_course(root)
     tags = load_tags(root)
     meta = load_meta(root)
-    errors = validate(stages, root, tags, meta)
+    errors = validate(stages, root, tags, meta, load_families(root))
+    # The build-up page's steps, checked with the course: a picture tagged
+    # more honestly than it is drawn fails the same gate.
+    flow = build_flow.load(root)
+    if flow is not None:
+        errors += build_flow.validate(flow)
     # The robot's wiring and assembly guide, when it has one: checked with
     # the course, so a bad parts count or wire fails the same gate.
     assembly = None

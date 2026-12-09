@@ -1,23 +1,24 @@
 id: moving
 number: 3
 kind: stage
-title: Making it move
+title: Simulation and control
 price: free
 summary: >-
-  Put the robot in a simulator, drive it, speak ROS 2 to it, keep two
-  clocks apart, and send the same command — byte for byte — to two
-  completely different backends.
+  Covers headless Gazebo, remote visualisation, keyboard teleoperation,
+  ROS 2 topics, services and actions, and simulation time. Ends with one
+  trajectory goal sent byte for byte to a mock and to Gazebo, and
+  scenarios that run as tests on both.
 
 outcomes:
-  - Run Gazebo with no GPU and no display, and choose the right of three ways to watch it.
-  - Jog the arm by keyboard, and explain why losing the keyboard mid-move is safe.
-  - Choose correctly between a topic, a service and an action, and inspect each on a live robot.
-  - Keep simulation time and wall time apart, and know why one real-time-factor reading proves nothing.
-  - Send one goal to a mock and to a physics simulation, unchanged, and get the same answer.
-  - Write and run scenarios that are tests and demos at once, against either backend.
+  - Run Gazebo headless, with no GPU and no display, and select one of three remote views by what it transmits.
+  - Jog the arm by keyboard, and explain why losing the teleop mid-move leaves the arm holding still.
+  - Choose between a topic, a service and an action for a given interface, and inspect each on a running robot.
+  - Keep simulation time and wall time apart, and explain why a single real-time-factor reading proves nothing.
+  - Send one trajectory goal, unchanged, to a mock and to a physics simulation, and obtain the same result.
+  - Write and run scenarios that serve as both tests and demos, against either backend.
 prerequisites:
   - Stage 2 complete.
-  - Docker given at least 6 GB of memory — Gazebo is the first thing in the course that needs it.
+  - Docker allocated at least 6 GB of memory. Gazebo is the first component in the course that needs it.
 
 # What this stage's lesson simulations add. A stage keeps everything the
 # stages before it showed, so the world grows with the course. See
@@ -25,46 +26,48 @@ prerequisites:
 scene:
   adds: [teleop, bench, record]
   caption: >-
-    The arm under a controller: the keys and buttons of `make drive`, limits that clamp, a bench it can hit, and a recording of what you did.
+    The arm under a controller: the keys and buttons of `make drive`, joint limits that clamp, a bench it can collide with, and a recording of the session.
 
 lessons:
   - id: headless-by-default
-    title: A simulator that runs in CI
+    title: Headless simulation in Gazebo
     tags: [simulation, devops]
     builds_on: [docker-and-nothing-else]
     minutes: 30
-    objective: Run Gazebo with no GPU and no display, and confirm every controller came up.
+    objective: Run Gazebo headless, with no GPU and no display, and confirm that every controller is active.
     body: |
-      Simulation here is a requirement, not a convenience: almost all of
-      this course must be completable without a robot. That has an
-      architectural consequence. The simulator must run **headless**,
-      because one that needs a screen cannot run in CI, and a test that
-      cannot run in CI eventually stops being true.
+      **Why headless.** Simulation is a requirement of this course, not a
+      convenience: almost all of it must be completable without a robot.
+      The simulator therefore runs **headless**. A simulator that needs a
+      screen cannot run in CI, and a test that does not run in CI
+      eventually stops being true.
 
-      Everything renders in software. There is no GPU inside the container
-      and no X server on a Mac, so physics and rendering share the CPU. The
-      arm can move in something like slow motion when the machine is busy.
-      That is CPU physics, not a fault, and the next lessons explain why it
-      matters and why you should not trust any single measurement of it.
+      **Software rendering.** The container has no GPU and macOS provides
+      no X server, so physics and rendering share the CPU. When the machine
+      is busy, the arm can move in what looks like slow motion. This is
+      CPU-bound physics, not a fault; later lessons explain why it matters
+      and why no single measurement of it should be trusted.
 
-      `make play` starts the SO-101 in headless Gazebo, plus RViz in the
-      browser. RViz shows more than Gazebo's own window would, for less: the
-      robot drawn from its description at the joint positions it reports,
-      which is what every other tool in this course sees too.
+      **RViz in the browser.** `make play` starts the SO-101 in headless
+      Gazebo, and RViz in the browser. RViz shows more than Gazebo's own
+      window would, at lower cost: the robot drawn from its description at
+      the joint positions it reports, the same data every other tool in
+      the course uses.
 
-      In simulation, the controller manager lives **inside the Gazebo
-      process**, started by a plugin when the robot spawns. So controllers
-      cannot be started until the model exists, and the launch file chains
-      each controller's spawner off the previous one finishing. On a busy
-      machine one of them can still miss its activation window — the
-      pitfall below is the most common thing to go wrong in this whole
-      stage.
+      **Controller start-up.** In simulation, the controller manager runs
+      **inside the Gazebo process**, started by a plugin when the robot
+      spawns. Controllers cannot start until the model exists, so the
+      launch file chains each controller's spawner off the completion of
+      the previous one. On a busy machine a controller can still miss its
+      activation window; the first pitfall below is the most common
+      failure in this stage.
     lab:
       brief: >-
-        RViz draws the arm at the joint positions `joint_state_broadcaster`
-        publishes; with that controller missing, the picture freezes. This
-        page draws its arm the same way, from its own joint states. It runs
-        no Gazebo and no ROS: it is a kinematic arm, with no physics.
+        RViz draws the arm at the joint positions published by
+        `joint_state_broadcaster`; if that controller is missing, the
+        picture freezes. This page draws its arm the same way, from its own
+        joint states. It runs no Gazebo and no ROS: it is a kinematic arm,
+        with no physics.
       tasks:
         - do: Open **Inspect**, then **/joint_states**. This is the topic RViz and the teleop both read.
           check: {view: states}
@@ -95,7 +98,7 @@ lessons:
         fix: Stop the other work, then `make stop && make play`. Confirm with `ros2 control list_controllers` every time rather than assuming.
       - symptom: RViz shows the arm frozen in one pose, and the teleop cannot read it.
         cause: '`joint_state_broadcaster` is the controller that failed to start, so there is no `/joint_states`.'
-        fix: Same as above — restart on a quieter machine and confirm all three.
+        fix: Restart on a quieter machine, and confirm that all three controllers are active.
       - symptom: '`make play` fails at once, saying `so101.urdf` is missing.'
         cause: The SO-101's description is fetched, not committed, and has not been fetched on this machine.
         fix: Run `make so101-fetch` once.
@@ -126,25 +129,25 @@ lessons:
           Until the robot has spawned, there is no controller manager to talk
           to — so spawners are chained off the spawn finishing.
     exercise:
-      task: Run `make play` while `make test` runs in another terminal, a few times. Does a controller ever fail to activate? Write down what you would put in a CI job's setup to make that failure impossible to miss, rather than impossible to happen.
+      task: Run `make play` several times while `make test` runs in another terminal, and note whether a controller ever fails to activate. Then write down what a CI job's setup should include to make that failure impossible to miss, rather than impossible to happen.
     read:
       - simulation.md
       - gazebo.md
       - learning-path.md
 
   - id: three-ways-to-watch
-    title: Three ways to watch, and what crosses the wire
+    title: Remote views and what they transmit
     tags: [simulation, robops]
     builds_on: [headless-by-default]
     mentions:
       - tag: security
         quote: The password protects nothing (the port is bound to 127.0.0.1)
     minutes: 25
-    objective: Pick the right view of a remote robot by understanding what each one transmits.
+    objective: Choose a view of a remote robot according to what each option transmits.
     body: |
-      There is no GPU in the container and no X server on macOS, so every
-      view of the robot is a remote view. They are not equivalent, and the
-      difference is **what crosses the boundary**:
+      **Remote views.** The container has no GPU and macOS has no X
+      server, so every view of the robot is a remote view. The views are
+      not equivalent; they differ in **what crosses the boundary**:
 
       | | open with | what is transmitted |
       |---|---|---|
@@ -152,30 +155,29 @@ lessons:
       | native VNC | `make vnc` | the same framebuffer, decoded natively |
       | Foxglove | `make foxglove` | **messages only** — your machine draws the robot |
 
-      The browser is the right first look, because it needs nothing
-      installed. It is also the slowest: RViz renders in software inside the
-      container, the frame is encoded, shipped, and decoded in a browser tab.
-      Three layers of CPU rasterisation stacked on each other.
+      **Browser.** The browser view is the first one to use, because it
+      requires no installation. It is also the slowest: RViz renders in
+      software inside the container, and each frame is encoded, shipped
+      and decoded in a browser tab. That is three layers of CPU
+      rasterisation stacked on each other.
 
-      Foxglove changes the question entirely. It subscribes to the robot's
-      topics over a WebSocket and draws the robot on your own GPU from its
-      description and its transforms. No pixels cross the wire, so the view
-      is as smooth as your machine, however slow the simulation is.
-
-      Two lessons came out of setting these up, and both generalise.
+      **Foxglove.** Foxglove subscribes to the robot's topics over a
+      WebSocket and draws the robot on the local GPU from its description
+      and its transforms. No pixels cross the wire, so the view is as
+      smooth as the local machine allows, however slow the simulation is.
 
       **Probe the protocol, not the socket.** macOS's built-in VNC client
-      kept reporting "Connection failed". The first diagnosis read an
-      established TCP connection as a working one. Probing the actual
-      handshake showed the server offering only one authentication type —
-      "None" — which native clients refuse. The fix was a second VNC server
+      repeatedly reported "Connection failed". The first diagnosis treated
+      an established TCP connection as a working one. Probing the handshake
+      itself showed the server offering only one authentication type,
+      "None", which native clients refuse. The fix was a second VNC server
       with a password. The password protects nothing (the port is bound to
-      127.0.0.1) and exists only because clients will not finish a handshake
-      without one.
+      127.0.0.1); it exists only because native clients will not complete a
+      handshake without one.
 
-      **Version mismatches can fail silently.** The bridge here speaks a
-      newer WebSocket subprotocol. An older Foxglove asks for the old one,
-      gets HTTP 400, and reports only a failed connection.
+      **Silent version mismatches.** The bridge speaks a newer WebSocket
+      subprotocol. An older Foxglove requests the old one, receives HTTP
+      400, and reports only a failed connection.
     lab:
       brief: >-
         What Foxglove receives instead of pixels: transforms. The inspector's
@@ -204,8 +206,8 @@ lessons:
         run: make watch
         expect: The same picture at port 8106, whichever backend is publishing. `make watch` starts no robot of its own, so it is one view across the mock, Gazebo and, later, the real servos.
     checkpoint: >-
-      You have viewed the running robot at least two ways, and can say what
-      each one sends over the wire.
+      You have viewed the running robot in at least two ways, and can state
+      what each one sends over the wire.
     pitfalls:
       - symptom: macOS Screen Sharing says "Connection failed".
         cause: >-
@@ -249,19 +251,20 @@ lessons:
       task: >-
         Shrink the virtual desktop with `THREEVN_SCREEN=1280x720 make down
         up`, relaunch, and compare the browser view. Estimate how much less
-        data each frame carries, and whether the improvement you see is
-        about that much.
+        data each frame carries, and whether the observed improvement is of
+        that order.
     read:
       - viewing.md
 
   - id: drive-it
-    title: Drive it yourself
+    title: Keyboard teleoperation
     tags: [motion, ros2, simulation]
     builds_on: [headless-by-default]
     minutes: 30
-    objective: Move the arm by hand, and feel how its controllers behave.
+    objective: Jog the arm by keyboard, and observe how its position controllers respond to targets, limits and lost input.
     body: |
-      Read nothing for ten minutes. Drive the arm into the bench.
+      **Key map.** Spend ten minutes driving the arm, including into the
+      bench, before reading the rest of this lesson. The teleop's keys:
 
       ```
         arm      1..9 select joint   , jog down   . jog up   tab next   h home
@@ -269,48 +272,54 @@ lessons:
         speed    - smaller steps   + larger steps
       ```
 
-      Three things are worth noticing while you do.
+      **Position targets.** Every keystroke is a position, not a velocity.
+      A jog sends the arm controller a short trajectory to a new target, a
+      third of a second long, and the controller holds that target on
+      arrival. When the key is released nothing more is sent, so the arm
+      stays where it is.
 
-      **Every keystroke is a position, not a velocity.** A jog sends the
-      arm controller a short trajectory to a new target, a third of a second
-      long, and the controller holds that target when it gets there. Let go
-      of the key and nothing more is sent, so the arm stays where it is.
-      Kill the teleop mid-jog and the arm finishes the step it was given and
-      holds. That is the property you want from anything that moves:
-      **silence is safe**. A robot driven by velocity has to build that
-      property in, with a watchdog that brakes when commands stop; an arm
-      driven by position targets has it by construction.
+      **Silence is safe.** If the teleop is killed mid-jog, the arm
+      finishes the step it was given and holds. Anything that moves should
+      have this property. A robot driven by velocity must add it, with a
+      watchdog that brakes when commands stop; an arm driven by position
+      targets has it by construction.
 
-      **Jogging clamps at the joint limit**, and says so. The teleop reads
-      those limits from the description the robot is *actually running*, not
-      a copy of its own. Change the limits, relaunch, and the clamp moves.
+      **Joint limits.** Jogging clamps at the joint limit and reports it.
+      The teleop reads the limits from the description the robot is
+      *actually running*, not from a copy of its own. Change the limits and
+      relaunch, and the clamp moves.
 
-      **Jogs add up from the last target, not from where the arm is.** Each
-      step is added to the position the teleop last commanded, not to the
-      one the arm reports. Add to the measured position instead and every
-      step fights the controller's small tracking error, and the arm creeps
-      rather than moves. The gripper keys are clamped too, between the jaw's
-      named closed and open positions from the profile rather than its joint
-      limits. In the simulator a joint parked exactly on its hard stop can
-      stay there, because the physics engine stops driving a joint that is on
-      a limit.
+      **Accumulating from the target.** Each step is added to the position
+      the teleop last commanded, not to the position the arm reports.
+      Adding to the measured position would make every step fight the
+      controller's small tracking error, and the arm would creep rather
+      than move.
 
-      One more thing is invisible but worth knowing: this teleop exists
-      because the stock ones do not fit. ROS's standard keyboard teleop
-      drives only a mobile base, and knows nothing about an arm's joints or
-      limits. This one asks the arm controller which joints it drives, and
-      the description what their limits are, so it names no joint of its
-      own. It still has drive keys, for robots with a base. On the SO-101
-      they say there is no base, rather than publishing to a topic nobody
-      listens to — a silent failure the next lesson shows you how to see.
+      **Gripper.** The gripper keys are clamped too, between the jaw's
+      named closed and open positions from the profile rather than its
+      joint limits. In the simulator a joint parked exactly on its hard stop
+      can stay there, because the physics engine stops driving a joint that
+      is on a limit.
+
+      **Why a custom teleop.** The stock teleops do not fit this robot.
+      ROS's standard keyboard teleop drives only a mobile base, and knows
+      nothing about an arm's joints or limits. This teleop asks the arm
+      controller which joints it drives, and the description what their
+      limits are, so it names no joint of its own.
+
+      **Drive keys.** The teleop keeps drive keys for robots with a base.
+      On the SO-101 they report that there is no base, rather than
+      publishing to a topic nobody listens to. That kind of silent failure,
+      and how to detect it, is covered in the next lesson.
     lab:
       # The repository's code behind this lesson, in the Code tab.
       code: [jog, home, jaw, clamp-holds]
       brief: >-
         The keys of `make drive`, and its rules: a jog adds to the last
-        target, stops at the limit and says so, and the jaw moves in
-        quarters. Click the 3D view first, so the keys go to it. On a
-        touch screen, the buttons in the joints panel are the same keys.
+        target, stops at the limit and reports it, and the jaw moves in
+        quarters of its travel. Click the 3D view first so that it receives
+        the keys. On a touch screen, the buttons in the joints panel act as
+        the same keys.
       tasks:
         - do: Press `+` (or the step's **+** button) until the step is the largest, 4 of 4.
           check: {step: 4}
@@ -371,7 +380,7 @@ lessons:
     exercise:
       task: Find the jog step sizes and how long each jog's trajectory lasts, and work out the speed one step asks for at the largest size. Then find the joints' velocity limit in the running description, and compare.
       hint: '`JOG_STEPS` and `_send_arm` in `src/threevn_control/threevn_control/teleop.py`; the limits with `make urdf 2>/dev/null | grep "<limit"`.'
-      answer: "The largest step is 0.2 rad over 0.35 s: about 0.57 rad/s. The description's limit is `velocity=\"1.7434\"` on every joint, the servo's 4.71 rad/s no-load speed derated to 37%, so one step is well inside it. Holding the key is different: key repeat sends steps faster than they finish, the target runs ahead of the arm, and each new trajectory asks for more speed. Something has to say no, and it should not be the teleop. Tier 5 is about where that refusal lives."
+      answer: "The largest step is 0.2 rad over 0.35 s: about 0.57 rad/s. The description's limit is `velocity=\"1.7434\"` on every joint, the servo's 4.71 rad/s no-load speed derated to 37%, so one step is well inside it. Holding the key is different: key repeat sends steps faster than they finish, the target runs ahead of the arm, and each new trajectory asks for more speed. Something must refuse, and it should not be the teleop. Tier 5 covers where that refusal belongs."
     read:
       - learning-path.md
       - so101.md
@@ -380,11 +389,16 @@ lessons:
     tags: [ros2, architecture]
     builds_on: [drive-it]
     minutes: 40
-    objective: Choose the right ROS 2 communication primitive, and inspect each on a live robot.
+    objective: Choose the appropriate ROS 2 communication primitive for an interface, and inspect each primitive on a running robot.
+    show:
+      kind: graph
+      source: topics
+      packages: [threevn_control]
+      focus: Teleop
     body: |
-      You know message buses, RPC and job queues. ROS 2 gives you three
-      primitives that map onto them closely, and choosing the wrong one is
-      the most common design mistake:
+      **Primitives.** ROS 2 provides three communication primitives that
+      correspond closely to message buses, RPC and job queues. Choosing the
+      wrong one is the most common design mistake:
 
       | primitive | like | use for | cannot |
       |---|---|---|---|
@@ -392,7 +406,7 @@ lessons:
       | **service** | synchronous RPC | a short request needing an answer | be cancelled |
       | **action** | a job with progress and cancel | anything that takes seconds | be cheap |
 
-      This robot's whole public interface:
+      **The robot's interface.** This robot's complete public interface:
 
       | name | primitive | why |
       |---|---|---|
@@ -402,22 +416,25 @@ lessons:
       | `/gripper_controller/gripper_cmd` | action | same |
       | `/arm_controller/joint_trajectory` | topic | fire-and-forget targets, the latest wins: what the teleop uses |
 
-      Motion is the only thing here that takes time and can be interrupted,
-      so it is the only thing that is an action. That is the whole heuristic.
-      The trajectory topic is the exception that proves it: the teleop wants
-      to fire a target and move on, not wait for a result.
+      **Choosing a primitive.** Motion is the only operation that takes
+      time and can be interrupted, so it is the only action. That is the
+      entire heuristic. The trajectory topic is consistent with it: the
+      teleop fires a target and moves on, and does not wait for a result.
 
-      Every one of these came free from `ros2_control`. None was designed by
-      hand, and there is no private API anywhere.
+      **Provenance.** Every one of these interfaces is provided by
+      `ros2_control`. None was designed by hand, and there is no private
+      API.
 
-      Two gotchas are worth an hour each. **Types must match exactly**: a
-      publisher and a subscriber on the same topic name with different
-      message types never connect, and nothing logs an error. A mobile base
-      on this project's first robot once sat motionless because a config
-      parameter meant to choose the right type did not exist on this ROS
-      version — it was accepted and silently ignored. And **`ros2 topic pub`
-      stamps messages with time zero**, which TF treats as ancient, so a
-      transform you published by hand appears not to exist.
+      **Types must match exactly.** A publisher and a subscriber on the
+      same topic name with different message types never connect, and
+      nothing logs an error. On this project's first robot, a mobile base
+      sat motionless because a config parameter meant to select the right
+      type did not exist on this ROS version; it was accepted and silently
+      ignored.
+
+      **Zero timestamps.** `ros2 topic pub` stamps messages with time
+      zero, which TF treats as ancient, so a transform published by hand
+      appears not to exist.
     lab:
       brief: >-
         Two ways to command the same arm. A named pose behaves like an action
@@ -510,54 +527,56 @@ lessons:
       - architecture.md
 
   - id: two-clocks
-    title: Two clocks, and the bug they cause
+    title: Simulation time and wall time
     tags: [simulation, ros2]
     builds_on: [headless-by-default]
     minutes: 30
-    objective: Keep simulation time and wall time apart, and measure the real-time factor honestly.
+    objective: Keep simulation time and wall time apart, and measure the real-time factor with enough samples to support a conclusion.
     body: |
-      A simulator keeps its own clock. When physics is fast, simulated time
-      runs at real speed; when it is not, simulated time runs slow. The ratio
-      is the **real-time factor**. Every node here uses simulated time, read
-      from `/clock`, which is why `/clock` is the one bridge between Gazebo
-      and ROS that is never optional.
+      **Simulation time.** A simulator keeps its own clock. When physics
+      keeps up, simulated time runs at real speed; when it does not,
+      simulated time runs slow. The ratio is the **real-time factor**.
+      Every node in this project uses simulated time, read from `/clock`,
+      which is why `/clock` is the one Gazebo–ROS bridge that is never
+      optional.
 
-      The SO-101 on a CPU runs at **roughly real time**, when the machine is
-      otherwise quiet. Do not read precision into that. Five consecutive
-      samples of one unchanged run, with RViz drawing it, measured:
+      **Measurement noise.** On a CPU, the SO-101 runs at **roughly real
+      time** when the machine is otherwise quiet, and the figure is not
+      precise. Five consecutive samples of one unchanged run, with RViz
+      drawing it, measured:
 
       ```
       0.674   0.485   0.789   0.999   1.175
       ```
 
-      More than a factor of two between the lowest and the highest, from
-      background load alone. An earlier version of this course published a
-      headless figure and a GUI figure side by side, as though the difference
-      had been measured. It had not — each was a single reading — and both
-      were removed. One sample cannot tell you whether a change helped.
+      **Single readings.** The highest sample is more than twice the
+      lowest, from background load alone. An earlier version of this course
+      published a headless figure and a GUI figure side by side, as though
+      the difference had been measured. Each was a single reading, and both
+      were removed. One sample cannot show whether a change helped.
 
-      It used to be much slower, and the reason is worth knowing. Upstream's
+      **Collision meshes.** The arm used to run much slower. Upstream's
       collision shapes are its full visual meshes, tens of thousands of
       triangles each, and with them the arm ran at about an eighth of real
-      time. This project's overlay swaps each one for its bounding box, for
-      the physics only; what you see is still upstream's mesh.
+      time. This project's overlay replaces each one with its bounding box,
+      for the physics only; the rendered geometry is still upstream's mesh.
 
-      Now the bug. On this project's first robot, which ran at about a
-      quarter of real time, a test scenario commanded the arm, slept **0.3
-      seconds of wall time**, and checked the position once. At a real-time
-      factor of 0.27, that is about **0.08 seconds of robot time** — nowhere
-      near enough for the arm to move. The arm reached its target exactly,
-      measured error **0.0000 rad**, and the test failed anyway, because it
-      looked too early. On the SO-101 at real time the same sleep is still
-      far shorter than a two-second motion.
+      **The fixed-sleep bug.** On this project's first robot, which ran at
+      about a quarter of real time, a test scenario commanded the arm,
+      slept **0.3 seconds of wall time**, and checked the position once. At
+      a real-time factor of 0.27, that is about **0.08 seconds of robot
+      time**, far too little for the arm to move. The arm reached its target
+      exactly, with a measured error of **0.0000 rad**, and the test failed
+      because it checked too early. On the SO-101 at real time, the same
+      sleep is still far shorter than a two-second motion.
 
-      The fix is to stop asking "has enough time passed?" and ask "has the
-      thing happened?" — **poll the post-condition until it holds**, with a
-      generous timeout as a backstop. That is correct at any real-time
-      factor, on a fast laptop or a starved CI runner. Timeouts in the robot
-      client went the same way: they spend *simulated* seconds, with a
-      wall-clock backstop so a frozen simulator cannot hang the caller
-      forever.
+      **Polling post-conditions.** The fix is to check whether the expected
+      state has been reached, not whether enough time has passed: **poll
+      the post-condition until it holds**, with a generous timeout as a
+      backstop. This is correct at any real-time factor, on a fast laptop or
+      a starved CI runner. Timeouts in the robot client follow the same
+      rule: they spend *simulated* seconds, with a wall-clock backstop so
+      that a frozen simulator cannot hang the caller indefinitely.
     lab:
       brief: >-
         This page's `header.stamp` counts wall seconds since it loaded; in
@@ -601,55 +620,57 @@ lessons:
       - q: A step sleeps 0.3 s of wall time and checks once. The real-time factor is 0.27. How much robot time has passed?
         a: About 0.08 seconds — far too little for a motion lasting a second or two.
       - q: Polling makes correct tests take longer to fail. Why is that an acceptable trade?
-        a: A correct pass is fast at any speed; only a genuine failure waits out the timeout. Slow-to-fail is a cost you pay rarely; a wrong result is a cost you pay every time.
+        a: A correct pass is fast at any speed; only a genuine failure waits out the timeout. A slow failure costs time rarely; an incorrect result costs trust on every run.
       - q: Why can one real-time-factor reading not tell you whether a change helped?
         a: Back-to-back samples of an unchanged run here varied by more than a factor of two. A single before-and-after pair is inside the noise.
     exercise:
       task: >-
         Take five samples with RViz running and five with `make play RVIZ=0`.
         Compute the mean and spread of each. Is the difference bigger than
-        the spread? Write one sentence you would be willing to publish about
-        what RViz costs — and nothing stronger.
+        the spread? Write one sentence about what RViz costs that the data
+        supports, and claim nothing stronger.
     read:
       - simulation.md
       - troubleshooting.md
 
   - id: one-goal-two-backends
-    title: One command, two backends
+    title: One interface, two backends
     tags: [architecture, simulation, ros2]
     builds_on: [the-seam, topics-services-actions]
     minutes: 35
-    objective: Send an identical goal to a physics simulation and to a mock, unchanged, and get the same answer.
+    objective: Send an identical trajectory goal, unchanged, to a physics simulation and to a mock, and obtain the same result.
     body: |
-      This is the lesson the course is arranged around, and it takes two
-      launches to demonstrate.
+      **The central property.** The course is arranged around the property
+      this lesson demonstrates in two launches. Both runs use the same
+      action goal, the same controllers and the same command line. One run
+      targets a physics simulation; the other targets a mock that reports
+      back whatever it was told. Neither the client nor the controllers
+      know which backend is behind them.
 
-      The same action goal, the same controllers, the same command line.
-      One run talks to a physics simulation; the other talks to a mock that
-      simply reports back whatever it was told. Neither the client nor the
-      controllers know which.
-
-      Be precise about what each one proves. Success on the **mock** proves
-      the interface contract — the action exists, the joint names are right,
-      the controllers accept and complete the goal — with no physics at all,
+      **What each backend proves.** Success on the **mock** proves the
+      interface contract: the action exists, the joint names are right, and
+      the controllers accept and complete the goal, with no physics at all,
       in seconds. Success in **Gazebo** adds gravity, inertia, contact and
-      controller tuning. Neither proves the real arm works. But when the
-      servos arrive they are a third implementation behind the same
-      interface, and this exact command is the first thing you run against
-      them. Tier 5 runs it against a simulated servo bus first.
+      controller tuning. Neither proves that the real arm works.
 
-      The SO-101 is itself the strongest test of the claim. Nobody here
-      designed it: it is somebody else's arm, with five joints, a revolute
-      jaw and nothing of this project in its description. It was spawned
-      under these controllers and driven unchanged. Joint discovery, state,
-      limits, trajectories and the gripper all worked. One hardcoded
-      constant, the named poses, had to move into the robot's profile.
+      **The real servos.** When the servos arrive, they are a third
+      implementation behind the same interface, and this exact command is
+      the first thing run against them. Tier 5 first runs it against a
+      simulated servo bus.
 
-      Two habits come out of that, and both are in the steps. **Ask, do not
-      assume**: code that needs the arm's joints asks the controller which
-      joints it drives, rather than carrying a list that is right for one
-      robot. And **read joints by name, never by position**: `/joint_states`
-      lists them in its own order, which is not the controller's.
+      **The SO-101 as a test.** The SO-101 is the strongest test of the
+      claim, because this project did not design it: it is a third-party
+      arm with five joints, a revolute jaw, and nothing of this project in
+      its description. It was spawned under these controllers and driven
+      unchanged. Joint discovery, state, limits, trajectories and the
+      gripper all worked; one hardcoded constant, the named poses, had to
+      move into the robot's profile.
+
+      **Two rules.** Both appear in the steps. **Ask, do not assume**: code
+      that needs the arm's joints asks the controller which joints it
+      drives, rather than carrying a list that is correct for one robot.
+      **Read joints by name, never by position**: `/joint_states` lists
+      them in its own order, which is not the controller's.
     lab:
       # The repository's code behind this lesson, in the Code tab.
       code: [pose]
@@ -712,58 +733,63 @@ lessons:
       - q: Why should code ask the controller for its joints instead of carrying a list?
         a: A list is right for one robot. The SO-101's joints are not the names this project's first robot used, and a hardcoded list would have stopped every scenario on it. The controller's own parameter is, by definition, the list it will act on.
     exercise:
-      task: Send a goal with `shoulder_pan` at `3.0` rad — far beyond its 110° limit — to the mock, then read `/joint_states`. Where did the joint end up, and what status did the goal report? Hold on to the answer; Tier 5 is built on it.
-      answer: The joint stops at 1.9199 rad, its limit, because the controller manager clamps commands — and the goal still reports `SUCCEEDED`. A clamped motion is a "successful" motion to somewhere you did not ask for.
+      task: Send a goal with `shoulder_pan` at `3.0` rad — far beyond its 110° limit — to the mock, then read `/joint_states`. Where did the joint end up, and what status did the goal report? Record the answer; Tier 5 builds on it.
+      answer: The joint stops at 1.9199 rad, its limit, because the controller manager clamps commands, and the goal still reports `SUCCEEDED`. A clamped motion reports success while ending somewhere other than the commanded position.
     read:
       - architecture.md
       - decisions/0003-hardware-seam.md
 
   - id: scenarios-are-tests
-    title: Scenarios are tests you can watch
+    title: Scenarios as tests and demos
     tags: [testing, simulation]
     builds_on: [one-goal-two-backends]
     minutes: 35
-    objective: Run scenarios that serve as tests and demos at once, against either backend.
+    objective: Run scenarios that serve as both automated tests and watchable demos, against either backend.
     body: |
-      A **scenario** is a named sequence of steps. Each step does something
-      to the robot and then asserts what should be true afterwards — polling
-      until it is, as the clocks lesson showed. Scenarios are written against
-      one robot client and nothing else, so the same scenario runs against
-      the mock, against Gazebo and, with Tier 5, against the servos.
+      **Scenarios.** A **scenario** is a named sequence of steps. Each step
+      acts on the robot and then asserts what should be true afterwards,
+      polling until it is, as described in the simulation-time lesson.
+      Scenarios are written against the robot client and nothing else, so
+      the same scenario runs against the mock, against Gazebo and, from
+      Tier 5, against the servos.
 
-      They are tests and demos at once, on purpose. `make test-sim` runs them
-      and fails the build; `make scenario` runs them for you to watch. Writing
-      them once for both is what stops the demo drifting away from what is
-      actually verified — the failure mode where the conference demo works
-      and the test suite checks something else.
+      **Tests and demos.** Scenarios are deliberately both. `make test-sim`
+      runs them and fails the build; `make scenario` runs them for viewing.
+      Writing them once for both purposes keeps the demo from drifting away
+      from what is verified, the failure mode in which the conference demo
+      works and the test suite checks something else.
 
-      Six exist: `home`, `move_joint`, `move_to_position`, `gripper`,
-      `safety_limit` and `pick_and_place`. None of them names a joint, a
-      pose's numbers or a gripper width. They ask the robot client, which
-      reads the profile, so they run unchanged on any arm with a profile.
+      **The library.** Six exist: `home`, `move_joint`, `move_to_position`,
+      `gripper`, `safety_limit` and `pick_and_place`. None of them names a
+      joint, a pose's values or a gripper width. They query the robot
+      client, which reads the profile, so they run unchanged on any arm with
+      a profile.
 
       **A scenario must pass on both backends.** One that passes in Gazebo
-      and fails on the mock means the abstraction has quietly become
-      simulator-specific. That is exactly how `safety_limit` found out that
-      nothing below the seam enforced joint limits: green in simulation, red
-      on the mock, with identical robot software. Gazebo had only clamped
-      because its physics joint has a hard stop. Tier 5 follows that thread.
+      and fails on the mock shows that the abstraction has become
+      simulator-specific. This is how `safety_limit` revealed that nothing
+      below the seam enforced joint limits: it passed in simulation and
+      failed on the mock, with identical robot software. Gazebo had clamped
+      only because its physics joint has a hard stop. Tier 5 addresses
+      this.
 
-      And it works the other way too. On the SO-101, `move_joint` passed on
-      the mock and, in Gazebo, drove the gripper into the bench: its jogs
-      added up, which the mock, with no bench and no gravity, could not show.
-      Each joint now returns before the next one moves.
+      **The reverse case.** On the SO-101, `move_joint` passed on the mock
+      and, in Gazebo, drove the gripper into the bench: its jogs
+      accumulated, which the mock, with no bench and no gravity, could not
+      show. Each joint now returns before the next one moves.
 
-      One honest note about `pick_and_place`. It moves through named poses
-      and opens and closes the gripper — and its "close the gripper" step has
-      no post-condition, on purpose: with an object in the jaw, the jaw is
-      *meant* to stop short of closed, and the scenario does not know whether
-      there is one. Its release step does have a check, and that check found
-      a real bug: in Gazebo, closing with the gripper pointing down ran the
-      jaw onto its hard stop, where it stuck, and the old scenario passed on
-      a gripper that would never open again. But it means **this arm has
-      never been proven to pick anything up**. Tier 6 takes that on. A step
-      with no check asserts nothing.
+      **Limits of `pick_and_place`.** The scenario moves through named
+      poses and opens and closes the gripper. Its "close the gripper" step
+      deliberately has no post-condition: with an object in the jaw, the
+      jaw is *meant* to stop short of closed, and the scenario does not
+      know whether an object is present.
+
+      **The release check.** The release step does have a check, and it
+      found a real bug: in Gazebo, closing with the gripper pointing down
+      ran the jaw onto its hard stop, where it stuck, and the old scenario
+      passed on a gripper that would never open again. Even so, **this arm
+      has never been proven to pick anything up**; Tier 6 addresses that. A
+      step with no check asserts nothing.
     lab:
       # The repository's code behind this lesson, in the Code tab.
       code: [pose, jaw]
@@ -837,18 +863,18 @@ lessons:
       - simulation.md
 
 project:
-  title: Write a scenario that runs on both backends
+  title: A scenario for both backends
   minutes: 90
   brief: |
-    Add a scenario called `wave` to the robot's scenario library: swing
-    the arm's first joint left and right three times, then return home.
-    Every step must assert a post-condition, and it must pass against the
-    mock **and** Gazebo with no change between them.
+    Add a scenario named `wave` to the robot's scenario library: swing the
+    arm's first joint left and right three times, then return home. Every
+    step must assert a post-condition, and the scenario must pass against
+    the mock **and** Gazebo with no change between runs.
 
-    This is the smallest complete contribution to the project: real code,
-    behind the real interface, verified on two backends, held to the
-    project's own lint rules. Like the scenarios already there, it should
-    name no joint: ask the robot client.
+    This is the smallest complete contribution to the project: real code
+    behind the real interface, verified on two backends and held to the
+    project's lint rules. Like the existing scenarios, it must name no
+    joint; obtain the joint from the robot client.
   tasks:
     - do: Read how the existing scenarios are built.
       run: sed -n 1,80p src/threevn_control/threevn_control/scenarios/arm.py

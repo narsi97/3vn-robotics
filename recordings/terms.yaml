@@ -135,6 +135,10 @@ keep_in_english:
   - intrinsics
   - pinhole model
   - skid steer
+  - bus servo
+  - leader arm
+  - follower arm
+  - zero pose
   # ROS
   - topic
   - service
@@ -180,6 +184,8 @@ keep_in_english:
   - checksum
   - protocol
   - packet
+  - little-endian
+  - sync read
   - heartbeat
   - watchdog
   - e-stop
@@ -209,6 +215,7 @@ keep_in_english:
   - data drift
   - data leakage
   - episode
+  - imitation learning
 
 # -- ideas: explain in the local language, English once at first use ----
 #
@@ -306,3 +313,18 @@ translate:
     because: Keep "action" and the status values, which are read on screen.
   - term: DDS discovery
     because: Keep "DDS"; translate "discovery" as how nodes find each other.
+  - term: agreement by construction
+  - term: compounding error
+    because: Keep "error"; translate "compounding" as mistakes building on mistakes.
+  - term: graceful shutdown
+    because: Keep "shutdown"; translate "graceful" as stopping cleanly, not forced.
+  - term: link lost
+    because: >-
+      Explain as "the servos have stopped answering". Keep the English
+      once: it is the state the learner reads on screen.
+  - term: position command
+    because: Keep "command"; translate the contrast with a velocity command.
+  - term: strain
+    because: >-
+      Explain as a joint pushing at its limit and staying there. A plain
+      English word, so keep it once beside the explanation.

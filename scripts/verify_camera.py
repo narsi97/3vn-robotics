@@ -32,6 +32,20 @@ lesson's exercise.
 
 Nothing here is tuned to pass. The bounds below were set from the first
 measured run with room to spare, and say so.
+
+The mount, rehearsed (the real-camera lesson):
+
+    make camera ARGS="--solve-mount"                     solve the pose
+    make camera ARGS="--claim-tilt-deg 1 --solve-mount"  a profile 1 deg out
+
+`--solve-mount` solves the camera's pose from the 30 (truth, pixel)
+pairs, the same solve `make camera-mount` does on the real arm with the
+jaw as the ruler, and reports how far it is from what TF claims and the
+error left on each position when it is left out of the fit.
+`--claim-tilt-deg` pretends the profile is wrong: the claimed pose is
+tilted about base_link's x before anything is estimated, which is what a
+real stand that is 1 degree off looks like from the software's side.
+The bounds are not checked when the claim is wrong on purpose.
 """
 
 import argparse
@@ -45,13 +59,14 @@ import rclpy
 from rclpy.node import Node
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image
+import numpy as np
 import tf2_ros
+from threevn_perception import camera_model, mount
 from threevn_perception.detector import (
     as_rgb,
     colour_mask,
     intrinsics_from_camera_info,
     largest_blob,
-    ray_onto_plane,
 )
 
 MODEL = 'graspable_cube'
@@ -145,6 +160,33 @@ def truth(world):
     return pose[:3] if pose else None
 
 
+def report_mount(pairs, k, claim, origin, claim_tilt_deg):
+    """Solve the pose from the pairs, and report it as the lesson reads it."""
+    points = np.array([p for p, _ in pairs])
+    pixels = np.array([q for _, q in pairs])
+    fit = mount.solve(points, pixels, k, claim, origin)
+    tx, ty, tz = fit.tilt_deg
+    sx, sy, sz = fit.sigma_tilt_deg
+    print(f'\n  mount   solved from {len(pairs)} positions, {fit.rms_px:.2f} px '
+          f'rms left over')
+    print(f'          tilt from the claim: {tx:+.3f} deg about x (+/- {sx:.3f}), '
+          f'{ty:+.3f} about y (+/- {sy:.3f}), {tz:+.3f} about z (+/- {sz:.3f})')
+    dx, dy, dz = fit.shift_m * 1000
+    ex, ey, ez = fit.sigma_shift_m * 1000
+    print(f'          shift from the claim: {dx:+.1f} mm x (+/- {ex:.1f}), '
+          f'{dy:+.1f} y (+/- {ey:.1f}), {dz:+.1f} z (+/- {ez:.1f})')
+    errors = mount.leave_one_out(points, pixels, k, claim, origin)
+    shape = mount.error_shape(points[:, :2], errors, fit.translation[:2])
+    print(f'  after   each position left out of the fit: median '
+          f'{shape.median * 1000:.1f} mm, worst {shape.worst * 1000:.1f} mm')
+    print(f'          the same everywhere: {shape.constant_x * 1000:+.1f} mm in x, '
+          f'{shape.constant_y * 1000:+.1f} mm in y; growing: '
+          f'{shape.outward_per_m * 100:+.1f} mm per 100 mm')
+    if claim_tilt_deg:
+        print(f'          the claim was tilted {claim_tilt_deg:+g} deg about x; the '
+              f'fit should undo it, {-claim_tilt_deg:+g}')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -156,6 +198,12 @@ def main(argv=None):
     parser.add_argument('--shift-px', type=float, default=0.0,
                         help='add this to the blob centre, in pixels, before '
                              'it becomes a ray (default: %(default)s)')
+    parser.add_argument('--solve-mount', action='store_true',
+                        help='solve the camera pose from the positions, and '
+                             'report it against the claim')
+    parser.add_argument('--claim-tilt-deg', type=float, default=0.0,
+                        help='pretend the profile is wrong: tilt the claimed '
+                             'pose this much about base_link x')
     args = parser.parse_args(argv)
 
     rclpy.init()
@@ -167,8 +215,14 @@ def main(argv=None):
                   '(WORLD=so101_bench)?')
             return 1
         k = intrinsics_from_camera_info(cam.info)
+        lens = camera_model.from_camera_info(cam.info)
         optical = cam.frame.header.frame_id
-        rotation, origin = cam.transform(args.base, optical)
+        quaternion, origin = cam.transform(args.base, optical)
+        claim = (mount.rotation_from_vector(np.radians([args.claim_tilt_deg, 0, 0]))
+                 @ mount.rotation_from_quaternion(quaternion))
+        if args.claim_tilt_deg:
+            print(f'\n  claim   tilted {args.claim_tilt_deg:+g} deg about '
+                  f'{args.base} x on purpose: the profile is wrong')
         _, world_to_base = cam.transform('world', args.base)
         print(f'\n  camera  {cam.info.width}x{cam.info.height}, '
               f'fx {k.fx:.1f} px, centre ({k.cx:.0f}, {k.cy:.0f}), '
@@ -181,7 +235,7 @@ def main(argv=None):
               f'(the cube\'s centre is {CUBE * 500:.1f} mm)\n')
         print('     true x,y (mm)    seen x,y (mm)    error   from nadir  outward')
 
-        rows, missed = [], []
+        rows, missed, pairs = [], [], []
         for x in GRID_X:
             for y in GRID_Y:
                 target = (x + world_to_base[0], y + world_to_base[1],
@@ -211,8 +265,12 @@ def main(argv=None):
                     print(f'    {x * 1000:6.0f} {y * 1000:6.0f}     not seen')
                     continue
                 real = tuple(real[i] - world_to_base[i] for i in range(3))
-                seen = ray_onto_plane(blob.u + args.shift_px, blob.v + args.shift_px,
-                                      k, rotation, origin, args.plane_z)
+                # A no-op on the simulated camera, whose distortion is zero;
+                # the same call a real camera's pixels need.
+                pixel = camera_model.undistort_pixel(
+                    blob.u + args.shift_px, blob.v + args.shift_px, lens)
+                pairs.append((real, pixel))
+                seen = mount.back_project(pixel, claim, origin, k, args.plane_z)
                 ex, ey = seen[0] - real[0], seen[1] - real[1]
                 rx, ry = real[0] - origin[0], real[1] - origin[1]
                 radius = math.hypot(rx, ry)
@@ -236,18 +294,16 @@ def main(argv=None):
     median = statistics.median(errors)
     worst = errors[-1]
     p90 = errors[min(len(errors) - 1, int(0.9 * len(errors)))]
-    # The error's shape, in two parts. A part that is the same
-    # everywhere -- the mean error, as a vector -- and a part that grows
-    # with distance from the point under the camera: the outward
-    # component, fitted against that distance by least squares.
+    # The error's shape, in two parts, fitted together (mount.error_shape):
+    # a part that is the same everywhere, and a part that grows with
+    # distance from the point under the camera. Fitted one after the
+    # other, each steals from the other when the grid is not centred on
+    # the nadir, and a tilt reads as growth.
     n = len(rows)
-    mean_x = sum(r[3] for r in rows) / n
-    mean_y = sum(r[4] for r in rows) / n
-    mean_r = sum(r[0] for r in rows) / n
-    mean_o = sum(r[2] for r in rows) / n
-    spread = sum((r[0] - mean_r) ** 2 for r in rows)
-    slope = (sum((r[0] - mean_r) * (r[2] - mean_o) for r in rows) / spread
-             if spread else 0.0)
+    truth_xy = np.array([p[0][:2] for p in pairs])
+    errors_xy = np.array([(r[3], r[4]) for r in rows])
+    shape = mount.error_shape(truth_xy, errors_xy, origin[:2])
+    mean_x, mean_y, slope = shape.constant_x, shape.constant_y, shape.outward_per_m
     print(f'\n  {n} positions seen, {len(missed)} missed')
     print(f'  error   median {median * 1000:.1f} mm, 90% under '
           f'{p90 * 1000:.1f} mm, worst {worst * 1000:.1f} mm')
@@ -255,6 +311,12 @@ def main(argv=None):
           f'{mean_y * 1000:+.1f} mm in y')
     print(f'          and growing: {slope * 100:+.1f} mm outward per 100 mm '
           f'from the point under the camera')
+
+    if args.solve_mount:
+        report_mount(pairs, k, claim, origin, args.claim_tilt_deg)
+    if args.claim_tilt_deg:
+        print('\n  (bounds not checked: the claim was made wrong on purpose)')
+        return 0
 
     failures = []
     if missed:

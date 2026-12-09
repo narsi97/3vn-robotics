@@ -17,7 +17,14 @@
 # three.js it draws with, and the two files it reads the robot from.
 !scripts/build_lab.py
 !scripts/build_assembly.py
+!scripts/build_flow.py
 !scripts/lab
+# The lesson pictures, and the files the pipeline and layers kinds read.
+!scripts/build_show.py
+!scripts/show_*.py
+!scripts/show
+!.github/workflows
+!docker/Dockerfile
 !scripts/fetch_so101.sh
 !scripts/fetch_lab.sh
 # The source tree: the lab reads the robot's profile and the teleop's jog
