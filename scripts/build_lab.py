@@ -1407,6 +1407,14 @@ span.jname { cursor: default; }
              border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 6px;
              font: 10.5px/1 var(--mono); color: var(--dim); padding: 5px 6px; }
 .cam-label[hidden] { display: none; }
+/* On the Lab page the frame is a handle: drag to move, corner to size. */
+.cam-label.movable { pointer-events: auto; cursor: grab; touch-action: none; user-select: none; }
+.cam-size { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; }
+.cam-size::after { content: ''; position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px;
+                   border: solid var(--accent); border-width: 0 2px 2px 0; border-radius: 0 0 4px 0;
+                   opacity: .45; }
+.cam-label.movable:hover .cam-size::after { opacity: .9; }
+@media (max-width: 899px) { .cam-label.movable { pointer-events: none; } .cam-size { display: none; } }
 /* In a lesson the inset is top right: the status line stops short of it. */
 #lab.inline .lab-stage:has(.cam-label:not([hidden])) .lab-status {
   max-width: calc(100% - max(112px, min(320px, 30%)) - 30px); }

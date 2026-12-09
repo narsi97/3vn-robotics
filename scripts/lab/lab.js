@@ -1347,10 +1347,19 @@ async function main() {
       const h = clamp(f.h, PANEL_MIN, Math.max(PANEL_MIN, r.height - 8));
       return { x: clamp(f.x, 0, Math.max(0, r.width - w)), y: clamp(f.y, 0, Math.max(0, r.height - h)), w, h };
     }
+    // A set height is the most a panel takes, never more than its
+    // content needs: a short panel stays short, with no empty space under
+    // it, and grows again (up to that height) when its content does.
     function draw(panel) {
       const b = fit(sizes.float[panel.id]);
-      Object.assign(panel.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px`, flex: '' });
+      Object.assign(panel.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: '',
+                                   maxHeight: `${b.h}px`, flex: '' });
     }
+    // How tall a panel would be with nothing cut off: its title bar and
+    // the whole of its body.
+    const natural = (panel) => [...panel.children]
+      .filter((c) => !c.classList.contains('panel-grip'))
+      .reduce((sum, c) => sum + (c.classList.contains('body') ? c.scrollHeight : c.offsetHeight), 2);
 
     function apply() {
       for (const [panel, home] of homes) {
@@ -1362,7 +1371,7 @@ async function main() {
         } else if (floating(panel)) {
           const next = [...homes].find(([p, h]) => h.col === home.col && h.i > home.i && p.parentElement === home.col);
           home.col.insertBefore(panel, next ? next[0] : null);
-          Object.assign(panel.style, { left: '', top: '', width: '', height: '', zIndex: '' });
+          Object.assign(panel.style, { left: '', top: '', width: '', height: '', maxHeight: '', zIndex: '' });
         }
       }
       for (const col of $$('.lab-col')) {
@@ -1373,13 +1382,14 @@ async function main() {
         const isSet = (p) => !narrow() && Number.isFinite(sizes[`panel-${p.id}`]);
         const any = panels.some(isSet);
         for (const panel of panels) {
-          // A set height is a basis, not a fixed size: a column too short
-          // for every panel's height still shrinks them, rather than
-          // pushing the last ones off the bottom of the view. Beside one,
-          // the others share what is left (basis 0), so making one panel
+          // A set height is a cap, as for a floating panel: the panel takes
+          // what its content needs, up to it. A column too short for every
+          // panel still shrinks them, rather than pushing the last ones off
+          // the bottom of the view; beside a set one, the others give up
+          // their room first (the larger shrink), so making one panel
           // taller takes the room from them, not from it.
-          panel.style.flex = isSet(panel) ? `0 1 ${Math.max(PANEL_MIN, sizes[`panel-${panel.id}`])}px`
-            : any ? '1 1 0' : '';
+          panel.style.flex = isSet(panel) ? '0 1 auto' : any ? '0 100 auto' : '';
+          panel.style.maxHeight = isSet(panel) ? `${Math.max(PANEL_MIN, sizes[`panel-${panel.id}`])}px` : '';
         }
       }
     }
@@ -1479,12 +1489,15 @@ async function main() {
         if (s.float) {
           const f = sizes.float[panel.id];
           if (axes.includes('x')) f.w = Math.round(fit({ ...s.f, w: s.box.width + dx }).w);
-          if (axes.includes('y')) f.h = Math.round(fit({ ...s.f, h: s.box.height + dy }).h);
+          if (axes.includes('y')) {
+            f.h = Math.round(Math.min(natural(panel), fit({ ...s.f, h: s.box.height + dy }).h));
+          }
           draw(panel);
           return;
         }
         if (axes.includes('y')) {
-          sizes[`panel-${panel.id}`] = Math.round(clamp(s.box.height + dy, PANEL_MIN, s.col.height));
+          sizes[`panel-${panel.id}`] = Math.round(clamp(s.box.height + dy, PANEL_MIN,
+                                                        Math.min(s.col.height, natural(panel))));
         }
         if (axes.includes('x')) {
           sizes[`col-${side}`] = Math.round(clamp(s.col.width + sign * dx, COL_MIN, colMax()));
@@ -2241,6 +2254,57 @@ async function main() {
     cameraLabel.setAttribute('aria-hidden', 'true');
     cameraLabel.textContent = 'overhead camera';
     host.parentElement.appendChild(cameraLabel);
+    if (!INLINE) {
+      // Its frame is the handle: drag it to move the picture, drag the
+      // corner to size it (it keeps the camera's 4:3), double-click to
+      // put it back at the top of the view.
+      cameraLabel.classList.add('movable');
+      cameraLabel.title = 'Drag to move the overhead camera\'s picture; drag its corner to size it; double-click to put it back';
+      const corner = document.createElement('div');
+      corner.className = 'cam-size';
+      cameraLabel.appendChild(corner);
+      const saveInset = () => { try { localStorage.setItem(INSET_KEY, JSON.stringify(insetAt)); } catch (e) { /* off */ } };
+      cameraLabel.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || phone()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const sizing = e.target === corner;
+        const b = insetBox();
+        const h = host.clientHeight;
+        const start = { x: b.x, y: h - b.y - b.h, w: b.w };
+        const x0 = e.clientX;
+        const y0 = e.clientY;
+        document.body.classList.add(sizing ? 'resizing-se' : 'moving');
+        const follow = (ev) => {
+          if (ev.pointerId !== e.pointerId) return;
+          const dx = ev.clientX - x0;
+          const dy = ev.clientY - y0;
+          // The corner follows the pointer on whichever axis moved more.
+          insetAt = sizing
+            ? { ...start, w: Math.max(INSET_MIN, start.w + Math.max(dx, (dy * 4) / 3)) }
+            : { ...start, x: start.x + dx, y: start.y + dy };
+          const fit = insetBox();
+          insetAt = { x: fit.x, y: host.clientHeight - fit.y - fit.h, w: fit.w };
+          dirty = true;
+        };
+        const up = (ev) => {
+          if (ev.pointerId !== e.pointerId) return;
+          window.removeEventListener('pointermove', follow);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+          document.body.classList.remove('resizing-se', 'moving');
+          if (insetAt) saveInset();
+        };
+        window.addEventListener('pointermove', follow);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+      });
+      cameraLabel.addEventListener('dblclick', () => {
+        insetAt = null;
+        try { localStorage.removeItem(INSET_KEY); } catch (e) { /* off */ }
+        dirty = true;
+      });
+    }
     // On in a lesson, where the world is the point; off on the Lab page,
     // where its picture would sit over the arm. The button turns it on.
     cameraOn = INLINE;
@@ -2256,9 +2320,29 @@ async function main() {
   // Where the inset goes, in CSS pixels from the bottom left, as three.js
   // counts: top right in a lesson; top centre on the Lab page, where
   // the panels own the sides.
+  // On the Lab page the person can move it (drag its frame) and size it
+  // (drag its corner), and this browser keeps where they put it:
+  // `insetAt` is its top left from the view's top left, and its width.
+  const INSET_KEY = '3vn-lab:inset';
+  let insetAt = null;
+  if (!INLINE) {
+    try {
+      const got = JSON.parse(localStorage.getItem(INSET_KEY) || 'null');
+      if (got && [got.x, got.y, got.w].every(Number.isFinite)) insetAt = got;
+    } catch (e) { insetAt = null; }
+  }
+  const INSET_MIN = 112;
   function insetBox() {
     const w = host.clientWidth;
     const h = host.clientHeight;
+    if (insetAt && !phone()) {
+      // Kept inside the view, as drawn; what is kept stays as it was set.
+      const iw = Math.round(Math.min(Math.max(INSET_MIN, insetAt.w), Math.max(INSET_MIN, w - 8, 0), 720));
+      const ih = Math.round((iw * 3) / 4);
+      const left = Math.round(Math.min(Math.max(0, insetAt.x), Math.max(0, w - iw)));
+      const topY = Math.round(Math.min(Math.max(0, insetAt.y), Math.max(0, h - ih)));
+      return { x: left, y: h - topY - ih, w: iw, h: ih };
+    }
     const iw = Math.round(Math.max(w < 600 ? 112 : 150, Math.min(320, w * (INLINE ? 0.3 : 0.22))));
     const ih = Math.round((iw * 3) / 4);
     // In a lesson, top right: the bench and what is on it are low in the
