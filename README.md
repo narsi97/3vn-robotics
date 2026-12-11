@@ -14,6 +14,11 @@ into. This repository is built to make that transfer concrete. The
 course itself is `course/*.yaml`, rendered into a site by `make site`;
 see [`docs/course-site.md`](docs/course-site.md).
 
+**Running a small business, not writing robot software?** Start with
+[`docs/for-small-businesses.md`](docs/for-small-businesses.md): which
+tasks a US$130–140 open arm suits, what it really costs, how to measure
+it on your own job, and what is not measured yet.
+
 **You do not need a robot to start.** Simulation-first is a hard
 requirement, not a convenience: the first four stages run entirely in
 simulation, and the physical arm is simply another execution target.

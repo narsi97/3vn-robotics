@@ -356,6 +356,48 @@ allowed answer.
 | `a-learned-policy` (stretch) | Demonstrations, SmolVLA or ACT on a rented GPU, judged against the scripted pipeline | LeRobot training config | Arm, leader arm, GPU |
 | Capstone | New table, unmeasured placement, 10 runs from one prompt each, measured success | Capstone protocol | Everything |
 
+### The capstone as a business job
+
+Added 2026-12-11 for `docs/for-small-businesses.md`. It changes none of
+the choices above: same objects, detector, prompt path and metrics. It
+says how the capstone's result reads to a small business deciding
+whether the arm can take on a real job.
+
+**The job.** *Kitting*: put the parts for one job into one bin. A kit
+is, for example, two `nut`, two `bolt` and one `screwdriver`, taken
+from a mixed tray and placed in a named `bowl`, which stands in for a
+bin. The prompt is the order: "two nuts, two bolts and a screwdriver in
+the left bowl". `carrot` and `tomato` stay in the course's object list
+for what they teach about grasping; they are not part of the kit.
+
+**What a business would ask for, from the same run.** Everything below
+comes from the outcomes `sort_task.py` already publishes on
+`/sort/outcome` (sorted, wrong bowl, dropped, grasp failed, seconds per
+item). Kit-level figures are worked out from them, not measured
+separately.
+
+| Measure | What it means for the job | From |
+|---|---|---|
+| Item success rate | Share of items that end in the right bin, undamaged | `items_sorted` over all attempts |
+| **Kit success rate** | Share of kits that are complete and correct. A kit with one wrong part is a wrong kit, so this is lower than the item rate | Outcomes grouped by run |
+| Seconds per item, and per kit | Typical and slowest, so a business can plan around the slow ones | `item_seconds` |
+| Good kits per hour | 3,600 ÷ seconds per kit × kit success rate | Derived |
+| Interventions per hour | How often a person has to step in: a dropped part, a refusal, a stop on a fault | Failures and refusals |
+| Failures by cause | Missed grasp, dropped, wrong bin, refused, stopped itself, with counts | Outcome kinds |
+| Minutes to restart after moving the arm | The re-survey (`any-table`), timed | Survey log |
+| Confidence | The success rates with a 95% interval: 10 runs leaves it wide, and the report says how many runs a target rate would need | Derived |
+
+**Acceptance is decided before the run.** The business (or the
+student, playing one) writes down the kit success rate and kits per
+hour it would accept, and what a failure costs it, before the 10 runs.
+The report then says pass or fail against those, with the interval,
+rather than choosing a threshold afterwards.
+
+**Not yet:** every value here waits on stages 7 and 8 running on the
+real arm (M5 and M7). The first real figures are the single-object
+20-trial pick-and-place run with `scripts/pick_place.py`; the business page
+leaves its blanks marked `planned` until then.
+
 ## 6. Bonus: the conveyor belt demo
 
 - **Gazebo:** gz-sim ships a conveyor example, `examples/worlds/conveyor.sdf`,
