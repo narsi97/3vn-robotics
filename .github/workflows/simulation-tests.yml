@@ -72,6 +72,36 @@ jobs:
               python3 -m pytest test -m slow -v --junit-xml=/ws/sim-results.xml
             '
 
+      - name: Fetch the SO-101 description
+        # Pinned and checksummed by the script itself. The course is taught
+        # on this arm, so it is the one a learner's `make test-sim` runs.
+        run: ./scripts/fetch_so101.sh
+
+      - name: Run the Gazebo integration suite on the SO-101
+        # The step above runs the tests' default profile, the 3VN Arm 1.
+        # Without this one nothing in CI put Gazebo under the arm the
+        # course teaches, and a test written for the Arm 1's prismatic
+        # finger sat red on `make test-sim` for a learner (see
+        # docs/fresh-run-2026-12.md).
+        run: |
+          docker run --rm \
+            --shm-size=1gb \
+            -e LIBGL_ALWAYS_SOFTWARE=1 \
+            -e GALLIUM_DRIVER=llvmpipe \
+            -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+            -e THREEVN_PROFILE=so101_follower \
+            -v "$PWD/src:/ws/src" \
+            -v "$PWD/vendor:/ws/vendor:ro" \
+            -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
+            -w /ws \
+            threevn-robotics-ci:local \
+            bash -lc '
+              colcon build --symlink-install > /dev/null &&
+              source install/setup.bash &&
+              cd src/threevn_sim &&
+              python3 -m pytest test -m slow -v --junit-xml=/ws/sim-results-so101.xml
+            '
+
       - name: End-to-end acceptance run with report
         # The full sequence from spec section 50, with the dashboard
         # running so the report can name the build that produced it.

@@ -161,7 +161,7 @@ and warn with the likely causes (VPN or proxy, Docker Desktop restart, `docker l
 (e) longer term, publish the dev image to GHCR and let `make setup` pull it,
 so a learner downloads layers instead of building them.
 
-### 2. `make test-sim` is red on the default robot
+### 2. `make test-sim` is red on the default robot (fixed here)
 
 `test_gz_gripper.py::test_a_light_press_does_not_lock_the_finger` fails
 on a clean `main`: `ros2 action send_goal /gripper_controller/gripper_cmd
@@ -177,12 +177,21 @@ Why nobody saw it: `simulation-tests.yml` runs the same pytest command
 with no `THREEVN_PROFILE`, and `src/threevn_sim/test/conftest.py` defaults
 to `threevn_arm_v1`, so CI is green on the arm the course no longer teaches
 and never runs Gazebo against the SO-101.
-**Suggested fix:** decide whether the test applies to a revolute jaw. If
-not, skip it for the SO-101 with the reason in the skip message; if it does,
-`closing_direction()` probably returns a zero vector for it (the "divide"
-warning) and needs the jaw's real axis. Either way, have the workflow set
-`THREEVN_PROFILE=so101_follower` (or run both profiles) so the lesson's
-claim is checked by CI.
+**Fixed.** The cause was in the test: `closing_direction()` took the
+direction the finger's link origin moves between closed and open. The
+SO-101's jaw link origin sits on its joint axis, so that is a zero
+vector, normalised to NaN, and the NaN wrench left the next gripper goal
+hanging. `test_gz_gripper.py` now presses a revolute jaw with a torque
+about its joint axis (a twentieth of its effort limit, the same fraction
+as the Arm 1's 0.05 N of 10 N) and a prismatic finger with the force it
+always used. With the fix `make test-sim` gives **15 passed in 254 s** on
+the SO-101 and the three gripper tests still pass on `threevn_arm_v1`
+(3 of 3). Overdriving the press to five times the effort limit makes the
+test fail again, so the torque does act on the jaw. And
+`simulation-tests.yml` gets a second run, on `so101_follower` after
+fetching its description, so CI no longer covers only the arm the course
+has moved away from (this step is new and has not run yet: the PR's own
+CI run is its first test).
 
 ### 3. The CI and deploy lessons assume a GitHub copy the Quick start never makes
 
@@ -339,5 +348,8 @@ look for this one".
 * `docs/getting-started.md`, `README.md`: `so101-fetch` step, the SO-101's keys, current
   test numbers, `make stop`, first-build size (problems 1, 8).
 * `Makefile`: `make` help lists `acceptance-report`; `.PHONY` too.
+* `src/threevn_sim/test/test_gz_gripper.py` and
+  `.github/workflows/simulation-tests.yml`: the `make test-sim` fix and
+  an SO-101 run in CI (problem 2).
 
 No file under `course/` was changed.
