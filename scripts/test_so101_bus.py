@@ -367,6 +367,19 @@ class WidenLimits(unittest.TestCase):
         self.assertIn('Torque is on', str(ctx.exception.code))
         self.assertEqual((self.bus.servos[3].min, self.bus.servos[3].max), (1000, 3000))
 
+    def test_widen_saves_the_limits_it_found_as_measured(self):
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        found = servo_limits.current(self.bus, self.joints)
+        with mock.patch.object(servo_limits.si, "Link", lambda port: self.bus), \
+                mock.patch.object(servo_limits, "ROOT", root), \
+                mock.patch.object(sb, "CALIBRATION", root / "datasets/calibration"):
+            servo_limits.main(["widen", "/dev/cu.usbmodemTEST"])
+        [path] = (root / "datasets/calibration").glob("servo-limits-before-*.yaml")
+        saved = yaml.safe_load(path.read_text())
+        self.assertEqual(saved["provenance"], "measured")
+        self.assertEqual(saved["limits"], found)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -122,6 +122,7 @@ def main(argv=None):
         path = out / f'servo-limits-before-{datetime.datetime.now():%Y-%m-%d_%H%M%S}.yaml'
         path.write_text(yaml.safe_dump({
             'date': datetime.date.today().isoformat(),
+            'provenance': 'measured',
             'what': 'Min/Max_Position_Limit (registers 9, 11) as found, before '
                     'scripts/servo_limits.py widen. Put back with: '
                     f'python3 scripts/servo_limits.py restore {path.relative_to(ROOT)}',

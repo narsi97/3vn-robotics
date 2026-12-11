@@ -1,4 +1,5 @@
 date: '2026-12-09'
+provenance: measured
 what: 'Min/Max_Position_Limit (registers 9, 11) as found, before scripts/servo_limits.py
   widen. Put back with: python3 scripts/servo_limits.py restore datasets/calibration/servo-limits-before-2026-12-09_235341.yaml'
 limits:
