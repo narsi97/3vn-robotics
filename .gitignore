@@ -43,6 +43,9 @@ datasets/*
 # Except calibration records: a few lines each, and the evidence that a
 # profile's `calibration: measured` is true (make find-zero writes them).
 !datasets/calibration/
+# Recordings of the same move on each backend (make same-move): small CSVs,
+# kept so the comparison travels with the code that made it.
+!datasets/same_move/
 
 # Generated CAD. A build product, like build/ and install/:
 # regenerate with `make cad`. Committing it would create a second

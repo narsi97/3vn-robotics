@@ -605,3 +605,102 @@ def test_no_camera_in_the_profile_means_no_camera():
     """The camera is the profile's to declare, not the overlay's to assume."""
     root = ET.fromstring(describing.describe(TOY, target='gz'))
     assert 'camera_link' not in {link.get('name') for link in root.iter('link')}
+
+
+# -- what the real arm's setup adds, for its hardware target only --------
+
+def _real_setup(cfg):
+    """Give the toy what the real SO-101's profile records about its setup."""
+    cfg['servos']['toy']['watch'] = {'supply_sag': 0.15, 'load': 0.9}
+    cfg['joints']['j_jaw']['torque_limit'] = 500
+    cfg['hardware']['feetech'].update(
+        stop_margin_rad=0.1,
+        resting={'pose': {'j_b': -0.7}, 'slack_rad': 0.05})
+    cfg['fitted'] = {'clamp': {'measured': {'stops': {'j_a': [-0.8, 0.9]}}}}
+
+
+def _joint_params(root):
+    return {j.get('name'): {p.get('name'): p.text for p in j.findall('param')}
+            for j in _control(root).findall('joint')}
+
+
+def _hardware_params(root):
+    return {p.get('name'): p.text for p in _control(root).find('hardware').findall('param')}
+
+
+def test_a_measured_stop_narrows_the_hardwares_range_by_the_margin(tmp_path):
+    """
+    A part the description does not have keeps the real arm's goals inside.
+
+    The clamp stops j_a at -0.8 and 0.9; the hardware is told to keep
+    0.1 clear of both. Nothing above the seam sees the clamp, and the
+    simulated arm, which has none, keeps its full range.
+    """
+    profile = _broken(tmp_path, _real_setup)
+    real = _joint_params(_root_of(profile, 'feetech'))
+    assert (real['j_a']['min_rad'], real['j_a']['max_rad']) == ('-0.7', '0.8')
+    assert 'min_rad' not in real['j_b']
+    for target in ('mock', 'gz'):
+        assert all('min_rad' not in p for p in _joint_params(_root_of(profile, target)).values())
+
+
+def test_stops_that_leave_no_range_are_refused(tmp_path):
+    """A margin wider than the gap between the stops is a profile error."""
+    def mutate(cfg):
+        _real_setup(cfg)
+        cfg['fitted']['clamp']['measured']['stops']['j_a'] = [0.0, 0.15]
+    with pytest.raises(describing.DescriptionUnavailable, match='no range'):
+        describing.describe(_broken(tmp_path, mutate), target='feetech')
+
+
+def test_the_real_arms_rest_widens_its_limit_and_only_for_the_real_arm(tmp_path):
+    """
+    A folded arm lying past a limit can still be started.
+
+    The toy's j_b rests at -0.7, past its -0.5 limit: the feetech
+    description's limit becomes the rest less its slack, so the joint
+    limiter does not take the arm's controller out of service the moment
+    it starts. The simulator keeps upstream's -0.5, and the upper limit,
+    which the rest is nowhere near, is untouched.
+    """
+    profile = _broken(tmp_path, _real_setup)
+    cfg = describing.load_profile(profile)
+    assert describing.resting_limits(cfg, 'feetech') == {'j_b': pytest.approx((-0.75, -0.65))}
+    assert describing.resting_limits(cfg, 'gz') == {}
+
+    def limit(target):
+        joint = _root_of(profile, target).find("joint[@name='j_b']/limit")
+        return float(joint.get('lower')), float(joint.get('upper'))
+    assert limit('feetech') == (-0.75, 1.5)
+    assert limit('gz') == limit('mock') == (-0.5, 1.5)
+
+
+def test_the_servos_own_stop_thresholds_reach_the_hardware(tmp_path):
+    """`servos.<model>.watch` becomes watch_* parameters; nothing else does."""
+    profile = _broken(tmp_path, _real_setup)
+    params = _hardware_params(_root_of(profile, 'feetech'))
+    assert params['watch_supply_sag'] == '0.15' and params['watch_load'] == '0.9'
+    # What describe() reads itself is not passed on as a parameter.
+    assert 'stop_margin_rad' not in params and 'resting' not in params
+
+
+def test_only_the_gripper_may_stall_and_it_squeezes_at_its_own_limit(tmp_path):
+    """The jaw closes on things; a stall there is its job, not a fault."""
+    real = _joint_params(_root_of(_broken(tmp_path, _real_setup), 'feetech'))
+    assert real['j_jaw']['stall_ok'] == 'true'
+    assert real['j_jaw']['torque_limit'] == '500'
+    assert 'stall_ok' not in real['j_a'] and 'torque_limit' not in real['j_a']
+
+
+def test_servos_that_disagree_on_when_to_stop_are_refused(tmp_path):
+    """One arm has one set of thresholds; two would mean one is ignored."""
+    def mutate(cfg):
+        _real_setup(cfg)
+        cfg['servos']['other'] = dict(cfg['servos']['toy'], watch={'load': 0.5})
+        cfg['joints']['j_b']['servo'] = 'other'
+    with pytest.raises(describing.DescriptionUnavailable, match='disagree'):
+        describing.describe(_broken(tmp_path, mutate), target='feetech')
+
+
+def _root_of(profile, target):
+    return ET.fromstring(describing.describe(profile, target=target))

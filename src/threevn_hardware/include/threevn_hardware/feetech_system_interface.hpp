@@ -46,6 +46,7 @@
 #ifndef THREEVN_HARDWARE__FEETECH_SYSTEM_INTERFACE_HPP_
 #define THREEVN_HARDWARE__FEETECH_SYSTEM_INTERFACE_HPP_
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -89,6 +90,18 @@ public:
   hardware_interface::CallbackReturn on_cleanup(
     const rclcpp_lifecycle::State & previous_state) override;
 
+  /// After a read or write returned ERROR. The arm is HELD, torque on,
+  /// where it was last seen: letting go here would drop an arm in the
+  /// air because a reply went missing or the supply dipped.
+  hardware_interface::CallbackReturn on_error(
+    const rclcpp_lifecycle::State & previous_state) override;
+
+  /// The process is going away. Torque off and the bus closed, whatever
+  /// state the hardware was left in: a stopped stack is a limp arm,
+  /// including after an error.
+  hardware_interface::CallbackReturn on_shutdown(
+    const rclcpp_lifecycle::State & previous_state) override;
+
   hardware_interface::return_type read(
     const rclcpp::Time & time, const rclcpp::Duration & period) override;
 
@@ -105,6 +118,16 @@ public:
 
   /// Why the last lifecycle transition failed, in words. Empty if it did not.
   const std::string & lastFault() const {return last_fault_;}
+
+  /// True once a guard has stopped the arm: every goal is where the
+  /// joint was when it tripped, and commands are no longer followed.
+  bool holding() const {return holding_;}
+
+  /// Why the arm is being held, in words. Empty while it is not.
+  const std::string & holdReason() const {return hold_reason_;}
+
+  /// Read cycles that needed a retry to hear from every servo.
+  uint32_t retriedReads() const {return retried_reads_;}
 
 private:
   struct Joint
@@ -123,6 +146,33 @@ private:
     /// interface behaves exactly as it did before they existed.
     bool reports_effort = false;
     bool reports_temperature = false;
+
+    /// The range this SETUP allows, radians: a stop measured on the real
+    /// arm (the table clamp), kept clear of. Infinite where nothing
+    /// narrower than the description's own limits is known.
+    double min_rad = -std::numeric_limits<double>::infinity();
+    double max_rad = std::numeric_limits<double>::infinity();
+    /// The servo's own goal limits, EEPROM registers 9 and 11, counts.
+    /// Read at configure. A goal outside them is clamped by the servo,
+    /// and the joint stalls short of where it was sent.
+    int servo_min = 0;
+    int servo_max = feetech::kMaxCount;
+    /// Torque limit written at activation, of 1000. RAM, so a range test
+    /// that left it lowered, or a power cycle, is put right every start.
+    int torque_limit = 1000;
+    /// A gripper closes on things: it is expected to stall, work hard and
+    /// fall behind its goal. Exempt from the load and tracking guards.
+    bool stall_ok = false;
+
+    /// The goal last sent, radians: where the velocity cap starts from.
+    double goal = 0.0;
+    /// Measured this cycle.
+    double load = 0.0;           // share of full load, signed
+    double volts = 0.0;
+    int temperature = 0;
+    uint8_t error = 0;
+    /// Seconds this joint has been above the load limit.
+    double loaded_for = 0.0;
   };
 
   /// Send `request` and collect one status packet from each id listed.
@@ -135,10 +185,23 @@ private:
     std::map<uint8_t, feetech::Status> & replies);
 
   /// Read position, speed, load, voltage and temperature from every
-  /// servo, in one request: the five registers are adjacent.
-  bool readPositions(std::vector<uint8_t> & silent);
+  /// servo, in one request: the five registers are adjacent. Servos that
+  /// did not answer are asked again, up to `retries` more times, alone.
+  bool readPositions(std::vector<uint8_t> & silent, int retries);
+  /// Read each servo's mode and EEPROM goal limits. False, with
+  /// last_fault_ set, if any servo cannot be driven as configured.
+  bool readServoSetup();
   bool writeTorque(bool enabled);
+  void release();
+  bool writeTorqueLimits();
   bool writeGoals(const std::vector<double> & radians);
+  /// The count to send for a joint: its setup range, then its servo's.
+  int goalCount(const Joint & joint, double radians) const;
+  /// Check what the servos said about themselves this cycle. Returns why
+  /// the arm must stop, or an empty string.
+  std::string checkGuards(double dt);
+  /// Stop where it is: every goal becomes the last measured position.
+  void hold(const std::string & why);
   void fail(const std::string & why);
 
   std::unique_ptr<Transport> transport_;
@@ -155,10 +218,31 @@ private:
   /// How long a servo has to answer, milliseconds.
   int response_timeout_ms_ = 10;
 
+  /// Extra attempts, per read cycle, for servos whose reply went missing.
+  int read_retries_ = 1;
+  /// Fastest a goal may move, rad/s. Zero: no cap of this interface's own.
+  double max_velocity_ = 0.0;
+  /// How far a joint may lag its goal before the arm is held, radians.
+  /// Zero: not checked.
+  double track_limit_ = 0.0;
+  /// The supply falling this share below what it read at activation.
+  double watch_supply_sag_ = 0.0;
+  int watch_temperature_c_ = 0;
+  double watch_load_ = 0.0;
+  double watch_load_for_s_ = 0.0;
+  /// Lowest supply reading when torque came on, volts.
+  double volts_at_activation_ = 0.0;
+  /// Consecutive cycles the supply read low: one low reading is noise.
+  uint32_t sag_cycles_ = 0;
+
   /// Read cycles short of answers before the link counts as lost.
   uint32_t stale_limit_ = 25;      // 0.5 s at 50 Hz
   uint32_t stale_cycles_ = 0;
+  uint32_t retried_reads_ = 0;
   bool link_lost_ = false;
+  bool active_ = false;
+  bool holding_ = false;
+  std::string hold_reason_;
   std::string last_fault_;
 };
 

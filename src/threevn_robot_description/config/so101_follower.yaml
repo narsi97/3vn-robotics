@@ -223,12 +223,17 @@ joints:
   # way, so the first motion on the physical arm is small and slow.
   # Whether these twelve are measured or assumed is `calibration:`
   # below, which tools read: the comments on each line are for people.
+  #
+  # torque_limit, of 1000, is written to the servo's RAM every time the
+  # hardware interface starts. The jaw squeezes at half: it grips, it
+  # does not crush, and a stalled jaw at full torque overheats (LeRobot
+  # and scripts/pick_place.py use the same 500). Every other joint: 1000.
   shoulder_pan:  {servo: sts3215, id: 1, zero_count: 2032, direction: 1}  # 2026-12-10: midway between the table clamp's stops (the clamp sits square); by eye it read 2200 on 12-08, 2108 on 12-10
   shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1}  # measured 2026-12-08
   elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1}  # measured 2026-12-08
   wrist_flex:    {servo: sts3215, id: 4, zero_count: 2061, direction: 1}  # measured 2026-12-08
   wrist_roll:    {servo: sts3215, id: 5, zero_count: 2089, direction: 1}  # measured 2026-12-08
-  gripper:       {servo: sts3215, id: 6, zero_count: 2046, direction: 1}  # measured 2026-12-08
+  gripper:       {servo: sts3215, id: 6, zero_count: 2046, direction: 1, torque_limit: 500}  # measured 2026-12-08
 
 # Where the twelve numbers above came from. `assumed` until an arm is
 # measured (make find-zero, or the course lab's real-arm panel), then
@@ -344,10 +349,48 @@ hardware:
     # a megabaud; the wait is for the USB adapter, whose latency timer
     # is commonly 16 ms and needs lowering. provenance: estimated.
     response_timeout_ms: 10
+    # A servo whose reply went missing is asked again, alone, in the same
+    # cycle. The real arm drops one now and then: the Mac's bus code
+    # (scripts/pick_place.py) retries every read, and needed to.
+    read_retries: 1
+    # rad/s: the fastest a goal sent to a servo may move, whatever the
+    # controllers ask. 0.5 is what the real arm has moved at, in
+    # pick_place and the course lab's Arm panel. provenance: chosen, not
+    # a limit of the servo (that is the derated datasheet speed, about
+    # 1.7). Raise it once the ROS path has run on the arm.
+    max_velocity: 0.5
+    # rad a joint may fall behind its goal before the arm is held: it hit
+    # something, or a servo browned out and went limp. pick_place's
+    # TRACK_LIMIT, which has stopped the real arm correctly. The gripper
+    # is exempt: it closes on things.
+    track_limit: 0.25
+    # rad kept clear of a stop the real arm was measured against (fitted:
+    # below). pick_place's SETUP_MARGIN: a clamp is plastic, and a move
+    # can run a little past its goal before it settles. Read by
+    # describe(), which emits each joint's min_rad and max_rad from it.
+    stop_margin_rad: 0.10
+    # Where the real arm RESTS: folded, limp, each joint on its own stop,
+    # as its servos read it on 2026-12-09 (scripts/pick_place.py FOLDED,
+    # scripts/servo_limits.py, whose EEPROM limits include it). The lift
+    # rests past upstream's lower limit of -1.745. Found by rehearsing
+    # the first `make robot` against scripts/fake_arm.py: ros2_control's
+    # joint limiter found the lift out of bounds and took arm_controller
+    # out of service as it started. describe() widens a description limit
+    # to take in this pose plus slack_rad, for THIS target only, and no
+    # further. The pan is left out: its zero has moved since 12-09.
+    # provenance: measured.
+    resting:
+      date: 2026-12-09
+      pose: {shoulder_lift: -1.850, elbow_flex: 1.198, wrist_flex: 1.591, wrist_roll: 1.127}
+      # 20 counts: the slack servo_limits.py left below the rest, so the
+      # description's limit and the servo's own goal limit coincide.
+      slack_rad: 0.0307
 
 # Parts fitted to the REAL arm that its description does not have. The
-# description is upstream's and stays untouched; describe.py does not read
-# this block. The course lab (scripts/build_lab.py) draws each part, works
+# description is upstream's and stays untouched: describe.py adds no part
+# of this block to it. It reads only each part's measured stops, for the
+# feetech target, and keeps the real arm's goals stop_margin_rad clear of
+# them (hardware: above). The course lab (scripts/build_lab.py) draws each part, works
 # out from the meshes where it stops the arm, and `make site` fails if
 # that is more than `within_deg` from where the real arm stopped.
 fitted:

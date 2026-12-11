@@ -29,6 +29,8 @@ setup(
             'teleop = threevn_control.teleop:main',
             'workspace = threevn_control.workspace:main',
             'leader = threevn_control.leader:main',
+            'same_move = threevn_control.same_move:main',
+            'compare_moves = threevn_control.compare_moves:main',
         ],
     },
 )

@@ -586,7 +586,11 @@ TEST(Write, ReportsAFailedWrite)
 
 TEST(Link, OneMissedReplyIsAGlitchAndTheStateStands)
 {
-  Rig rig;
+  // With no retry, so the glitch is seen: see the next test for what
+  // the profile asks for.
+  auto info = makeInfo();
+  info.hardware_parameters["read_retries"] = "0";
+  Rig rig(info);
   ASSERT_TRUE(rig.init_ok);
   rig.bus().servo(1).position = 2400;
   ASSERT_TRUE(rig.configureAndActivate());
@@ -599,6 +603,34 @@ TEST(Link, OneMissedReplyIsAGlitchAndTheStateStands)
 
   EXPECT_EQ(rig.cycle(), hardware_interface::return_type::OK);
   EXPECT_EQ(rig.interface.staleCycles(), 0u);
+}
+
+TEST(Link, AMissedReplyIsAskedForAgainInTheSameCycle)
+{
+  // On the real arm a reply goes missing now and then. One more request
+  // to the servos that did not answer costs a millisecond; without it
+  // the joint's state is a cycle old.
+  Rig rig;
+  ASSERT_TRUE(rig.init_ok);
+  rig.bus().servo(1).position = 2400;
+  ASSERT_TRUE(rig.configureAndActivate());
+  const uint32_t before = rig.interface.retriedReads();
+
+  rig.bus().corruptNextReply();
+  EXPECT_EQ(rig.cycle(), hardware_interface::return_type::OK);
+  EXPECT_EQ(rig.interface.staleCycles(), 0u);
+  EXPECT_EQ(rig.interface.retriedReads(), before + 1);
+}
+
+TEST(Link, AReadingNoShaftCanBeAtIsNotAPosition)
+{
+  // Bit 15 set, or past one turn: a garbled reply. The arm is never
+  // located, held or moved on one.
+  Rig rig;
+  ASSERT_TRUE(rig.init_ok);
+  rig.bus().servo(2).position = 40000;
+  EXPECT_FALSE(rig.configure());
+  EXPECT_THAT(rig.interface.lastFault(), HasSubstr("not a position read"));
 }
 
 TEST(Link, AServoThatStaysQuietIsAnErrorNotALogLine)
@@ -638,6 +670,250 @@ TEST(Link, RecoversWhenTheServoComesBack)
   EXPECT_FALSE(rig.interface.linkLost());
 }
 
+// ------------------------------------------- what the real arm taught --
+
+TEST(Servo, AGoalIsKeptInsideTheServosOwnLimits)
+{
+  // The limits in each servo's EEPROM (scripts/servo_limits.py). The
+  // servo would clamp the goal anyway; clamping first means the goal the
+  // interface remembers, and checks the joint against, is the one the
+  // servo has.
+  Rig rig;
+  ASSERT_TRUE(rig.init_ok);
+  rig.bus().setPositionLimits(1, 761, 3472);
+  ASSERT_TRUE(rig.configureAndActivate()) << rig.interface.lastFault();
+  rig.command("shoulder_pan", 3.0);
+  rig.cycle();
+  EXPECT_EQ(rig.bus().goal(1), 3472);
+}
+
+TEST(Servo, RefusesToPowerAJointOutsideItsServosLimits)
+{
+  // Holding it where it is would pull it to the nearer limit at full
+  // speed: the servo clamps the hold goal too.
+  Rig rig;
+  ASSERT_TRUE(rig.init_ok);
+  rig.bus().setPositionLimits(3, 915, 3159);
+  rig.bus().servo(3).position = 600;
+  ASSERT_TRUE(rig.configure());
+  EXPECT_FALSE(rig.activate());
+  EXPECT_THAT(rig.interface.lastFault(), HasSubstr("elbow_flex is at count 600"));
+  EXPECT_FALSE(rig.bus().torqueEnabled(3));
+}
+
+TEST(Servo, RefusesAServoNotInPositionMode)
+{
+  Rig rig;
+  ASSERT_TRUE(rig.init_ok);
+  rig.bus().servo(4).table[ft::reg::kMode] = 1;
+  EXPECT_FALSE(rig.configure());
+  EXPECT_THAT(rig.interface.lastFault(), HasSubstr("not position mode"));
+}
+
+TEST(Servo, TorqueLimitsAreSetEveryStart)
+{
+  // RAM: a range test that stopped part way leaves a joint weak, and
+  // the jaw squeezes at half torque by the profile's choice.
+  auto info = makeInfo();
+  info.joints[5].parameters["torque_limit"] = "500";
+  Rig rig(info);
+  ASSERT_TRUE(rig.init_ok);
+  ft::FakeBus & bus = rig.bus();
+  const uint8_t two[] = {200, 0};    // shoulder_lift left at 20 %
+  for (int i = 0; i < 2; ++i) {
+    bus.servo(2).table[ft::reg::kTorqueLimit + i] = two[i];
+  }
+  ASSERT_TRUE(rig.configureAndActivate()) << rig.interface.lastFault();
+  EXPECT_EQ(bus.torqueLimit(2), 1000);
+  EXPECT_EQ(bus.torqueLimit(6), 500);
+}
+
+/// The profile's numbers, as describe() emits them for the SO-101.
+hardware_interface::HardwareInfo guardedInfo()
+{
+  auto info = makeInfo();
+  info.hardware_parameters["max_velocity"] = "0.5";
+  info.hardware_parameters["track_limit"] = "0.25";
+  info.hardware_parameters["watch_supply_sag"] = "0.15";
+  info.hardware_parameters["watch_temperature_c"] = "60";
+  info.hardware_parameters["watch_load"] = "0.9";
+  info.hardware_parameters["watch_load_for_s"] = "1.5";
+  info.joints[0].parameters["min_rad"] = "-1.37";
+  info.joints[0].parameters["max_rad"] = "1.37";
+  info.joints[5].parameters["stall_ok"] = "true";
+  return info;
+}
+
+TEST(Speed, AGoalMovesNoFasterThanTheCap)
+{
+  // A trajectory, a teleop key held down, or a controller that starts
+  // from somewhere else: whatever is asked, the goal the servo gets
+  // moves at 0.5 rad/s at most, the speed the real arm has moved at.
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate()) << rig.interface.lastFault();
+  rig.command("wrist_flex", 1.0);
+  rig.cycle();
+  // 0.5 rad/s for 20 ms is 0.01 rad, 6.5 counts.
+  EXPECT_NEAR(rig.bus().goal(4), 2048 + 7, 1);
+  rig.cycles(49);
+  EXPECT_NEAR(rig.bus().goal(4), 2048 + 326, 1) << "half a radian in a second";
+  rig.cycles(60);
+  EXPECT_EQ(rig.bus().goal(4), 2048 + 652);
+  EXPECT_FALSE(rig.interface.holding()) << rig.interface.holdReason();
+}
+
+TEST(Speed, ALateCycleDoesNotCatchUpInOneJump)
+{
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.command("wrist_flex", 1.0);
+  const rclcpp::Time now(0, 0, RCL_ROS_TIME);
+  rig.interface.write(now, rclcpp::Duration(2, 0));    // two seconds late
+  EXPECT_NEAR(rig.bus().goal(4), 2048 + 13, 1) << "two cycles' worth, no more";
+}
+
+TEST(Range, AGoalStaysInsideTheRangeThisSetupAllows)
+{
+  // The table clamp stops the pan at about +-1.47 rad, well inside the
+  // description's +-1.92. Nothing above the seam knows the clamp is there.
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.command("shoulder_pan", 1.9);
+  rig.cycles(250);
+  EXPECT_NEAR(rig.state("shoulder_pan"), 1.37, 2 * ft::kRadiansPerCount);
+}
+
+TEST(Range, RefusesToPowerAJointPastTheSetupsStop)
+{
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  rig.bus().servo(1).position = 2048 + 0.0 + 1.45 / ft::kRadiansPerCount;
+  ASSERT_TRUE(rig.configure());
+  EXPECT_FALSE(rig.activate());
+  EXPECT_THAT(rig.interface.lastFault(), HasSubstr("this setup allows"));
+  EXPECT_FALSE(rig.bus().torqueEnabled(1));
+}
+
+/// Run cycles until one is not OK, or `limit` pass.
+int cyclesUntilError(Rig & rig, int limit)
+{
+  for (int i = 1; i <= limit; ++i) {
+    if (rig.cycle() != hardware_interface::return_type::OK) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+TEST(Guard, OneLowSupplyReadingIsNoise)
+{
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.bus().servo(3).table[ft::reg::kPresentVoltage] = 40;   // 4.0 V from 5.0
+  EXPECT_EQ(rig.cycle(), hardware_interface::return_type::OK);
+  rig.bus().servo(3).table[ft::reg::kPresentVoltage] = 50;
+  EXPECT_EQ(cyclesUntilError(rig, 50), -1);
+}
+
+TEST(Guard, ASaggingSupplyHoldsTheArmWithTorqueOn)
+{
+  // A supply that sags under the arm is the commonest reason servos
+  // reset mid-move, and they reset limp. Stop before that: every goal
+  // where its joint is, torque on, and an error the controllers see.
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.command("elbow_flex", 0.6);
+  rig.cycles(20);
+  for (auto id = 1; id <= 6; ++id) {
+    rig.bus().servo(static_cast<uint8_t>(id)).table[ft::reg::kPresentVoltage] = 41;
+  }
+  EXPECT_EQ(cyclesUntilError(rig, 10), 3) << "three low readings in a row";
+  EXPECT_TRUE(rig.interface.holding());
+  EXPECT_THAT(rig.interface.holdReason(), HasSubstr("supply sagged to 4.1 V from 5.0 V"));
+  const int held = rig.bus().goal(3);
+  EXPECT_NEAR(held, std::lround(rig.bus().servo(3).position), 1) << "held where it is";
+  rig.cycles(20);
+  EXPECT_EQ(rig.bus().goal(3), held) << "and no longer following the command";
+  EXPECT_TRUE(rig.bus().torqueEnabled(3));
+}
+
+TEST(Guard, AnOverloadFlagHoldsTheArm)
+{
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.bus().servo(2).error = ft::fault::kOverload;
+  EXPECT_EQ(cyclesUntilError(rig, 5), 1);
+  EXPECT_THAT(rig.interface.holdReason(), HasSubstr("shoulder_lift (servo 2) raised fault"));
+}
+
+TEST(Guard, TheVoltageFlagAloneIsNotAFault)
+{
+  // A 7.4 V servo on 5 V may carry it in every reply.
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  for (auto id = 1; id <= 6; ++id) {
+    rig.bus().servo(static_cast<uint8_t>(id)).error = ft::fault::kVoltage;
+  }
+  ASSERT_TRUE(rig.configureAndActivate()) << rig.interface.lastFault();
+  EXPECT_EQ(cyclesUntilError(rig, 25), -1);
+}
+
+TEST(Guard, AJointFarBehindItsGoalHoldsTheArm)
+{
+  // Something in the way, or a servo that browned out and fell limp.
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.bus().servo(3).blocked = true;
+  rig.command("elbow_flex", 1.0);
+  const int at = cyclesUntilError(rig, 100);
+  // 0.25 rad at 0.5 rad/s is half a second, 25 cycles, and a cycle late.
+  EXPECT_GE(at, 25);
+  EXPECT_LE(at, 28);
+  EXPECT_THAT(rig.interface.holdReason(), HasSubstr("elbow_flex is 0.2"));
+}
+
+TEST(Guard, AGripperClosedOnSomethingIsNotAFault)
+{
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.bus().servo(6).blocked = true;
+  rig.command("gripper", 1.0);
+  EXPECT_EQ(cyclesUntilError(rig, 150), -1);
+}
+
+TEST(Guard, AJointPushingHardForTooLongHoldsTheArm)
+{
+  auto info = guardedInfo();
+  info.hardware_parameters["track_limit"] = "0";    // only the load guard
+  Rig rig(info);
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.bus().servo(2).blocked = true;
+  rig.command("shoulder_lift", 0.2);
+  const int at = cyclesUntilError(rig, 200);
+  EXPECT_GE(at, 75) << "1.5 s at full load first";
+  EXPECT_LE(at, 78);
+  EXPECT_THAT(rig.interface.holdReason(), HasSubstr("shoulder_lift at 100% load"));
+}
+
+TEST(Guard, AHotServoHoldsTheArm)
+{
+  Rig rig(guardedInfo());
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.bus().servo(5).table[ft::reg::kPresentTemperature] = 61;
+  EXPECT_EQ(cyclesUntilError(rig, 5), 1);
+  EXPECT_THAT(rig.interface.holdReason(), HasSubstr("wrist_roll (servo 5) is at 61 C"));
+}
+
 // ----------------------------------------------------------- shutdown --
 
 TEST(Shutdown, DeactivationReleasesTheServos)
@@ -653,6 +929,39 @@ TEST(Shutdown, DeactivationReleasesTheServos)
   for (const auto & entry : kJoints) {
     EXPECT_FALSE(rig.bus().torqueEnabled(static_cast<uint8_t>(entry.second)));
   }
+}
+
+TEST(Shutdown, AnErrorLeavesTheArmHeldNotLimp)
+{
+  // What the controller manager calls after read() or write() returned
+  // ERROR. Releasing here would drop an arm in the air because a reply
+  // went missing.
+  Rig rig;
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.command("wrist_flex", 0.8);
+  rig.cycles(5);
+  rig.interface.on_error(rclcpp_lifecycle::State());
+  EXPECT_TRUE(rig.interface.holding());
+  for (const auto & entry : kJoints) {
+    EXPECT_TRUE(rig.bus().torqueEnabled(static_cast<uint8_t>(entry.second)));
+  }
+  const int here = static_cast<int>(std::lround(rig.bus().servo(4).position));
+  EXPECT_NEAR(rig.bus().goal(4), here, 1) << "held where it was, not where it was going";
+}
+
+TEST(Shutdown, StoppingTheProcessReleasesTheArmEvenAfterAnError)
+{
+  // A stopped stack is a limp arm, whatever state it stopped in.
+  Rig rig;
+  ASSERT_TRUE(rig.init_ok);
+  ASSERT_TRUE(rig.configureAndActivate());
+  rig.interface.on_error(rclcpp_lifecycle::State());
+  rig.interface.on_shutdown(rclcpp_lifecycle::State());
+  for (const auto & entry : kJoints) {
+    EXPECT_FALSE(rig.bus().torqueEnabled(static_cast<uint8_t>(entry.second)));
+  }
+  EXPECT_FALSE(rig.link->isOpen());
 }
 
 TEST(Shutdown, CleanupClosesTheBus)
