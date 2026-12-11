@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+# Copyright 2026 3VN Systems
+# SPDX-License-Identifier: Apache-2.0
+"""
+policy_arm.py against the simulated arm of test_pick_place (six STS3215s
+served packet by packet, a clock that runs only while the script waits),
+a fake camera, a fake model and a fake dataset.
+
+    .venv-policy/bin/python -I scripts/test_policy_arm.py
+    POLICY_SMOKE=1 .venv-policy/bin/python -I scripts/test_policy_arm.py   also LeRobot for real
+
+With POLICY_SMOKE=1 the last test runs LeRobot itself, in a temporary
+folder: it writes a small dataset through policy_arm, trains ACT on it for
+a few steps with the same command `make policy-train` runs, and loads the
+checkpoint with policy_arm's Model. About a minute on an M1.
+
+Nothing here opens a serial port or a camera, or writes to datasets/.
+"""
+
+import math
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+import numpy as np
+import yaml
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import pick_place as pp  # noqa: E402
+import policy_arm as pa  # noqa: E402
+import test_pick_place as tpp  # noqa: E402
+
+NAMES = tpp.NAMES
+COUNT = tpp.COUNT
+
+
+class FakeCamera:
+    def __init__(self):
+        self.frame = np.zeros((pa.HEIGHT, pa.WIDTH, 3), np.uint8)
+        self.closed = False
+
+    def get(self, timeout=5.0):
+        return self.frame
+
+    def save(self, path):
+        pathlib.Path(path).write_bytes(b'jpg')
+
+    def close(self):
+        self.closed = True
+
+
+class FakeModel:
+    """Always wants the same pose, in degrees."""
+
+    type = 'fake'
+
+    def __init__(self, want_deg):
+        self.want = np.asarray(want_deg, np.float32)
+        self.calls, self.resets = 0, 0
+
+    def reset(self):
+        self.resets += 1
+
+    def act(self, state, frame, task):
+        self.calls += 1
+        assert state.shape == (6,) and frame.shape == (pa.HEIGHT, pa.WIDTH, 3)
+        return self.want
+
+
+class FakeDataset:
+    def __init__(self):
+        self.frames, self.episodes, self.finalized = [], [], False
+        self.meta = types.SimpleNamespace(total_episodes=0)
+
+    def add_frame(self, frame):
+        self.frames.append(frame)
+
+    def save_episode(self):
+        self.episodes.append(self.frames)
+        self.frames = []
+        self.meta.total_episodes += 1
+
+    def finalize(self):
+        self.finalized = True
+
+
+class Rig(tpp.Rig):
+    """test_pick_place's rig, plus policy_arm's clock, folders and camera."""
+
+    def __init__(self, test, **kw):
+        super().__init__(test, **kw)
+        data = self.root / 'datasets/policy'
+        data.mkdir(parents=True)
+        self.data = data
+        self.camera = FakeCamera()
+        for target, name, value in (
+                (pa, 'time', self.clock), (pa, 'DATASETS', data), (pa, 'RUNS', data / 'runs'),
+                (pa, 'USER_LIMITS', data / 'limits.yaml'), (pa, 'ROOT', self.root),
+                (pa.LatestFrame, 'open', classmethod(lambda cls, index: self.camera))):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            test.addCleanup(patcher.stop)
+
+    def args(self, **kw):
+        base = dict(name='t', task='touch the cube', camera=0, fps=pa.FPS, seconds=4.0, model=None,
+                    policy='act', steps=None, batch=8, device='cpu', speed=pa.SPEED,
+                    floor_mm=pa.FLOOR_MM)
+        base.update(kw)
+        return types.SimpleNamespace(**base)
+
+
+class Units(unittest.TestCase):
+
+    def test_degrees_round_trip_in_the_profile_order(self):
+        q = {n: 0.1 * k - 0.2 for k, n in enumerate(NAMES)}
+        back = pa.from_deg(pa.to_deg(q, NAMES), NAMES)
+        for n in NAMES:
+            self.assertAlmostEqual(back[n], q[n], places=5)
+        self.assertEqual(pa.feature_names(NAMES)[0], 'shoulder_pan.pos')
+
+    def test_the_action_is_where_the_hand_had_the_arm_next(self):
+        rows = [(np.full(6, k, np.float32), f'img{k}') for k in range(4)]
+        frames = pa.episode_frames(rows, 'task')
+        self.assertEqual([f[pa.ACTION][0] for f in frames], [1, 2, 3, 3])
+        self.assertEqual([f[pa.STATE][0] for f in frames], [0, 1, 2, 3])
+        self.assertEqual({f['task'] for f in frames}, {'task'})
+        self.assertEqual(frames[2][pa.IMAGE], 'img2')
+
+
+class Recording(unittest.TestCase):
+
+    def test_an_episode_keeps_the_rate_and_stops_on_enter(self):
+        clock = tpp.Clock()
+        presses = iter([False] * 59 + [True])
+        rows, report = pa.record_episode(lambda: np.zeros(6), lambda: 'f', lambda: next(presses),
+                                         fps=30, seconds=10, clock=clock)
+        self.assertEqual(report['frames'], 60)
+        self.assertAlmostEqual(report['rate'], 30, delta=0.01)
+        self.assertIsNone(pa.episode_problem(report, 30))
+
+    def test_an_episode_stops_by_itself_at_its_length(self):
+        clock = tpp.Clock()
+        rows, report = pa.record_episode(lambda: np.zeros(6), lambda: 'f', lambda: False,
+                                         fps=30, seconds=2, clock=clock)
+        self.assertEqual(report['frames'], 60)
+
+    def test_a_stalled_frame_is_reported(self):
+        clock = tpp.Clock()
+        k = [0]
+
+        def state():
+            k[0] += 1
+            if k[0] == 20:
+                clock.advance(0.2)          # the bus stalled
+            return np.zeros(6)
+        _, report = pa.record_episode(state, lambda: 'f', lambda: False, fps=30, seconds=2, clock=clock)
+        self.assertIn('gap', pa.episode_problem(report, 30))
+
+    def test_record_leaves_the_arm_limp_and_writes_the_dataset(self):
+        starts, keeps = iter(['', '', 'q']), iter(['', 'r'])
+        rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
+                                 (r'Enter keeps it', lambda _p: next(keeps))])
+        ds = FakeDataset()
+        stops = iter([False] * 44 + [True] + [False] * 29 + [True])
+        moved = []
+
+        def hand():                               # the person moves the limp arm a little each frame
+            pos = rig.bus.positions()
+            rig.bus.hand({1: pos[1] + 2})
+            moved.append(1)
+            return next(stops)
+        with mock.patch.object(pa, 'open_dataset', lambda *a: ds), \
+                mock.patch.object(pa, 'enter_pressed', hand):
+            pa.mode_record(rig.arm, rig.args())
+        self.assertEqual(len(ds.episodes), 1, 'kept one episode, threw one away')
+        ep = ds.episodes[0]
+        self.assertEqual(len(ep), 45)
+        pan = [f[pa.STATE][0] for f in ep]
+        self.assertGreater(pan[-1] - pan[0], math.degrees(40 * COUNT), 'the hand moved the pan')
+        self.assertTrue(np.allclose(ep[0][pa.ACTION], ep[1][pa.STATE]))
+        self.assertTrue(ds.finalized and rig.camera.closed)
+        self.assertEqual(rig.bus.goals, [], 'record sent goals to the arm')
+        self.assertFalse(any(any(v.values()) for _, v in rig.bus.torques), 'record turned torque on')
+
+    def test_record_releases_a_holding_arm_only_after_asking(self):
+        rig = Rig(self, answers=[(r'release torque', 'no')])
+        rig.arm.arm_on()
+        with self.assertRaises(RuntimeError):
+            pa.mode_record(rig.arm, rig.args())
+        self.assertEqual(rig.bus.torque(), {i: 1 for i in range(1, 7)}, 'it went limp without a yes')
+
+
+class Limits(unittest.TestCase):
+
+    def test_the_clamp_and_your_limits_narrow_the_pan(self):
+        rig = Rig(self)
+        stops = rig.arm.profile['fitted']['clamp']['measured']['stops']['shoulder_pan']
+        limits = pa.joint_limits(rig.arm, rig.arm.profile, {})
+        lo, hi, why = limits['shoulder_pan']
+        self.assertAlmostEqual(lo, stops[0] + pp.SETUP_MARGIN)
+        self.assertAlmostEqual(hi, stops[1] - pp.SETUP_MARGIN)
+        self.assertEqual(why, 'clamp stop')
+        (rig.data / 'limits.yaml').write_text('shoulder_pan: [79.3, -70]\n')
+        mine = pa.joint_limits(rig.arm, rig.arm.profile, pa.read_user_limits())
+        self.assertAlmostEqual(mine['shoulder_pan'][0], math.radians(-70))
+        self.assertAlmostEqual(mine['shoulder_pan'][1], min(hi, math.radians(79.3)))
+        self.assertEqual(mine['shoulder_pan'][2], 'yours / clamp stop')
+        self.assertEqual(mine['elbow_flex'], limits['elbow_flex'])
+
+    def test_limits_that_leave_no_room_or_name_no_joint_are_refused(self):
+        rig = Rig(self)
+        with self.assertRaises(ValueError):
+            pa.joint_limits(rig.arm, rig.arm.profile, {'shoulder_pan': (2.0, 2.1)})
+        with self.assertRaises(ValueError):
+            pa.joint_limits(rig.arm, rig.arm.profile, {'shoulder': (0, 1)})
+
+
+class Running(unittest.TestCase):
+
+    def far_pose(self, rig):
+        """A pose the model 'wants': pan well past the clamp, everything else moved too."""
+        q = rig.arm.positions()
+        want = dict(q, shoulder_pan=q['shoulder_pan'] + 2.5, elbow_flex=q['elbow_flex'] - 0.6)
+        return pa.to_deg(want, NAMES)
+
+    def test_watch_never_sends_anything(self):
+        rig = Rig(self)
+        model = FakeModel(self.far_pose(rig))
+        with mock.patch.object(pa, 'Model', lambda path, device: model):
+            args = rig.args(model=str(rig.root))
+            pa.mode_watch(rig.arm, args)
+        self.assertGreater(model.calls, 100)
+        kinds = {p[4] for _, p in rig.bus.packets}
+        self.assertLessEqual(kinds, {tpp.si.READ, pp.SYNC_READ}, 'watch sent something other than reads')
+
+    def test_run_needs_go(self):
+        rig = Rig(self, answers=[(r'Type go', 'no')])
+        model = FakeModel(self.far_pose(rig))
+        with mock.patch.object(pa, 'Model', lambda path, device: model), self.assertRaises(KeyboardInterrupt):
+            pa.mode_run(rig.arm, rig.args(model=str(rig.root)))
+        self.assertEqual(rig.bus.goals, [])
+        self.assertEqual(model.calls, 0)
+
+    def test_run_refuses_a_speed_over_the_cap(self):
+        rig = Rig(self)
+        with self.assertRaises(SystemExit):
+            pa.mode_run(rig.arm, rig.args(speed=0.6))
+
+    def test_run_keeps_the_speed_cap_and_the_limits(self):
+        rig = Rig(self, answers=[(r'Type go', 'go')])
+        model = FakeModel(self.far_pose(rig))
+        args = rig.args(model=str(rig.root), seconds=12.0)
+        with mock.patch.object(pa, 'Model', lambda path, device: model):
+            pa.mode_run(rig.arm, args)
+        goals = rig.bus.goals
+        self.assertGreater(len(goals), 300)
+        worst, sid, _ = tpp.goal_steps(goals)
+        cap = args.speed / args.fps / COUNT + 1
+        self.assertLessEqual(worst, cap, f'servo {sid} stepped {worst} counts in one tick (cap {cap:.1f})')
+        self.assertLessEqual(tpp.window_speed(goals), args.speed * 1.05)
+        limits = pa.joint_limits(rig.arm, rig.arm.profile, {})
+        lo, hi, _ = limits['shoulder_pan']
+        pans = [tpp.rad(1, g[1]) for _, g in goals]
+        self.assertLessEqual(max(pans), hi + COUNT)
+        self.assertAlmostEqual(max(pans), hi, delta=0.01, msg='the pan did not reach the clamp limit')
+        self.assertEqual(rig.bus.torque(), {i: 1 for i in range(1, 7)}, 'left holding after the run')
+
+    def test_the_jaw_is_never_sent_below_the_floor(self):
+        rig = Rig(self, answers=[(r'Type go', 'go')])
+        arm = rig.arm
+        pick = arm.plan_pinch((0.25, 0.0, 0.010), math.radians(90), None)
+        arm.arm_on()
+        arm.move(arm.tuck(arm.positions()), clip=False)
+        arm.move(pick['hover'])
+        deep = dict(arm.goal, **pick['hover'])
+        deep['shoulder_lift'] += 0.8                  # down through the table
+        model = FakeModel(pa.to_deg(deep, NAMES))
+        args = rig.args(model=str(rig.root), seconds=6.0)
+        limits = pa.joint_limits(arm, arm.profile, {})
+        driver = pa.Driver(arm, limits, args.speed, args.floor_mm / 1000, args.fps, live=True)
+        floor = args.floor_mm / 1000
+        for _ in range(int(args.seconds * args.fps)):
+            before = arm.tool_at(driver.goal)[2]
+            goal = driver.tick(pa.from_deg(model.act(np.zeros(6), rig.camera.get(), ''), NAMES))
+            after = arm.tool_at(goal)[2]
+            self.assertTrue(after >= floor or after >= before,
+                            f'sent the jaw down to {after * 1000:.1f} mm, below the floor')
+        self.assertGreater(driver.floored, 0)
+        self.assertGreaterEqual(arm.tool_at(driver.goal)[2], args.floor_mm / 1000 - 0.002)
+
+    def test_a_blocked_joint_holds_the_arm(self):
+        rig = Rig(self, answers=[(r'Type go', 'go')])
+        model = FakeModel(self.far_pose(rig))
+        pan = rig.bus.servos[1]
+        pan.hi = pan.pos + 40                     # something in the way, 3.5 deg on
+        with mock.patch.object(pa, 'Model', lambda path, device: model), \
+                self.assertRaises(RuntimeError) as ctx:
+            pa.mode_run(rig.arm, rig.args(model=str(rig.root), seconds=12.0, speed=0.5))
+        self.assertIn('behind its goal', str(ctx.exception))
+        held = rig.bus.goals[-1][1]
+        self.assertLessEqual(abs(held[1] - pan.hi), 2, 'the hold is not where the pan stopped')
+
+
+class Training(unittest.TestCase):
+
+    def test_act_trains_on_the_mac_with_nothing_pushed(self):
+        cmd, out = pa.train_command('cube', 'act', steps=20000, batch=8, device='mps')
+        self.assertTrue(cmd[0].endswith('.venv-policy/bin/lerobot-train'))
+        for flag in ('--policy.type=act', '--policy.device=mps', '--policy.push_to_hub=false',
+                     '--dataset.repo_id=local/cube', '--steps=20000', '--batch_size=8'):
+            self.assertIn(flag, cmd)
+        self.assertIn(f'--dataset.root={pa.DATASETS / "cube"}', cmd)
+        self.assertTrue(str(out).startswith(str(pa.RUNS / 'cube-act-')))
+        self.assertIn('--num_workers=0', cmd, 'dataloader workers hung training on macOS')
+
+    def test_the_cloud_command_has_no_paths_of_this_mac(self):
+        cmd, _ = pa.train_command('cube', 'act', device='cuda', out='outputs/cube-act', here=False)
+        self.assertEqual(cmd[0], 'lerobot-train')
+        self.assertIn('--dataset.root=datasets/policy/cube', cmd)
+        self.assertFalse(any(str(pa.ROOT) in c for c in cmd))
+        self.assertNotIn('--num_workers=0', cmd)
+
+    def test_train_on_a_gpu_only_prints_what_to_run_there(self):
+        rig = Rig(self)
+        (rig.data / 'cube/meta').mkdir(parents=True)
+        (rig.data / 'cube/meta/info.json').write_text('{}')
+        with mock.patch.object(pa.subprocess, 'call') as call:
+            pa.mode_train(rig.args(name='cube', policy='smolvla', device='mps'))
+            pa.mode_train(rig.args(name='cube', policy='act', device='cuda'))
+        call.assert_not_called()
+        self.assertIn('--policy.path=lerobot/smolvla_base', rig.text())
+        self.assertIn('--policy.type=act', rig.text())
+
+    def test_train_on_the_mac_runs_lerobot_overnight_sized(self):
+        rig = Rig(self)
+        (rig.data / 'cube/meta').mkdir(parents=True)
+        (rig.data / 'cube/meta/info.json').write_text('{}')
+        with mock.patch.object(pa.subprocess, 'call', return_value=0) as call:
+            pa.mode_train(rig.args(name='cube', device='mps'))
+        cmd = call.call_args[0][0]
+        self.assertIn(f'--steps={pa.MAC_STEPS}', cmd)
+        self.assertIn('--policy.device=mps', cmd)
+
+    def test_smolvla_starts_from_the_pretrained_base(self):
+        cmd, _ = pa.train_command('cube', 'smolvla', device='cuda')
+        self.assertIn('--policy.path=lerobot/smolvla_base', cmd)
+        self.assertNotIn('--policy.type=act', cmd)
+        with self.assertRaises(ValueError):
+            pa.train_command('cube', 'pi0')
+
+    def test_the_newest_checkpoint_of_the_dataset_is_used(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.object(pa, 'RUNS', tmp):
+            self.assertIsNone(pa.latest_model('cube'))
+            for k, run in enumerate(('cube-act-1', 'other-act-2', 'cube-act-3')):
+                p = tmp / run / 'checkpoints/last/pretrained_model'
+                p.mkdir(parents=True)
+                os.utime(p, (1000 + k, 1000 + k))
+            self.assertEqual(pa.latest_model('cube').parent.parent.parent.name, 'cube-act-3')
+
+
+@unittest.skipUnless(os.environ.get('POLICY_SMOKE'), 'POLICY_SMOKE=1 runs LeRobot for real')
+class LeRobotSmoke(unittest.TestCase):
+    """The whole software chain with LeRobot itself: dataset, training, loading, acting."""
+
+    def test_record_train_load_act(self):
+        import subprocess
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='policy_smoke_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.object(pa, 'DATASETS', tmp), mock.patch.object(pa, 'RUNS', tmp / 'runs'):
+            ds = pa.open_dataset('smoke', NAMES)
+            rng = np.random.default_rng(0)
+            for _ in range(2):
+                rows = [(rng.normal(0, 20, 6).astype(np.float32),
+                         rng.integers(0, 255, (pa.HEIGHT, pa.WIDTH, 3), dtype=np.uint8)) for _ in range(40)]
+                for frame in pa.episode_frames(rows, 'touch the cube'):
+                    ds.add_frame(frame)
+                ds.save_episode()
+            ds.finalize()
+            again = pa.open_dataset('smoke', NAMES)      # carried on, not recreated
+            self.assertEqual(again.meta.total_episodes, 2)
+            again.finalize()
+            self.assertEqual(pa.dataset_task('smoke'), 'touch the cube')
+            device = 'mps' if __import__('torch').backends.mps.is_available() else 'cpu'
+            cmd, out = pa.train_command('smoke', 'act', steps=4, batch=2, device=device)
+            cmd += ['--log_freq=1', '--policy.chunk_size=10',
+                    '--policy.n_action_steps=10']
+            done = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-3000:])
+            path = pa.latest_model('smoke')
+            self.assertIsNotNone(path, f'no checkpoint under {out}')
+            model = pa.Model(path, device)
+            model.reset()
+            action = model.act(np.zeros(6, np.float32), np.zeros((pa.HEIGHT, pa.WIDTH, 3), np.uint8),
+                               'touch the cube')
+            self.assertEqual(action.shape, (6,))
+            self.assertTrue(np.all(np.isfinite(action)))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

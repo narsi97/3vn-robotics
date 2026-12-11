@@ -58,6 +58,7 @@ site/
 
 # Host-side Python for the USB servo tools (make servo-ids)
 .venv-host/
+.venv-policy/
 
 # run-local.sh: settings and secrets (learner keys, Google client), and
 # its binaries, logs and learner data.

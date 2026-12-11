@@ -100,6 +100,8 @@ FEATURES = {
     'bench': 'contact with the bench, shown in red',
     'record': 'record and replay of the arm\'s setpoints',
     'bus': 'the inspector\'s servo bus view, the packet on the wire',
+    'clamp': 'the table clamp the real arm is fitted with, under and beside its base: the '
+             'base turns only as far as the clamp lets the shoulder',
     'cube': 'a cube on the bench to reach for',
     'camera': 'an overhead camera, and its picture inset in the view',
     'dataset': 'the inspector\'s dataset view: a recording as episode rows',
@@ -108,6 +110,12 @@ FEATURES = {
 }
 #: Features for a stage's finished scene, not the Lab page.
 FINAL_ONLY = ('sort',)
+#: Features that are parts fitted to the real robot, each drawn from the
+#: profile's `fitted:` block of the same name. A lesson fits one with
+#: `lab: fits: [...]`, and like a part bolted on, it stays: that lesson's
+#: scene and every later one has it (the reader can take it off in the
+#: view, as they could the real one).
+FITTED = ('clamp',)
 #: The trays a `sort` prompt may send a colour to, and the colours.
 SIDES = ('left', 'right')
 COLOURS = ('red', 'blue')
@@ -187,11 +195,19 @@ def validate_scene(where, scene):
     return errors
 
 
+def lesson_fits(lesson):
+    """The parts a lesson fits (its `lab: fits:`), which stay from then on."""
+    lab = lesson.get('lab') if isinstance(lesson.get('lab'), dict) else {}
+    fits = lab.get('fits')
+    return [n for n in fits if n in FITTED] if isinstance(fits, list) else []
+
+
 def scenes(view):
     """
     Every lesson's scene, as {lesson id: (features, caption)}: what the
-    stages up to and including its own have added, plus what the lesson's
-    own `lab: scene:` adds. The caption is its stage's, or the nearest
+    stages up to and including its own have added, the parts fitted by
+    any lesson up to and including it, plus what the lesson's own
+    `lab: scene:` adds. The caption is its stage's, or the nearest
     earlier stage's that has one.
     """
     have, caption, out = [], '', {}
@@ -202,6 +218,9 @@ def scenes(view):
                 have.append(name)
         caption = scene.get('caption') or caption
         for lesson in stage['lessons']:
+            for name in lesson_fits(lesson):
+                if name not in have:
+                    have.append(name)
             own = (lesson.get('lab') or {}).get('scene') if isinstance(lesson.get('lab'), dict) else None
             extra = [n for n in (own or []) if n in FEATURES and n not in have]
             out[lesson['id']] = (have + extra, caption)
@@ -219,6 +238,11 @@ def stage_scenes(view):
         for name in scene.get('adds') or []:
             if name in FEATURES and name not in have:
                 have.append(name)
+        # A part a lesson fitted is on the arm when the stage ends.
+        for lesson in stage['lessons']:
+            for name in lesson_fits(lesson):
+                if name not in have:
+                    have.append(name)
         caption = scene.get('caption') or caption
         final = [n for n in scene.get('final') or [] if n in FEATURES and n not in have]
         shown = scene.get('final_caption') if final else None
@@ -456,6 +480,11 @@ def robot_model(root, profile):
                   ((servos.get(servo_name) or {}).get('watch') or {}).items()},
         # The profile's optional lab: block (start_pose, direct_joints).
         'lab': profile.get('lab') or {},
+        # Parts fitted to the real robot that the description does not
+        # have (the SO-101's table clamp), each with where it stops the arm
+        # once build_lab() has worked that out. A lesson's scene shows one
+        # only once a lesson has fitted it (`lab: fits:`).
+        'fitted': fitted_parts(profile),
         # The overhead camera's pose and lens, from the profile that the
         # simulator's camera is built from, so the lab's inset and the
         # simulated picture cannot drift apart. Only what the lab uses
@@ -467,6 +496,332 @@ def robot_model(root, profile):
            and all(k in camera for k in ('parent', 'xyz', 'rpy', 'hfov_deg', 'width', 'height'))
            else {}),
     }
+
+
+# ------------------------------------------------------------ fitted parts
+#
+# A part fitted to the real robot that its description does not have:
+# the profile's `fitted:` block. The SO-101's is the table clamp it is
+# mounted with. A part is a few vertical prisms (an outline, extruded
+# between two heights) in its own frame, in millimetres, measured off the
+# printed part; where it sits on the robot is a position and a turn in
+# its parent link's frame.
+#
+# A part fixed beside a joint can stop it, as the clamp stops the base.
+# Where is found here, from the geometry, not typed: each point on the
+# surface of the link the joint turns travels a circle about the joint's
+# axis, and the first place that circle crosses an edge of the part is
+# where that point meets it. The nearest such crossing, either way, is
+# the joint's stop. The profile also says where the real arm stopped,
+# measured; the two must agree, or `make site` fails and says by how much.
+
+#: Metres between points spread across each triangle of the moving link.
+#: Vertices alone are not enough: a broad flat face has its corners far
+#: apart, and an edge of the part can pass through it with none inside.
+SURFACE_STEP = 0.0015
+#: Points in the same cell of this size, metres, count once: the first
+#: one is kept, where it is. Snapping them to the cell would move a
+#: grazing contact by degrees.
+SURFACE_GRID = 0.0005
+#: What the profile's `placement:` may say about where the part sits:
+#: measured on the robot, fitted to measured stops, or assumed.
+PLACEMENTS = ('measured', 'fitted', 'assumed')
+
+
+def _rpy_matrix(rpy):
+    """URDF roll, pitch, yaw as a rotation matrix: Rz(yaw) Ry(pitch) Rx(roll)."""
+    r, p, y = rpy
+    cr, sr, cp, sp, cy, sy = (math.cos(r), math.sin(r), math.cos(p), math.sin(p),
+                              math.cos(y), math.sin(y))
+    return ((cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
+            (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
+            (-sp, cp * sr, cp * cr))
+
+
+def _turn(m, v):
+    return tuple(m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2] for i in range(3))
+
+
+def _inside(outline, x, y):
+    """Whether (x, y) is inside a polygon: the even-odd rule, as lab.js has it."""
+    hit = False
+    for i, (x1, y1) in enumerate(outline):
+        x2, y2 = outline[(i + 1) % len(outline)]
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            hit = not hit
+    return hit
+
+
+def _pairs(value, count=None):
+    return (isinstance(value, list) and (count is None or len(value) == count)
+            and all(_number(v) for v in value))
+
+
+def validate_fitted(profile):
+    """Problems with the profile's `fitted:` block, as strings."""
+    block = (profile or {}).get('fitted')
+    if block is None:
+        return []
+    if not isinstance(block, dict):
+        return ['profile: `fitted` maps a part\'s name to the part']
+    errors = []
+    for name, part in block.items():
+        where = f'profile fitted part {name!r}'
+        if name not in FITTED:
+            errors.append(f'{where}: the lab draws only {", ".join(FITTED)}')
+        if not isinstance(part, dict):
+            errors.append(f'{where}: is a mapping')
+            continue
+        for key in ('title', 'parent'):
+            if not isinstance(part.get(key), str) or not part[key].strip():
+                errors.append(f'{where}: has no `{key}`')
+        if not _pairs(part.get('at_mm'), 3):
+            errors.append(f'{where}: `at_mm` is [x, y, z], millimetres in its parent link')
+        if not _number(part.get('yaw_deg')):
+            errors.append(f'{where}: `yaw_deg` is its turn about the parent\'s z, degrees')
+        if part.get('placement') not in PLACEMENTS:
+            errors.append(f'{where}: `placement` is one of {", ".join(PLACEMENTS)}: '
+                          f'where it sits must say how that is known')
+        shapes = part.get('shapes')
+        if not isinstance(shapes, list) or not shapes:
+            errors.append(f'{where}: has no `shapes`')
+            shapes = []
+        for i, shape in enumerate(shapes, 1):
+            swhere = f'{where} shape {i}'
+            if not isinstance(shape, dict) or not isinstance(shape.get('name'), str):
+                errors.append(f'{swhere}: needs a `name`')
+                continue
+            z = shape.get('z_mm')
+            if not _pairs(z, 2) or not z[0] < z[1]:
+                errors.append(f'{swhere} ({shape["name"]}): `z_mm` is [bottom, top], bottom lower')
+            outline = shape.get('outline_mm')
+            if (not isinstance(outline, list) or len(outline) < 3
+                    or not all(_pairs(p, 2) for p in outline)):
+                errors.append(f'{swhere} ({shape["name"]}): `outline_mm` is three or more [x, y]')
+        measured = part.get('measured')
+        if measured is not None and not isinstance(measured, dict):
+            errors.append(f'{where}: `measured` is a mapping: stops, date, record, within_deg')
+        elif measured is not None:
+            stops = measured.get('stops')
+            if not isinstance(stops, dict) or not stops:
+                errors.append(f'{where}: `measured` needs `stops`, joint: [lower, upper] radians')
+                stops = {}
+            for joint, pair in stops.items():
+                if not _pairs(pair, 2) or not pair[0] < pair[1]:
+                    errors.append(f'{where}: measured stops of {joint} are [lower, upper] radians')
+            if not _number(measured.get('within_deg')) or measured['within_deg'] <= 0:
+                errors.append(f'{where}: `measured` needs `within_deg`, how far the lab may '
+                              f'stop from the real arm')
+    return errors
+
+
+def fitted_parts(profile):
+    """
+    The profile's fitted parts the lab can draw, for lab.json: metres and
+    radians, outlines as [x, y]. Their `stops` are added by part_stops().
+    """
+    out = {}
+    for name, part in ((profile or {}).get('fitted') or {}).items():
+        if name not in FITTED or validate_fitted({'fitted': {name: part}}):
+            continue
+        measured = part.get('measured') or {}
+        out[name] = {
+            'title': part['title'],
+            'source': part.get('source', ''),
+            'parent': part['parent'],
+            'xyz': [round(v / 1000, 6) for v in part['at_mm']],
+            'yaw': round(math.radians(part['yaw_deg']), 6),
+            'placement': part['placement'],
+            'shapes': [{'name': s['name'],
+                        'z': [round(v / 1000, 6) for v in s['z_mm']],
+                        'outline': [[round(x / 1000, 6), round(y / 1000, 6)]
+                                    for x, y in s['outline_mm']]}
+                       for s in part['shapes']],
+            'measured': ({'stops': {j: [float(a), float(b)] for j, (a, b) in measured['stops'].items()},
+                          'date': str(measured.get('date', '')),
+                          'record': str(measured.get('record', '')),
+                          'within_deg': float(measured['within_deg'])}
+                         if measured else None),
+        }
+    return out
+
+
+def stl_surface(data, step=SURFACE_STEP, keep=None):
+    """
+    Points spread over every triangle of a binary STL, no farther apart
+    than `step` along an edge. `keep(a, b, c)` may skip a triangle by its
+    corners before it is sampled.
+    """
+    count = struct.unpack_from('<I', data, 80)[0]
+    out = []
+    for i in range(count):
+        a0, a1, a2, b0, b1, b2, c0, c1, c2 = struct.unpack_from('<9f', data, 84 + 50 * i + 12)
+        if keep and not keep((a0, a1, a2), (b0, b1, b2), (c0, c1, c2)):
+            continue
+        edge = max(math.dist((a0, a1, a2), (b0, b1, b2)), math.dist((b0, b1, b2), (c0, c1, c2)),
+                   math.dist((c0, c1, c2), (a0, a1, a2)))
+        n = max(1, math.ceil(edge / step))
+        for u in range(n + 1):
+            for v in range(n + 1 - u):
+                s, t = u / n, v / n
+                out.append((a0 + s * (b0 - a0) + t * (c0 - a0), a1 + s * (b1 - a1) + t * (c1 - a1),
+                            a2 + s * (b2 - a2) + t * (c2 - a2)))
+    return out
+
+
+def _first_contact(points, centre, sign, shapes):
+    """
+    How far a joint turns each way before any of `points` meets a shape:
+    (positive, negative), radians, None where it never does, 0 where one
+    is inside a shape already. Everything is in the part's frame, whose z
+    is the joint's axis through `centre`; `sign` is +1 if a positive turn
+    is anticlockwise seen from above, -1 if clockwise.
+    """
+    two = 2 * math.pi
+    cx, cy = centre
+    up = down = math.inf
+    for x, y, z in points:
+        dx, dy = x - cx, y - cy
+        r2 = dx * dx + dy * dy
+        if r2 < 1e-12:
+            continue
+        phi = math.atan2(dy, dx)
+        for outline, z0, z1 in shapes:
+            if not z0 <= z <= z1:
+                continue
+            if _inside(outline, x, y):
+                return 0.0, 0.0
+            # Where the point's circle crosses each edge of the outline.
+            for i, (x1, y1) in enumerate(outline):
+                x2, y2 = outline[(i + 1) % len(outline)]
+                ex, ey, fx, fy = x2 - x1, y2 - y1, x1 - cx, y1 - cy
+                a = ex * ex + ey * ey
+                b = 2 * (fx * ex + fy * ey)
+                disc = b * b - 4 * a * (fx * fx + fy * fy - r2)
+                if a == 0 or disc < 0:
+                    continue
+                root = math.sqrt(disc)
+                for t in ((-b - root) / (2 * a), (-b + root) / (2 * a)):
+                    if 0 <= t <= 1:
+                        turn = (math.atan2(fy + t * ey, fx + t * ex) - phi) % two
+                        ahead, behind = (turn, -turn % two) if sign > 0 else (-turn % two, turn)
+                        up, down = min(up, ahead), min(down, behind)
+    return (None if up == math.inf else up), (None if down == math.inf else down)
+
+
+_STOPS = {}
+
+
+def part_stops(root, profile, part):
+    """
+    {joint: [lower, upper]}: where the part stops each joint on its parent
+    link that turns about the part's own vertical, each end the joint's own
+    limit where the part never meets it. Raises ValueError if the part is
+    already in the arm with every joint at zero.
+    """
+    key = (str(root), json.dumps(part, sort_keys=True))
+    if key in _STOPS:
+        return _STOPS[key]
+    urdf = pathlib.Path(root) / VENDOR / profile['description']['urdf']
+    links, joints = parse_urdf(urdf.read_text())
+    x0, y0, z0 = part['xyz']
+    cyaw, syaw = math.cos(part['yaw']), math.sin(part['yaw'])
+
+    def to_part(p):
+        dx, dy = p[0] - x0, p[1] - y0
+        return (cyaw * dx + syaw * dy, -syaw * dx + cyaw * dy, p[2] - z0)
+
+    shapes = [([tuple(p) for p in s['outline']], s['z'][0], s['z'][1]) for s in part['shapes']]
+    low = min(z for _, z, _ in shapes)
+    high = max(z for _, _, z in shapes)
+    stops = {}
+    for joint in joints:
+        if joint['parent'] != part['parent'] or joint['type'] != 'revolute':
+            continue
+        origin = _rpy_matrix(joint['rpy'])
+        axis = _turn(origin, joint['axis'])
+        # The axis as the part sees it: only one along the part's own
+        # vertical turns its link in the plane the outlines are drawn in.
+        # Within a thousandth of a radian: upstream writes pi as 3.14159.
+        ax, ay = cyaw * axis[0] + syaw * axis[1], -syaw * axis[0] + cyaw * axis[1]
+        norm = math.sqrt(sum(v * v for v in axis)) or 1.0
+        if math.hypot(ax, ay) > 1e-3 * norm:
+            continue
+        centre = to_part(joint['xyz'])[:2]
+        reach = max(math.hypot(x - centre[0], y - centre[1])
+                    for outline, _, _ in shapes for x, y in outline)
+        points = {}
+        for visual in links[joint['child']]['visuals']:
+            place = _rpy_matrix(visual['rpy'])
+            scale = visual['scale']
+
+            def in_parent(p, place=place, scale=scale, visual=visual):
+                q = _turn(place, (p[0] * scale[0], p[1] * scale[1], p[2] * scale[2]))
+                q = _turn(origin, (q[0] + visual['xyz'][0], q[1] + visual['xyz'][1],
+                                   q[2] + visual['xyz'][2]))
+                return to_part((q[0] + joint['xyz'][0], q[1] + joint['xyz'][1],
+                                q[2] + joint['xyz'][2]))
+
+            def keep(*corners, in_parent=in_parent):
+                zs = [in_parent(c)[2] for c in corners]
+                return max(zs) >= low and min(zs) <= high
+
+            source = mesh_path(urdf.parent, visual['file'])
+            for p in stl_surface(source.read_bytes(), keep=keep):
+                q = in_parent(p)
+                if low <= q[2] <= high and math.hypot(q[0] - centre[0], q[1] - centre[1]) <= reach:
+                    points.setdefault(tuple(round(v / SURFACE_GRID) for v in q), q)
+        if not points:
+            continue
+        ahead, behind = _first_contact(points.values(), centre, 1 if axis[2] * norm > 0 else -1, shapes)
+        if ahead == 0.0:
+            raise ValueError(f'the {part["title"].lower()} is inside {joint["child"]} with every '
+                             f'joint at zero: move it in the profile')
+        lower, upper = joint.get('lower', -math.pi), joint.get('upper', math.pi)
+        if ahead is None and behind is None:
+            continue
+        stops[joint['name']] = [round(max(lower, -behind), 4) if behind is not None else lower,
+                                round(min(upper, ahead), 4) if ahead is not None else upper]
+    _STOPS[key] = stops
+    return stops
+
+
+def check_fitted(root, profile):
+    """
+    Where each fitted part stops the arm, against where the real arm
+    stopped: problems as strings. Needs the fetched description, so a
+    checkout without it (CI's course job) checks only the block's form.
+    """
+    errors = validate_fitted(profile)
+    urdf = pathlib.Path(root) / VENDOR / ((profile or {}).get('description') or {}).get('urdf', '')
+    if errors or not urdf.is_file():
+        return errors
+    for name, part in fitted_parts(profile).items():
+        where = f'profile fitted part {name!r}'
+        try:
+            stops = part_stops(root, profile, part)
+        except (ValueError, OSError, KeyError, struct.error) as error:
+            errors.append(f'{where}: {error} (a mesh cut off part-way? `make so101-fetch` '
+                          f'fetches the arm again)' if isinstance(error, struct.error) else f'{where}: {error}')
+            continue
+        measured = part['measured']
+        if not measured:
+            continue
+        for joint, real in measured['stops'].items():
+            lab = stops.get(joint)
+            if lab is None:
+                errors.append(f'{where}: the real {joint} stopped at {real}, but in the lab '
+                              f'the part never meets it: move it in the profile')
+                continue
+            for end, here, there in (('lower', lab[0], real[0]), ('upper', lab[1], real[1])):
+                if abs(math.degrees(here - there)) > measured['within_deg']:
+                    errors.append(
+                        f'{where}: {joint} stops at {math.degrees(here):+.1f} deg in the lab '
+                        f'and at {math.degrees(there):+.1f} deg on the real arm ({end} end, '
+                        f'measured {measured["date"]}), more than {measured["within_deg"]:g} deg '
+                        f'apart. Move the part in the profile (at_mm, yaw_deg) until they agree, '
+                        f'or measure the arm again')
+    return errors
 
 
 # ------------------------------------------------------------------ meshes
@@ -945,7 +1300,8 @@ def lab_facts(root):
             if joint['name'] in joints and 'lower' in joint and 'upper' in joint:
                 limits[joint['name']] = (joint['lower'], joint['upper'])
     return {'joints': joints, 'poses': list(profile['poses']), 'limits': limits,
-            'steps': len(jog_steps(root)) if teleop.exists() else None}
+            'steps': len(jog_steps(root)) if teleop.exists() else None,
+            'fitted': list(profile.get('fitted') or {})}
 
 
 def _number(value):
@@ -977,6 +1333,21 @@ def validate_lab(where, lab, facts, scene=None):
                                   f'lab has (it has: {", ".join(FEATURES)})')
             if scene is not None:
                 scene = list(scene) + [n for n in own if n in FEATURES]
+    fits = lab.get('fits')
+    if fits is not None:
+        if not isinstance(fits, list) or not fits:
+            errors.append(f'{where}: lab `fits` is a list of the parts this lesson fits '
+                          f'to the arm')
+        else:
+            for name in fits:
+                if name not in FITTED:
+                    errors.append(f'{where}: lab fits {name!r}, which is not a part the '
+                                  f'lab draws (it draws: {", ".join(FITTED)})')
+                elif facts and name not in facts.get('fitted', ()):
+                    errors.append(f'{where}: lab fits {name!r}, but the profile has no '
+                                  f'`fitted: {name}:` block to draw it from')
+            if scene is not None:
+                scene = list(scene) + [n for n in fits if n in FITTED]
     tasks = lab.get('tasks')
     if not isinstance(tasks, list) or not tasks:
         return errors + [f'{where}: `lab` has no `tasks`']
@@ -1069,11 +1440,15 @@ def lab_lessons(view):
 def tasks_json(view, render_inline, render_block):
     """Every lesson's lab tasks, keyed by lesson id, for the page."""
     out = {}
+    have = scenes(view)
     for lesson in lab_lessons(view):
         out[lesson['id']] = {
             'title': lesson['title'],
             'stage': lesson['stage']['title'],
             'href': f'lesson-{lesson["id"]}.html',
+            # The parts fitted to the arm by this lesson: on the Lab page
+            # its tasks run with these on and the others off.
+            'fitted': [n for n in FITTED if n in have.get(lesson['id'], ([], ''))[0]],
             'brief': render_block(lesson['lab']['brief']),
             'tasks': [{'do': render_inline(t['do']), 'check': t['check'],
                        'hint': render_inline(t['hint']) if t.get('hint') else ''}
@@ -1206,6 +1581,17 @@ span.jname { cursor: default; }
 .jctl input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); margin: 0; }
 .jrow .rng { font: 10.5px/1 var(--mono); color: var(--dim); white-space: nowrap;
              margin: 4px 0 0 36px; }
+/* A fitted part's stops (the table clamp's, on the base), under the
+   joint's own range; struck through while the part is taken off. */
+.jrow .rng.fit { color: var(--warn); margin-top: 3px; }
+.jrow .rng.fit.off { color: var(--dim); text-decoration: line-through; }
+.jrow .rng.mine { color: var(--violet); margin-top: 3px; }
+.jrow .mylim { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px;
+  font: 11px/1 var(--mono); color: var(--dim); }
+.jrow .mylim[hidden], .jrow .rng.mine[hidden] { display: none; }
+.jrow .mylim input { width: 52px; padding: 3px 4px; font: inherit; color: var(--ink);
+  background: transparent; border: 1px solid var(--line); border-radius: 5px; }
+.jrow .mylim .chip { padding: 2px 8px; font-size: 11px; }
 .jog, .tiny { flex: none; display: inline-grid; place-items: center; width: 30px; height: 26px;
               padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
               color: var(--ink); font: 600 15px/1 var(--mono); cursor: pointer;
@@ -1641,7 +2027,14 @@ ICONS = {
     'leader': '<path d="M5 20h5M7.5 20v-6l5-5 4 2"/><circle cx="7.5" cy="14" r="1.6"/>'
               '<circle cx="12.5" cy="9" r="1.6"/><path d="M16.5 11l2.5-2.5"/>',
     'game': '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14 14h-4l-1.6 1.8A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="13.5" r=".6"/>',
+    'clamp': '<path d="M18 5H7v14h5"/><path d="M18 5v4M15 13v7M12 13h6"/>',
 }
+
+
+def fitted_shown(model, have):
+    """The model's fitted parts that this scene has: {name: part}."""
+    return {name: part for name, part in ((model or {}).get('fitted') or {}).items()
+            if name in have}
 
 
 def icon(name):
@@ -1787,6 +2180,11 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
         if 'camera' in have:
             tools.append(f'<button data-camera aria-pressed="{str(inline_mode).lower()}" aria-label="Camera view" '
                          f'title="The overhead camera\'s picture">{icon("camera")}<span>Camera</span></button>')
+        for name, part in fitted_shown(model, have).items():
+            tools.append(f'<button data-fitted="{esc(name)}" aria-pressed="true" '
+                         f'aria-label="{esc(part["title"])}" title="{esc(part["title"])}: '
+                         f'on the arm, or taken off">{icon(name)}<span>{esc(name.capitalize())}</span>'
+                         f'</button>')
         tools.append(f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">'
                      f'{icon("view")}<span>View</span></button>')
         rec = []
@@ -1846,6 +2244,8 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                      '</header><div class="body">')
         limits = {j['name']: j for j in model['joints']}
         rows = model['arm']['joints'] + [model['gripper']['joint']]
+        # A fitted part narrows the joints it stops: written under each.
+        fitted = fitted_shown(model, have)
         steps = len(model.get('teleop', {}).get('jog_steps', ())) or 4
         if teleop:
             # The step size and the base: the teleop's - + and w a s d keys.
@@ -1888,7 +2288,11 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                 f'{jog(1, up, "+")}</div>'
                 f'<div class="rng{"" if teleop else " flat"}">'
                 f'{_deg(joint["lower"])} &hellip; {_deg(joint["upper"])}</div>'
-                f'</div>')
+                + ''.join(f'<div class="rng fit{"" if teleop else " flat"}" data-fitted="{esc(part_name)}">'
+                          f'{esc(part_name)}: {_deg(stop[0])} &hellip; {_deg(stop[1])}</div>'
+                          for part_name, part in fitted.items()
+                          if (stop := part.get('stops', {}).get(name)))
+                + '</div>')
         parts.append('</div>')
         parts.append('<div class="poses" aria-label="Named poses">')
         for name in model['poses']:
@@ -2166,6 +2570,14 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
 
     model['teleop'] = {'jog_steps': jog_steps(root), 'speed': 1,
                        'jog_seconds': JOG_SECONDS, 'home_seconds': HOME_SECONDS}
+    # Where each fitted part stops the arm: worked out from the geometry
+    # here, once, so the page only narrows the joint. `make site` has
+    # already compared it with where the real arm stopped (check_fitted).
+    for part in model['fitted'].values():
+        try:
+            part['stops'] = part_stops(root, profile, part)
+        except (ValueError, OSError, KeyError, struct.error):
+            part['stops'] = {}
     lab = folder / 'lab'
     meshes = lab / 'meshes'
     meshes.mkdir(parents=True, exist_ok=True)

@@ -94,6 +94,7 @@ help:
 	@echo "  make servo-ids Number a new arm's servos 1-6, one at a time (on the host, over USB)"
 	@echo "  make find-zero Measure the arm's joint zeros by hand, read-only (on the host)"
 	@echo "  make serial-relay  Serve the arm's USB port as TCP for make robot (on a Mac host)"
+	@echo "  make policy    An open robot model on the real arm: record, train, watch, run (on a Mac host)"
 	@echo "  make leader-lag  How far behind the leader the follower runs"
 	@echo ""
 	@echo "  make dash      Live dashboard             -> $(DASH)"
@@ -438,6 +439,64 @@ serial-relay:
 	@test -x .venv-host/bin/python || python3 -m venv .venv-host
 	@.venv-host/bin/python -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	.venv-host/bin/python -I scripts/serial_relay.py $(PORT) $(ARGS)
+
+# Pick what the laptop camera sees and place it, on the real SO-101, from
+# the Mac (scripts/pick_place.py). CMD: check | wiggle | teach | run.
+# teach and run open the camera, which macOS allows only to an app with
+# camera permission: pick-place-terminal runs it in Terminal.app.
+pick-place: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	$(HOST_PY) -I scripts/pick_place.py $(or $(CMD),check) $(PORT) $(ARGS)
+
+pick-place-terminal: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@f=$${TMPDIR:-/tmp}/3vn-pick-place.command; \
+	  printf '#!/bin/zsh\ncd "%s" && %s -I scripts/pick_place.py %s %s %s\necho; read "?Press Enter to close. "\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(or $(CMD),session)" "$(PORT)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; open -a Terminal $$f; echo "  opened Terminal: $$f"
+
+# Where each joint of the real arm really stops: a slow, low-torque sweep of
+# each joint, planned through the kinematics first. Prompts for go, so Terminal.
+arm-range:
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	$(HOST_PY) -I scripts/arm_range.py $(PORT) $(ARGS)
+
+arm-range-terminal:
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@f=$${TMPDIR:-/tmp}/3vn-arm-range.command; \
+	  printf '#!/bin/zsh\ncd "%s" && %s -I scripts/arm_range.py %s %s\necho; read "?Press Enter to close. "\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(PORT)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; open -a Terminal $$f; echo "  opened Terminal: $$f"
+
+# An open robot model (LeRobot's ACT or SmolVLA) on the real SO-101, from
+# the Mac (scripts/policy_arm.py). LeRobot lives in its own .venv-policy
+# (Python 3.12, about 1.3 GB) and drives nothing itself: the arm goes
+# through pick_place's bus code. CMD: check | record | watch | run.
+# record, watch and run open the camera: policy-terminal runs them in
+# Terminal.app. TASK is what the demonstrations do, in words (no ' in it).
+.PHONY: policy-setup policy policy-terminal policy-train policy-test
+POLICY_PY := .venv-policy/bin/python
+LEROBOT   := lerobot[smolvla,dataset,training]==0.7.1
+policy-setup:
+	@command -v uv >/dev/null || { echo "  needs uv: https://docs.astral.sh/uv/"; exit 1; }
+	@test -x $(POLICY_PY) || uv venv --python 3.12 .venv-policy
+	@$(POLICY_PY) -c "import lerobot, serial, yaml" 2>/dev/null || \
+	  uv pip install --python $(POLICY_PY) "$(LEROBOT)" pyserial pyyaml
+
+policy: policy-setup
+	TASK='$(TASK)' $(POLICY_PY) -I scripts/policy_arm.py $(or $(CMD),check) $(PORT) $(ARGS)
+
+policy-terminal: policy-setup
+	@f=$${TMPDIR:-/tmp}/3vn-policy.command; \
+	  printf '#!/bin/zsh\ncd "%s" && TASK=%s %s -I scripts/policy_arm.py %s %s %s\necho; read "?Press Enter to close. "\n' \
+	    "$(CURDIR)" "'$(TASK)'" "$(POLICY_PY)" "$(or $(CMD),record)" "$(PORT)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; open -a Terminal $$f; echo "  opened Terminal: $$f"
+
+policy-train: policy-setup
+	$(POLICY_PY) -I scripts/policy_arm.py train $(ARGS)
+
+policy-test: policy-setup
+	$(POLICY_PY) -I scripts/test_policy_arm.py
 
 fake-bus: build
 	@echo ""

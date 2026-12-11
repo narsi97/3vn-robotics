@@ -243,6 +243,22 @@ measured task set:
    The learned policy is promoted only if it beats the scripted pipeline
    on the capstone's task set.
 
+   **Started early (2026-12-10), at the user's request.** The path chosen:
+   ACT first, trained and run on the laptop (Apple-silicon GPU), then
+   SmolVLA on the same data, trained on a rented GPU and run on the
+   laptop. No leader arm: demonstrations are given by moving the limp
+   follower by hand. LeRobot (0.7.1, in its own `.venv-policy`) supplies
+   the models and the dataset format only; the arm is driven through
+   `pick_place.py`'s bus code, never LeRobot's SO-101 driver, which keeps
+   a calibration of its own and writes it to the servos. Tooling:
+   `scripts/policy_arm.py` (`make policy`, `policy-terminal`,
+   `policy-train`, `policy-test`), taught first in stage 6's
+   `learn-from-demonstration`, which stays planned until it has run on
+   the real arm. Stage 8 reuses it with the sorting task and the
+   prompt. Checked 2026-12-10: pi0.5 (4B, Gemma terms) and GR00T N1.7
+   (3B, NVIDIA Open Model License) need a large NVIDIA GPU, so they are
+   at most a cloud bonus, not the laptop path.
+
 **Safety envelope** for every level: only known classes and bowls, only
 inside the surveyed table area (section 5), the existing speed cap and
 hold-on-fault gate, and a refusal that says which rule a prompt broke.
@@ -386,9 +402,10 @@ M2 and M3 can start now and run beside M0.
    course default.
 3. **Object list.** The five classes in section 3, or others the
    student can buy anywhere.
-4. **Dataset format for the stretch policy.** LeRobot's dataset format
-   (needed to train SmolVLA or ACT with LeRobot) or the repo's own
-   `threevn_data` format with an exporter.
+4. **Dataset format for the stretch policy.** Decided 2026-12-10:
+   LeRobot's dataset format (v3) directly, so its training and viewing
+   tools read it as it is. The manifest and episode split of the
+   `datasets` lesson are still to be added on top of it.
 5. **The optional language-model layer.** In the course, or left out to
    keep Season 1 simpler.
 6. **Stage 6 and stage 7 order.** Stage 7 produces the first SO-101

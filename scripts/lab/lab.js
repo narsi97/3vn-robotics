@@ -401,6 +401,98 @@ async function main() {
   controls.addEventListener('start', () => { moved = true; });
   resetView();
   controls.addEventListener('change', () => { dirty = true; });
+  // ------------------------------------------------------ fitted parts
+  // Parts fitted to the real arm that its description does not have: the
+  // SO-101's table clamp. lab.json gives each one's shapes (outlines
+  // raised between two heights, in its parent link) and where it stops
+  // the joints beside it, which build_lab.py worked out from the meshes
+  // and checked against the real arm's measured stops. While a part is
+  // on, those stops are the joints' limits; taken off, the description's
+  // limits are back. What is below the bench top is drawn faint: the
+  // bench is a floor here, where the real one is a table with an edge.
+  // Added after the view is framed, so the frame stays the arm's.
+  const fullRange = Object.fromEntries(Object.keys(J).map((n) => [n, [J[n].lower, J[n].upper]]));
+  const fitted = {};
+  for (const [name, part] of Object.entries(model.fitted || {})) {
+    if (!has(name) || !links[part.parent]) continue;
+    const group = new THREE.Group();
+    group.position.fromArray(part.xyz);
+    group.rotation.z = part.yaw;
+    links[part.parent].add(group);
+    robot.updateMatrixWorld(true);
+    const floor = -group.getWorldPosition(new THREE.Vector3()).z;  // the bench, in the part's frame
+    const solid = new THREE.MeshStandardMaterial({ color: 0x8b94a3, roughness: 0.8, metalness: 0 });
+    const faint = new THREE.MeshStandardMaterial({ color: 0x8b94a3, roughness: 0.8, metalness: 0,
+                                                   transparent: true, opacity: 0.22, depthWrite: false });
+    const edge = new THREE.LineBasicMaterial({ color: 0x2a2f37, transparent: true, opacity: 0.55 });
+    for (const shape of part.shapes) {
+      const outline = new THREE.Shape(shape.outline.map(([x, y]) => new THREE.Vector2(x, y)));
+      const [z0, z1] = shape.z;
+      for (const [lo, hi, material] of [[Math.max(z0, floor), z1, solid], [z0, Math.min(z1, floor), faint]]) {
+        if (hi - lo < 1e-4) continue;
+        const geometry = new THREE.ExtrudeGeometry(outline, { depth: hi - lo, bevelEnabled: false });
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.position.z = lo;
+        mesh.castShadow = mesh.receiveShadow = material === solid;
+        group.add(mesh);
+        if (material === solid) {
+          const lines = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 30), edge);
+          lines.position.z = lo;
+          group.add(lines);
+        }
+      }
+    }
+    fitted[name] = { part, group, solid, on: true, pending: false };
+  }
+  // Your own limits, set in the Joints panel: an arm joint's range made
+  // narrower still, say short of where it touches the clamp. Radians,
+  // either end may be null; kept in this browser, per profile. A limit set
+  // with the joint outside it waits until the joint has been turned back.
+  const MINE_KEY = `3vn-lab:limits:${model.profile}`;
+  let mine = {};
+  try { mine = JSON.parse(localStorage.getItem(MINE_KEY) || '{}') || {}; } catch (e) { mine = {}; }
+  mine = Object.fromEntries(Object.entries(mine)
+    .filter(([n, v]) => ARM.includes(n) && Array.isArray(v) && v.length === 2)
+    .map(([n, v]) => [n, v.map((x) => (Number.isFinite(x) ? x : null))]));
+  const mineWaiting = new Set();
+  // Each joint's limits: the description's, narrowed by every part that is
+  // on, then by yours.
+  function fitLimits() {
+    for (const [n, [lo, hi]] of Object.entries(fullRange)) { J[n].lower = lo; J[n].upper = hi; }
+    for (const f of Object.values(fitted)) {
+      if (!f.on) continue;
+      for (const [n, [lo, hi]] of Object.entries(f.part.stops || {})) {
+        if (!J[n]) continue;
+        J[n].lower = Math.max(J[n].lower, lo);
+        J[n].upper = Math.min(J[n].upper, hi);
+      }
+    }
+    for (const [n, [lo, hi]] of Object.entries(mine)) {
+      if (!J[n] || mineWaiting.has(n)) continue;
+      if (lo !== null) J[n].lower = Math.min(Math.max(J[n].lower, lo), J[n].upper);
+      if (hi !== null) J[n].upper = Math.max(Math.min(J[n].upper, hi), J[n].lower);
+    }
+  }
+  // Whether this end of a joint's range is your limit.
+  const mineAt = (n, end) => {
+    const at = mine[n] ? mine[n][end === 'upper' ? 1 : 0] : null;
+    return at !== null && !mineWaiting.has(n) && Math.abs(J[n][end] - at) < 1e-9;
+  };
+  fitLimits();
+  // The part, if any, that makes this end of a joint's range: its title.
+  function stopper(n, end) {
+    for (const f of Object.values(fitted)) {
+      const stop = f.on && (f.part.stops || {})[n];
+      if (!stop) continue;
+      const at = end === 'upper' ? stop[1] : stop[0];
+      if (Math.abs(at - fullRange[n][end === 'upper' ? 1 : 0]) > 1e-6 && Math.abs(at - J[n][end]) < 1e-9 && !mineAt(n, end)) {
+        return f.part.title.toLowerCase();
+      }
+    }
+    return '';
+  }
+  const limitNote = (n, end) => (mineAt(n, end) ? `${n} at your limit`
+    : stopper(n, end) ? `${n} against the ${stopper(n, end)}` : `${n} at its limit`);
 
   // ------------------------------------------------------- the controller
   // Two controllers, like the real stack: the arm's trajectory controller
@@ -446,6 +538,11 @@ async function main() {
     const old = ctl[group];
     const to = {};
     for (const [name, value] of Object.entries(goal)) to[name] = clamp(value, J[name].lower, J[name].upper);
+    // The arm's target is what was commanded, not what was asked for. A
+    // slider's range is the description's, and a fitted part (the clamp)
+    // stops the joint short of it: dragged past the stop, the target stays
+    // on the stop, so the slider shows it and the next jog back moves.
+    if (group === 'arm') for (const name of Object.keys(to)) if (name in target) target[name] = to[name];
     // The goal it already has (a key held at a limit): let that move run.
     if (old && Object.keys(to).every((n) => n in old.to && Math.abs(to[n] - old.to[n]) < 1e-9)) return;
     const from = {}, v0 = {};
@@ -501,7 +598,9 @@ async function main() {
       const a = rec[player.i];
       const b = rec[Math.min(player.i + 1, rec.length - 1)];
       const f = b.t > a.t ? clamp((t - a.t) / (b.t - a.t), 0, 1) : 1;
-      ALL.forEach((name, k) => { J[name].q = a.q[k] + (b.q[k] - a.q[k]) * f; });
+      // Inside the limits as they are now: a recording made with the clamp
+      // off does not pass through it once it is back on.
+      ALL.forEach((name, k) => { J[name].q = clamp(a.q[k] + (b.q[k] - a.q[k]) * f, J[name].lower, J[name].upper); });
       // The replay is what is being commanded now: a jog, a slider or a
       // jaw key that interrupts it starts from here, not from before it.
       ARM.forEach((name) => { target[name] = J[name].q; });
@@ -536,7 +635,7 @@ async function main() {
     const before = target[name];
     const wanted = target[name] + teleop.jog_steps[speed] * direction;
     const clamped = clamp(wanted, j.lower, j.upper);
-    if (clamped !== wanted) message = `${name} at its limit`;
+    if (clamped !== wanted) message = limitNote(name, wanted > j.upper ? 'upper' : 'lower');
     const goal = { ...target, [name]: clamped };
     act('jog', { joint: name, from: before.toFixed(3), step: (teleop.jog_steps[speed] * direction).toFixed(3),
                  wanted: wanted.toFixed(3), target: clamped.toFixed(3),
@@ -1095,7 +1194,8 @@ async function main() {
         const k = next.findIndex((q, i) => q < J[SOLVE[i]].lower || q > J[SOLVE[i]].upper);
         const j = J[SOLVE[k]];
         const end = next[k] > j.upper ? j.upper : j.lower;
-        gameNote = `${SOLVE[k]} is on its limit (${fmt(end * 180 / Math.PI, 0)}°): the tool can go no further that way`;
+        const by = stopper(SOLVE[k], next[k] > j.upper ? 'upper' : 'lower');
+        gameNote = `${SOLVE[k]} is ${by ? `against the ${by}` : 'on its limit'} (${fmt(end * 180 / Math.PI, 0)}°): the tool can go no further that way`;
         toolV.x = toolV.y = toolV.z = 0;
       } else {
         gameNote = '';
@@ -1284,8 +1384,13 @@ async function main() {
     panel.hidden = on === undefined ? !panel.hidden : !on;
     if (id === 'p-webcam' && panel.hidden) stopWebcam();
     // A phone has room for one panel at a time: opening one closes the rest.
-    if (!panel.hidden && (phone() || INLINE)) {
-      for (const other of $$('.panel[id]')) if (other !== panel && !other.hidden) toggle(other.id, false);
+    // In a lesson the task list is the exception: it stays above whichever
+    // tool is open, since the tasks are what the tools are for, and goes
+    // only when its own button closes it.
+    if (!panel.hidden && (phone() || INLINE) && !(INLINE && id === 'p-tasks')) {
+      for (const other of $$('.panel[id]')) {
+        if (other !== panel && !other.hidden && !(INLINE && other.id === 'p-tasks')) toggle(other.id, false);
+      }
     }
     for (const b of $$(`[data-toggle="${id}"]`)) b.setAttribute('aria-pressed', String(!panel.hidden));
     if (id === 'p-inspect' && !panel.hidden) inspect(true);
@@ -1702,6 +1807,203 @@ async function main() {
   }
   if (framesButton) framesButton.addEventListener('click', () => setFrames(!framesOn));
   $('[data-reset]').addEventListener('click', resetView);
+  // A fitted part on or off (its button in the tool bar). Taken off, its
+  // joints have their whole range back. Put back with a joint turned past
+  // where it stops, the joint is first turned back to the stop: the part
+  // goes on once nothing is where it would be.
+  function setFitted(name, on, quiet = false) {
+    const f = fitted[name];
+    if (!f) return;
+    f.pending = false;
+    if (on) {
+      const goal = {};
+      for (const [n, [lo, hi]] of Object.entries(f.part.stops || {})) {
+        if (ARM.includes(n) && (target[n] < lo || target[n] > hi || J[n].q < lo || J[n].q > hi)) {
+          goal[n] = clamp(target[n], lo + 0.005, hi - 0.005);
+        }
+      }
+      if (Object.keys(goal).length) {
+        Object.assign(target, goal);
+        command('arm', { ...target }, teleop.jog_seconds);
+        f.pending = true;
+        if (!quiet) say(`turning ${Object.keys(goal).join(', ')} back inside the ${f.part.title.toLowerCase()}`);
+      }
+    }
+    f.on = on && !f.pending;
+    f.group.visible = f.on;
+    fitLimits();
+    for (const b of $$(`button[data-fitted="${name}"]`)) b.setAttribute('aria-pressed', String(on));
+    for (const el of $$(`.rng.fit[data-fitted="${name}"]`)) el.classList.toggle('off', !on);
+    if (!quiet && !f.pending) say(on ? `${f.part.title.toLowerCase()} on` : `${f.part.title.toLowerCase()} off: the whole range`);
+    dirty = true;
+  }
+  // The pending part goes on once its joints are inside its stops.
+  function settleFitted() {
+    for (const [name, f] of Object.entries(fitted)) {
+      if (!f.pending) continue;
+      const clear = Object.entries(f.part.stops || {}).every(([n, [lo, hi]]) => !J[n] || (J[n].q >= lo && J[n].q <= hi));
+      if (clear) { setFitted(name, true, true); say(`${f.part.title.toLowerCase()} on`); }
+    }
+  }
+  for (const b of $$('button[data-fitted]')) {
+    const name = b.dataset.fitted;
+    if (!fitted[name]) { b.hidden = true; continue; }
+    b.addEventListener('click', () => setFitted(name, !(fitted[name].on || fitted[name].pending)));
+  }
+  // Your limits: set, cleared, and the editor under each arm joint's row
+  // (the Joints panel's `limits` chip shows it). Everything that moves the
+  // arm clamps to J's limits, so the sliders, the keys, Game mode and the
+  // real arm following the sim all stay inside them.
+  const angle = (v) => `${v >= 0 ? '+' : '−'}${Math.abs(deg(v)).toFixed(1)}°`;
+  const mineText = (n) => {
+    const [lo, hi] = mine[n] || [null, null];
+    return `yours: ${lo === null ? 'none' : angle(lo)} … ${hi === null ? 'none' : angle(hi)}` +
+      (mineWaiting.has(n) ? ' (turning back inside)' : '');
+  };
+  const saveMine = () => { try { localStorage.setItem(MINE_KEY, JSON.stringify(mine)); } catch (e) { /* off */ } };
+  function showMine(n) {
+    const row = $(`.jrow[data-joint="${n}"]`);
+    if (!row) return;
+    const text = $('.rng.mine', row);
+    if (text) { text.hidden = !mine[n]; text.textContent = mine[n] ? mineText(n) : ''; }
+    const ed = $('.mylim', row);
+    if (!ed) return;
+    const [lo, hi] = mine[n] || [null, null];
+    for (const [k, v] of [['lo', lo], ['hi', hi]]) {
+      const input = $(`input[data-end="${k}"]`, ed);
+      if (document.activeElement !== input) input.value = v === null ? '' : deg(v).toFixed(1);
+    }
+  }
+  // Set one joint's limits, radians or null. Returns a problem, or ''.
+  function setMine(n, lo, hi) {
+    const [flo, fhi] = fullRange[n];
+    if (lo !== null) lo = clamp(lo, flo, fhi);
+    if (hi !== null) hi = clamp(hi, flo, fhi);
+    if (lo !== null && hi !== null && hi - lo < 0.02) return `${n}: the lower limit must be below the upper`;
+    if (lo === null && hi === null) delete mine[n]; else mine[n] = [lo, hi];
+    mineWaiting.delete(n);
+    saveMine();
+    const a = lo === null ? -Infinity : lo;
+    const b = hi === null ? Infinity : hi;
+    if (mine[n] && (target[n] < a || target[n] > b || J[n].q < a || J[n].q > b)) {
+      // Outside: turn it back first, the way a clamp put back waits.
+      mineWaiting.add(n);
+      fitLimits();
+      target[n] = clamp(target[n], a + 0.005, b - 0.005);
+      command('arm', { ...target }, teleop.jog_seconds);
+      say(`turning ${n} back inside your limits`);
+    } else {
+      fitLimits();
+      say(mine[n] ? `${n}: ${mineText(n)}` : `${n}: your limits cleared`);
+    }
+    showMine(n);
+    dirty = true;
+    return '';
+  }
+  function settleMine() {
+    for (const n of [...mineWaiting]) {
+      const [lo, hi] = mine[n] || [null, null];
+      if ((lo === null || J[n].q >= lo - 1e-6) && (hi === null || J[n].q <= hi + 1e-6)) {
+        mineWaiting.delete(n);
+        fitLimits();
+        showMine(n);
+        say(`${n}: ${mineText(n)}`);
+      }
+    }
+  }
+  if (!INLINE) {
+    const editors = [];
+    for (const n of ARM) {
+      const row = $(`.jrow[data-joint="${n}"]`);
+      if (!row) continue;
+      const text = document.createElement('div');
+      text.className = 'rng mine';
+      text.hidden = true;
+      row.append(text);
+      const ed = document.createElement('div');
+      ed.className = 'mylim';
+      ed.hidden = true;
+      ed.innerHTML =
+        `<label>from <input type="number" step="0.5" data-end="lo" aria-label="${n}: your lower limit, degrees">°</label>` +
+        `<button class="chip" data-here="lo" title="Your lower limit where ${n} is now">here</button>` +
+        `<label>to <input type="number" step="0.5" data-end="hi" aria-label="${n}: your upper limit, degrees">°</label>` +
+        `<button class="chip" data-here="hi" title="Your upper limit where ${n} is now">here</button>` +
+        `<button class="chip" data-clear title="Back to the description's limits, and the clamp's">clear</button>`;
+      row.append(ed);
+      editors.push(ed);
+      const apply = (lo, hi) => {
+        const why = setMine(n, lo, hi);
+        if (why) { say(why); showMine(n); }
+      };
+      const read = (k) => {
+        const v = $(`input[data-end="${k}"]`, ed).value.trim();
+        if (v === '') return null;
+        const x = Number(v);
+        return Number.isFinite(x) ? (x * Math.PI) / 180 : undefined;
+      };
+      const fromInputs = () => {
+        const lo = read('lo');
+        const hi = read('hi');
+        if (lo === undefined || hi === undefined) { showMine(n); return; }
+        apply(lo, hi);
+      };
+      for (const input of $$('input', ed)) {
+        input.addEventListener('change', fromInputs);
+        // Typing a number is not driving the arm: keep the keys here.
+        input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') input.blur(); });
+      }
+      for (const b of $$('[data-here]', ed)) {
+        b.addEventListener('click', () => {
+          const [lo, hi] = mine[n] || [null, null];
+          const q = Math.round(J[n].q * 1e4) / 1e4;
+          if (b.dataset.here === 'lo') apply(q, hi); else apply(lo, q);
+        });
+      }
+      $('[data-clear]', ed).addEventListener('click', () => apply(null, null));
+      showMine(n);
+    }
+    const poses = $('.poses');
+    if (poses && editors.length) {
+      const chip = document.createElement('button');
+      chip.className = 'chip';
+      chip.dataset.mylimits = '';
+      chip.setAttribute('aria-pressed', 'false');
+      chip.title = "Your own limits for each joint, inside the description's: kept in this browser";
+      chip.textContent = 'limits';
+      chip.addEventListener('click', () => {
+        const open = chip.getAttribute('aria-pressed') !== 'true';
+        chip.setAttribute('aria-pressed', String(open));
+        for (const ed of editors) ed.hidden = !open;
+        if (open) for (const n of ARM) showMine(n);
+      });
+      poses.append(chip);
+    }
+    // Saved limits the starting pose is outside of: turn back in first.
+    for (const [n, [lo, hi]] of Object.entries(mine)) {
+      if ((lo !== null && J[n].q < lo) || (hi !== null && J[n].q > hi)) setMine(n, lo, hi);
+    }
+  }
+
+  // A joint held on a part's stop: the part glows, the way a link in the
+  // bench does, and the status line says which.
+  let against = '';
+  function againstNow() {
+    const out = [];
+    for (const n of ALL) {
+      for (const end of ['lower', 'upper']) {
+        if (Math.abs(J[n].q - J[n][end]) < 0.01 && stopper(n, end)) out.push(`${n} against the ${stopper(n, end)}`);
+      }
+    }
+    return out.join(', ');
+  }
+  function showAgainst() {
+    for (const f of Object.values(fitted)) {
+      const hot = f.on && against.includes(f.part.title.toLowerCase());
+      f.solid.emissive.setRGB(hot ? 1 : 0, hot ? 0.45 : 0, 0);
+      f.solid.emissiveIntensity = hot ? 0.45 : 0;
+    }
+    dirty = true;
+  }
 
   // ------------------------------------------------- the world, stage 6
   // A cube on the bench, where the arm can reach it, and an overhead
@@ -3602,8 +3904,9 @@ async function main() {
     const jogDeg = deg(teleop.jog_steps[speed]).toFixed(1);
     const angle = deg(target[name]);
     const bench = touching.size ? `into the bench: ${[...touching].join(', ')}` : '';
-    let note = message ? `  <span class="${/limit|no base|no joint|jaw/.test(message) ? 'warn' : ''}">${message}</span>` : '';
+    let note = message ? `  <span class="${/limit|against|no base|no joint|jaw/.test(message) ? 'warn' : ''}">${message}</span>` : '';
     if (bench) note += `  <span class="bad">${bench}</span>`;
+    if (against && !message.includes(against)) note += `  <span class="warn">${against}</span>`;
     // The teleop's line where there is a teleop; elsewhere only what is
     // worth saying, and nothing (an empty line hides) when there is none.
     const tp = game ? toolWorld() : null;
@@ -3644,6 +3947,11 @@ async function main() {
     } catch (e) { return new Set(); }
   };
   let done = lesson ? doneOf(want) : new Set();
+  // A lesson's tasks on the Lab page get that lesson's arm: a part no
+  // lesson up to it has fitted (the clamp, before its lesson) is taken off.
+  if (!INLINE && lesson && Array.isArray(lesson.fitted)) {
+    for (const name of Object.keys(fitted)) if (!lesson.fitted.includes(name)) setFitted(name, false, true);
+  }
   const body = $('#tasks-body');
 
   function renderTasks() {
@@ -3845,6 +4153,10 @@ async function main() {
       const changed = now_touching.size !== touching.size ||
                       [...now_touching].some((n) => !touching.has(n));
       if (changed) { touching = now_touching; highlight(); status(); }
+      settleFitted();
+      settleMine();
+      const nowAgainst = againstNow();
+      if (nowAgainst !== against) { against = nowAgainst; showAgainst(); status(); }
       for (const [name, row] of Object.entries(rows)) {
         const j = J[name];
         const atLimit = Math.abs(j.q - j.lower) < 0.01 || Math.abs(j.q - j.upper) < 0.01;

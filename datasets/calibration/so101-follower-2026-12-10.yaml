@@ -1,0 +1,14 @@
+# find-zero session, 2026-12-10. Raw readings from the servos, by hand.
+arm: follower
+date: 2026-12-10
+port: /dev/cu.usbmodem5C931294771
+provenance: measured
+joints:
+  shoulder_pan: {zero_count: 2108, direction: 1, turned_to: 2277}
+  shoulder_lift: {zero_count: 2035, direction: 1, turned_to: 2330}
+  elbow_flex: {zero_count: 2098, direction: 1, turned_to: 2564}
+  wrist_flex: {zero_count: 2060, direction: 1, turned_to: 2490}
+  wrist_roll: {zero_count: 3136, direction: -1, turned_to: 2587}
+  gripper: {zero_count: 2080, direction: 1, turned_to: 2570}
+range_problems:
+  wrist_roll: "its range reaches 4925 counts, 830 above 4095"
