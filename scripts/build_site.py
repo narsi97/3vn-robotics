@@ -1331,6 +1331,10 @@ def validate(stages, root, tags=None, meta=None, families=None):
     # The code behind the lab's actions: every symbol it names must exist.
     lab_traces = build_lab.load_traces(root)
     errors.extend(build_lab.validate_traces(root, lab_traces, lab_facts))
+    # Parts fitted to the real arm (the profile's `fitted:` block): their
+    # form, and, with the description fetched, that the lab stops each
+    # joint where the real arm stopped.
+    errors.extend(build_lab.check_fitted(root, build_lab.load_profile(root)))
     scene_have = []  # the simulation's features so far, in stage order
     seen_ids, seen_terms = {}, {}
     order = {le.get('id'): le.get('index')
@@ -1526,6 +1530,10 @@ def validate(stages, root, tags=None, meta=None, families=None):
             check_retired(lwhere, lesson)
             lab = lesson.get('lab')
             if lab is not None:
+                # A part this lesson fits stays on the arm from here on.
+                for name in build_lab.lesson_fits(lesson):
+                    if name not in scene_have:
+                        scene_have.append(name)
                 errors.extend(build_lab.validate_lab(lwhere, lab, lab_facts, scene_have))
                 errors.extend(build_lab.validate_code_refs(lwhere, lab, lab_traces, scene_have))
                 # Its text is lesson text: a Make target it names must

@@ -11,6 +11,7 @@ shape rules (a missing title, an unknown group) have none.
 
 import copy
 import datetime
+import math
 import pathlib
 import unittest
 
@@ -213,6 +214,103 @@ class DebuggerStops(unittest.TestCase):
 
     def test_a_misspelt_key(self):
         self.assertIn('unknown var', self.problems([{'at': 'b = a', 'var': {}}])[0])
+
+
+class FittedParts(unittest.TestCase):
+    """
+    A part fitted to the real arm (the profile's `fitted:` block, the table
+    clamp): its form, where it stops a joint, and which lessons have it.
+    Here because this is the course check's test file; the rules are
+    build_lab's.
+    """
+
+    def part(self, **change):
+        part = copy.deepcopy(ROBOT['fitted']['clamp'])
+        part.update(change)
+        return {'fitted': {'clamp': part}}
+
+    def test_the_profile_s_clamp_passes(self):
+        self.assertEqual(build_lab.validate_fitted(ROBOT), [])
+
+    def test_where_it_sits_must_say_how_that_is_known(self):
+        errors = build_lab.validate_fitted(self.part(placement='eyeballed'))
+        self.assertTrue(any('`placement` is one of' in e for e in errors), errors)
+
+    def test_a_measured_stop_needs_a_tolerance(self):
+        measured = copy.deepcopy(ROBOT['fitted']['clamp']['measured'])
+        del measured['within_deg']
+        errors = build_lab.validate_fitted(self.part(measured=measured))
+        self.assertTrue(any('within_deg' in e for e in errors), errors)
+
+    def test_measured_that_is_not_a_mapping_is_a_problem_not_a_crash(self):
+        for value in ('2026-12-10', [1, 2], 5):
+            errors = build_lab.validate_fitted(self.part(measured=value))
+            self.assertTrue(any('`measured` is a mapping' in e for e in errors), errors)
+
+    def test_a_shape_upside_down(self):
+        shapes = copy.deepcopy(ROBOT['fitted']['clamp']['shapes'])
+        shapes[0]['z_mm'] = [10, -10]
+        errors = build_lab.validate_fitted(self.part(shapes=shapes))
+        self.assertTrue(any('bottom lower' in e for e in errors), errors)
+
+    def test_a_part_the_lab_does_not_draw(self):
+        errors = build_lab.validate_fitted({'fitted': {'vice': ROBOT['fitted']['clamp']}})
+        self.assertTrue(any('draws only' in e for e in errors), errors)
+
+    # A unit square at x, y 0.5..1.5, 1 high, and one point at radius 1 on
+    # the x axis, turning about the origin. Anticlockwise, its circle meets
+    # the square's lower edge at 30 deg; clockwise, its left edge at 300.
+    SQUARE = [([(0.5, 0.5), (1.5, 0.5), (1.5, 1.5), (0.5, 1.5)], 0.0, 1.0)]
+
+    def test_the_first_contact_each_way(self):
+        up, down = build_lab._first_contact([(1.0, 0.0, 0.5)], (0.0, 0.0), 1, self.SQUARE)
+        self.assertAlmostEqual(up, math.pi / 6)
+        self.assertAlmostEqual(down, 2 * math.pi - math.pi / 3)
+
+    def test_a_clockwise_joint_meets_it_the_other_way_round(self):
+        up, down = build_lab._first_contact([(1.0, 0.0, 0.5)], (0.0, 0.0), -1, self.SQUARE)
+        self.assertAlmostEqual(up, 2 * math.pi - math.pi / 3)
+        self.assertAlmostEqual(down, math.pi / 6)
+
+    def test_a_point_above_the_part_never_meets_it(self):
+        self.assertEqual(build_lab._first_contact([(1.0, 0.0, 2.0)], (0.0, 0.0), 1, self.SQUARE),
+                         (None, None))
+
+    def test_a_point_already_inside_is_a_stop_at_zero(self):
+        self.assertEqual(build_lab._first_contact([(1.0, 1.0, 0.5)], (0.0, 0.0), 1, self.SQUARE),
+                         (0.0, 0.0))
+
+    def test_a_fitted_part_stays_from_its_lesson_on(self):
+        view = [{'id': 's', 'scene': {'adds': ['bus']},
+                 'lessons': [{'id': 'before'}, {'id': 'fits', 'lab': {'fits': ['clamp']}},
+                             {'id': 'after'}]}]
+        have = build_lab.scenes(view)
+        self.assertNotIn('clamp', have['before'][0])
+        self.assertIn('clamp', have['fits'][0])
+        self.assertIn('clamp', have['after'][0])
+        self.assertIn('clamp', build_lab.stage_scenes(view)['s'][0])
+
+    def test_a_lesson_cannot_fit_what_the_profile_lacks(self):
+        lab = {'brief': 'b', 'fits': ['clamp'],
+               'tasks': [{'do': 'd', 'check': {'joint': 'shoulder_pan', 'at': 'upper'}}]}
+        facts = {'joints': ['shoulder_pan'], 'poses': [], 'limits': {}, 'steps': None, 'fitted': []}
+        errors = build_lab.validate_lab('lesson x', lab, facts, ['sliders'])
+        self.assertTrue(any('no `fitted: clamp:` block' in e for e in errors), errors)
+        facts['fitted'] = ['clamp']
+        self.assertEqual(build_lab.validate_lab('lesson x', lab, facts, ['sliders']), [])
+        lab['fits'] = ['vice']
+        self.assertTrue(any('not a part the lab draws' in e
+                            for e in build_lab.validate_lab('lesson x', lab, facts, ['sliders'])))
+
+    @unittest.skipUnless((ROOT / build_lab.VENDOR / ROBOT['description']['urdf']).is_file(),
+                         'needs the fetched description (make so101-fetch)')
+    def test_the_lab_stops_the_base_where_the_real_arm_stopped(self):
+        self.assertEqual(build_lab.check_fitted(ROOT, ROBOT), [])
+        # Turned 10 degrees more, it no longer agrees, and says so.
+        moved = copy.deepcopy(ROBOT)
+        moved['fitted']['clamp']['yaw_deg'] += 10
+        errors = build_lab.check_fitted(ROOT, moved)
+        self.assertTrue(errors and 'shoulder_pan' in errors[0] and 'Move the part' in errors[0], errors)
 
 
 class AnotherShape(unittest.TestCase):

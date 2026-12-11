@@ -8,7 +8,8 @@ price: free
 summary: >-
   Covers the Feetech servo bus behind the hardware seam: protocol testing
   without hardware, decided failure behaviour, layered joint limits,
-  calibration, pull-based deployment and rollback, readiness, metrics
+  calibration, the first hardware upgrade (a table clamp, measured and
+  matched in the simulator), pull-based deployment and rollback, readiness, metrics
   and network exposure. Ends with a first-power-on runbook rehearsed
   against a simulated bus.
 
@@ -16,6 +17,7 @@ outcomes:
   - Justify, with bus timing figures, why the control loop runs on the host and each servo acts only as a driver.
   - Test the servo bus protocol and the hardware interface's failure behaviour on a laptop, with no servo attached.
   - Measure each joint's zero count and direction on an assembled arm, and record them in the profile as measured.
+  - Fit a table clamp, measure the range it leaves the base with a powered range test, and make the simulator stop the base where the real arm stops.
   - Identify every layer that enforces a joint limit, the failure each one survives, and why none of them is a safety system.
   - Roll a robot back by pulling an immutable image, distinguish liveness from readiness, and export metrics from a robot behind a home router.
   - Enumerate every port the robot stack opens, who can reach it, and how each one handles a request it cannot authenticate.
@@ -578,6 +580,192 @@ lessons:
       Requires the physical arm; the procedure is the second recorded
       session. The parts that can be rehearsed now, `make view` at zero and
       the profile's calibration block, are already covered by tests.
+  - id: the-table-clamp
+    title: 'Hardware upgrade: the table clamp'
+    tags: [hardware, safety, simulation]
+    builds_on: [find-zero, where-safety-lives]
+    minutes: 30
+    objective: >-
+      Fit a table clamp to the arm, measure the range it leaves the base
+      with a powered range test, and make the simulator stop the base where
+      the real arm stops.
+    body: |
+      **The first upgrade.** Since stage 2 the description has assumed the
+      arm is clamped to the bench: the fixed joint from `world` to
+      `base_link` stands for that clamp. This lesson fits a real one. Without
+      it, a fast swing, or a long reach with something in the jaw, can tip
+      the arm or walk it across the table. The first part this course adds
+      to the arm is a printed table clamp, the *LeRobot SO-101 Table Mount
+      Clamp* from MakerWorld, in its Large variant for a thicker table top.
+      Its ring sits over the back of the base, and a screw under the table
+      pulls it down.
+
+      **The upgrade cycle.** Every upgrade in this course goes through the
+      same four steps: the hardware is added, the simulation is updated to
+      match it, the arm gains a capability, and the result is tested on the
+      real robot against what the simulator predicted. For the clamp, the
+      capability is a known range: an arm that is held down, with the angles
+      it can actually reach measured and written down.
+
+      **What it takes away.** The fixed joint says only that the base
+      cannot move; it knows nothing of the clamp's shape. The real clamp is
+      also a hard stop. The shoulder's bracket turns with
+      the base, its lower edge just above the base, and the clamp's ring
+      comes up beside it. Turned far enough either way, the bracket meets
+      the ring. The description allows the base ±110°; with the clamp, the
+      real arm stops at about ±85°.
+
+      **How it was found.** Not from the drawing. Looking at the clamp's
+      model, it is easy to conclude that it stays clear of the shoulder, and
+      on this arm that conclusion was wrong. The stop was found by
+      measuring, with a powered **range test**: `make arm-range` (on a Mac,
+      `make arm-range-terminal` opens it in its own Terminal window), which
+      runs `scripts/arm_range.py`. It drives one joint at a time,
+      slowly and at reduced torque, towards each end of its software range.
+      Where the joint falls behind its goal it has met something; a second,
+      firmer push confirms that it is a stop and not friction, and the angle
+      goes into a range map in `datasets/calibration/`. The reduced torque
+      matters: a servo driven into a stop at full torque presses hard into
+      it, heats up and loads its gears. The map of 2026-12-10 has the base
+      stopping at −1.733 and +1.216 rad. An earlier run stopped at −1.756,
+      so one run lands within about a degree and a half of the next.
+
+      **The simulator agrees.** The clamp is not in the SO-101's
+      description, which comes from upstream, so it goes in the profile, as
+      a **fitted part**: a few upright shapes measured off the printed part
+      (the spine, the two arms of the ring, the jaw, the screw and its
+      knob), and where it sits on the base, with the stops measured on the
+      real arm copied in from the range map. From the shapes, the site
+      build works out the lab's stops itself. Every point on the surface of the
+      shoulder link travels a circle about the base's axis, and the first
+      place a circle crosses the clamp's outline is where that point meets
+      it; the nearest crossing each way is the lab's stop. The profile also
+      holds the measured stops, and `make site` fails if the two are more
+      than 3° apart, naming the joint and both angles. It reads the
+      profile, not the arm or the map: a new measurement counts once it is
+      copied in. The lab draws the
+      clamp, faint where it is below the bench top, and while it is on, its
+      stops are the base's limits. The **Clamp** button takes it off.
+
+      **Where it sits is fitted.** The first map's stops were not
+      symmetric: −99° one way, +70° the other. In the lab, a square clamp
+      stops the base at the same angle each way, so either the real clamp
+      was turned on the base, or the pan's zero was out. A clamp turned 9°
+      would explain the stops, but in the lab one arm of such a clamp is
+      about 5 mm inside the base. Looking at the real arm settled it: the
+      clamp sits square. So the zero was out. It had been set by eye, and
+      by eye it read count 2200 one day and 2108 the next; the count midway
+      between the two stops is 2032, and with that as the zero the stops
+      are −1.475 and +1.474 rad, about ±84.5°. A square clamp cannot sit
+      snug against the base, because the board holder on the back of the
+      base is in the way of its ring; the profile places it just behind
+      the holder, at the distance that stops the lab's base at the measured
+      angles, and says so with `placement: fitted`. Its position is two
+      numbers, `at_mm` and `yaw_deg`, so a clamp that is moved is one edit
+      and one `make site` away from agreeing again.
+
+    steps:
+      - do: >-
+          Print the clamp (the Large variant for a thick table top), seat
+          the back of the base in its ring, and tighten the screw under the
+          table until the base cannot be rocked.
+        expect: >-
+          Pushing the shoulder sideways moves the table before it moves the
+          base.
+      - do: >-
+          With the arm powered, nothing within its reach, and a hand near
+          the power switch, run the range test. It asks before each motion
+          and turns one joint at a time. On a Mac, `make
+          arm-range-terminal` runs it in its own Terminal window.
+        run: make arm-range
+        expect: >-
+          A new map in `datasets/calibration/`, named in `range-latest.txt`,
+          with `shoulder_pan` stopping at about −1.48 and +1.47 rad: the
+          clamp, on both sides.
+      - do: >-
+          Copy the base's two stops, the date and the map's file name into
+          the profile's `fitted: clamp: measured:` block, then compare the
+          lab with the real arm: the site build works out where the clamp
+          stops the base and checks it against those numbers.
+        run: make site
+        expect: >-
+          The build passes. Turn the clamp in the profile (`yaw_deg` by 10)
+          and it fails, naming `shoulder_pan` and how many degrees apart the
+          lab and the real arm are.
+    checkpoint: >-
+      The real base stops against the clamp at the angles in your range map,
+      those angles are in the profile, the lab stops the base within 3° of
+      them, and `make site` fails if the clamp's position in the profile and
+      its measured stops stop agreeing.
+    pitfalls:
+      - symptom: The range test stops the base at a slightly different angle on every run.
+        cause: A stop is where the joint falls behind at reduced torque, so it lands a degree or so either side; a clamp that has shifted moves it further.
+        fix: Tighten the clamp and run the test twice. A degree or two apart is the measurement; more means the clamp moved, and the profile needs the new numbers.
+      - symptom: '`make site` fails: shoulder_pan stops at one angle in the lab and another on the real arm.'
+        cause: The profile's clamp position and its measured stops no longer agree, because one was changed without the other.
+        fix: If the real clamp moved, run the range test again and copy the new stops into `measured:`. Then move the clamp in the profile (`at_mm`, `yaw_deg`) until the build passes.
+      - symptom: The lab and the build agree, but the real base stops somewhere else.
+        cause: The build reads only the profile. A clamp moved on the real arm changes nothing the build can see.
+        fix: Run the range test after moving the clamp, and copy its stops into the profile.
+      - symptom: The base's servo runs hot, or buzzes, at one end of its swing.
+        cause: It is being held against the clamp, pushing towards a goal past the stop that it can never reach.
+        fix: Keep the real arm's goals inside the measured range, with a margin. The description does not know about the clamp, so the stack (`make robot`) and the leader still allow the base ±110°. Until they read the range map, keeping the base inside it is up to you.
+    concepts:
+      - term: Range test
+        meaning: >-
+          A powered sweep of each joint, slowly and at reduced torque, that
+          records where it really stops: a joint falling behind its goal has
+          met a stop.
+      - term: Fitted part
+        meaning: >-
+          A part fitted to the real robot that its description does not
+          have, kept in the profile with how its position is known:
+          measured, fitted to measurements, or assumed.
+    quiz:
+      - q: The clamp holds the arm down. What does it take away, and how much on this arm?
+        a: >-
+          Range on the base. The shoulder's bracket meets the clamp's ring,
+          so the base turns about ±85° instead of ±110°.
+      - q: Why does the range test push at reduced torque, and what counts as a stop?
+        a: >-
+          A stop is where the joint falls behind its goal. At reduced torque,
+          meeting the clamp makes the joint lag instead of pressing hard
+          into it, and a firmer second push confirms that it is a stop and
+          not friction.
+      - q: The lab's stop comes from geometry, and the real one from a measurement. What keeps them together?
+        a: >-
+          The build compares them. `make site` fails if they are more than
+          3° apart, naming the joint and both angles.
+    exercise:
+      task: >-
+        A square clamp stops the base at the same angle each way. Use that
+        to check the pan's zero on your arm: from your range map, work out
+        the zero count that makes the two stops symmetric, and compare it
+        with the profile's.
+      hint: >-
+        A stop in radians is (count − zero_count) / 651.9. The map's stops
+        are in the profile's calibration when it was made: turn them back
+        into counts, take the midpoint, and that is the zero a square clamp
+        says. A few counts apart is the measurement; 2200 against 2032 was
+        15°, and on this arm it was the zero, not the clamp.
+    read:
+      - so101.md
+      - safety.md
+    lab:
+      brief: >-
+        From this lesson on, the clamp is on the arm: under and beside the
+        base, faint where it is below the bench top. Turn the base each way
+        until the clamp stops it, then take the clamp off and watch the
+        range come back.
+      fits: [clamp]
+      tasks:
+        - do: Turn `shoulder_pan` positive, to the arm's right, as far as it goes. It stops against the clamp near +85°, where the real arm stopped, and the clamp lights up.
+          check: {joint: shoulder_pan, at: upper}
+        - do: Now the other way. The real arm stopped at −84.5°, and the lab's stop is within 3° of it.
+          check: {joint: shoulder_pan, at: lower}
+        - do: Take the clamp off with the **Clamp** button and turn the base past −105°. The description allows it; the clamped arm does not.
+          hint: The **Clamp** button is in the tool bar, beside **View**. The base's row under **Joints** strikes the clamp's range through while it is off.
+          check: {joint: shoulder_pan, below: -1.84}
   - id: roll-back-with-a-pull
     title: Image deployment and pull-based rollback
     tags: [robops, devops, security]

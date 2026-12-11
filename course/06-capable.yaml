@@ -322,7 +322,7 @@ lessons:
         in the steps below; the lag between two physical arms is not
         measured yet.
       tasks:
-        - do: Open **Inspect**, then **servo bus**, and swing `shoulder_pan` to its upper limit. Its goal reads 3300. A leader pushed further than this is clipped here; the follower's limits decide.
+        - do: Open **Inspect**, then **servo bus**, and swing `shoulder_pan` to its upper limit, where the table clamp stops it. Its goal reads about 3000. A leader pushed further than this is clipped here; the follower's limits decide.
           check: {view: bus, joint: shoulder_pan, at: upper}
         - do: Press **Record**, move the arm by hand through a few joints, and press **Record** again to stop.
           check: {did: record}
@@ -998,6 +998,34 @@ lessons:
       trustworthy: a dataset with a manifest, a test set split by episode, a
       model shipped with gates and rollback, and readiness checks that detect
       a straining joint.
+
+      **Open models, and what a laptop can do.** The policies used here are
+      open: [LeRobot](https://github.com/huggingface/lerobot)'s **ACT**
+      (about 80M parameters, Apache-2.0), small enough to train on an
+      Apple-silicon laptop's GPU, and **SmolVLA** (450M, Apache-2.0), which
+      also reads a sentence saying what to do; LeRobot puts fine-tuning it
+      at about 4 hours on one A100, so it is trained on a rented GPU and
+      run on the laptop. Larger models such as pi0.5 (4B, Gemma terms) and
+      GR00T N1.7 (3B, NVIDIA's model licence) need a large NVIDIA GPU and
+      are out of reach of a laptop. LeRobot recommends about 50
+      demonstrations, and reports that 25 were not enough.
+
+      **Without a leader arm.** A demonstration can also be given by moving
+      the limp follower by hand. The joints are read as the hand moves
+      them, and the command at each frame is where the hand had the arm one
+      frame later. The cost is visible in the data: the hand is in the
+      training pictures and not in the pictures the policy later sees, one
+      more state it has never visited. Holding the arm by the upper arm and
+      forearm, away from the camera's view of the work, keeps it small.
+
+      **The model never touches the servos.** LeRobot is used for its
+      models and its dataset format only. Every target the model sends goes
+      through the same bus code as the course's other real-arm scripts:
+      clipped to the joint limits (the URDF's, the table clamp's measured
+      stops, and the student's own), kept above the table, moved no faster
+      than a cap, and stopped where it is when a joint falls behind, stalls
+      or the supply sags. A first run of a new model is watched first with
+      the arm limp, then run slowly with a hand on the power switch.
     concepts:
       - term: Imitation learning
         meaning: >-
@@ -1024,9 +1052,36 @@ lessons:
           check: {did: replay}
         - do: 'Suppose the cube moved 5 cm to the right: put the tool there, y 0.04 to 0.08, low. The replay would still go to the old spot.'
           check: {tool: {x_above: 0.25, x_below: 0.29, y_above: 0.04, y_below: 0.08, z_below: 0.06}}
+    steps:
+      - do: Install LeRobot in its own environment on the laptop, beside the course's other host tools. It is about 1.3 GB.
+        run: make policy-setup
+        expect: LeRobot 0.7.1 in `.venv-policy`, Python 3.12.
+      - do: Run the script's tests, which need no arm. They drive a simulated bus packet by packet, and check that recording never moves the arm, that watching sends nothing, and that a run keeps the speed cap, the limits and the floor.
+        run: make policy-test
+        expect: '`OK`, with one test skipped: `POLICY_SMOKE=1` also runs LeRobot itself.'
+      - do: Read the arm and the limits the model will be held to. Read-only.
+        run: make policy CMD=check
+        expect: Six servos, the supply and temperatures, then each joint's limits and where each comes from; `shoulder_pan` narrowed by the clamp's stops.
+      - do: 'Record demonstrations: the arm goes limp, you move it through the task, Enter starts and stops each one. Aim for 50.'
+        run: make policy-terminal CMD=record TASK='put the cube in the bowl'
+        expect: Each episode reports its frames and rate, about 30 a second; one with a stall is offered for a redo.
+      - do: Train ACT on the laptop's GPU. On an M1 with 8 GB a training step took 3.3 s, so the default 8,000 steps is an overnight run; `ARGS=--device=cuda` prints the same command for a rented GPU instead.
+        run: make policy-train
+        expect: A checkpoint under `datasets/policy/runs/`, saved every quarter of the run.
+      - do: Watch the model with the arm limp. Nothing is sent to the arm; each line is where it would send the jaw.
+        run: make policy-terminal CMD=watch
+        expect: Lines a few a second that follow the cube when you move it.
+      - do: 'Run it: type `go`, and keep a hand on the power switch. It moves at 0.25 rad/s at most, for 20 seconds.'
+        run: make policy-terminal CMD=run
+        expect: The arm reaches for the cube; the report gives the slowest model step and how far any joint fell behind.
+    checkpoint: >-
+      A policy trained on your own demonstrations has moved the real arm
+      toward the task, and you have a note of where it stopped working.
     planned: >-
-      Waits on the leader arm and the dataset lessons. Training a policy
-      needs a GPU, owned or rented; the lesson will say how much.
+      The tooling is built and tested on a simulated bus, and LeRobot's
+      whole chain (dataset, ACT training on the laptop's GPU, loading,
+      acting) runs on a Mac. Waits on the first run on the real arm:
+      demonstrations, a trained model and a slow first run.
 project:
   title: Camera-to-grasp pipeline
   minutes: 150

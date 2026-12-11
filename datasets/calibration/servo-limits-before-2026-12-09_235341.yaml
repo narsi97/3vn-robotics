@@ -1,0 +1,28 @@
+date: '2026-12-09'
+what: 'Min/Max_Position_Limit (registers 9, 11) as found, before scripts/servo_limits.py
+  widen. Put back with: python3 scripts/servo_limits.py restore datasets/calibration/servo-limits-before-2026-12-09_235341.yaml'
+limits:
+  shoulder_pan:
+    id: 1
+    min: 761
+    max: 3314
+  shoulder_lift:
+    id: 2
+    min: 882
+    max: 2107
+  elbow_flex:
+    id: 3
+    min: 2046
+    max: 3070
+  wrist_flex:
+    id: 4
+    min: 881
+    max: 2324
+  wrist_roll:
+    id: 5
+    min: 0
+    max: 4095
+  gripper:
+    id: 6
+    min: 2036
+    max: 3138

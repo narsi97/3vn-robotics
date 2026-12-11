@@ -300,7 +300,7 @@ A stage keeps everything the stages before it showed:
 | 2 Robot description | `sliders` (and the named poses), `frames`, the `states` and `tf` views |
 | 3 Simulation and control | `teleop` (keys and buttons), `bench` contact, `record` and replay |
 | 4 Testing, CI and delivery | nothing new |
-| 5 Hardware integration | the servo `bus` view |
+| 5 Hardware integration | the servo `bus` view; the table `clamp`, fitted by its lesson |
 | 6 Kinematics, perception and learning | a `cube` on the bench, an overhead `camera` and its picture, the `dataset` view |
 
 A lesson can add more with `lab: scene: [...]`. `make course-check`
@@ -309,6 +309,39 @@ yet, so a stage-2 lesson cannot ask for the teleop. Stage 6's later
 lessons are planned: their scene is real (the cube, the camera's
 render, a recording as 30 fps episode rows you can download), and what
 would need a trained model says it is planned rather than pretending.
+
+### Parts fitted to the real arm
+
+Some parts are fitted to the real arm that its description, which
+comes from upstream, does not have. The first is the table clamp the
+SO-101 is mounted with (lesson `the-table-clamp`, stage 5). Such a
+part lives in the profile, under `fitted:`, never in the URDF: a few
+upright shapes (an outline in millimetres, raised between two heights)
+in the part's own frame, where it sits on its parent link (`at_mm`,
+`yaw_deg`), how that is known (`placement: measured | fitted |
+assumed`), and, under `measured:`, where the real arm stopped against
+it. The clamp's shapes were measured off the printed part; the files it
+was printed from are not in this repository, only a link to them.
+
+A lesson fits a part with `lab: fits: [clamp]`, and like a part bolted
+on it stays: every lesson after it, and the stage's finished scene,
+have it too. The Lab page has it on, with a button in the tool bar to
+take it off; a lesson's tasks run there with the parts that lesson's
+own scene has. While a part is on, the joints it stops have its stops
+as their limits, and the joints panel writes them under each joint's
+own range.
+
+The stops are worked out by `build_lab.py`, not typed: every point on
+the surface of the link a joint turns travels a circle about the
+joint's axis, and the first place that circle crosses an edge of the
+part's outline is where that point meets it. `make site` compares
+them with the profile's measured stops and fails when one is more than
+`within_deg` away, saying which joint and by how much: move the part
+(`at_mm`, `yaw_deg`). The build reads only the profile, never the arm
+or the range map, so a new measurement (`make arm-range`, on a Mac
+`make arm-range-terminal`) counts once its stops are copied into
+`measured:`. Without the fetched description, `make course-check`
+checks only the block's form.
 
 ### A stage's finished scene
 

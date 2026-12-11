@@ -225,6 +225,25 @@ redistributable, which is what makes the Docker image shippable.
 | fluxbox | MIT | Window manager for the virtual display |
 | three.js r170 | MIT | The course site's browser lab: WebGL rendering and orbit controls. Fetched at build time by `scripts/fetch_lab.sh`, pinned and checksummed, and served beside the pages with its own MIT `LICENSE` (the permission notice, which neither JavaScript file carries in full) and a NOTICE; never committed |
 
+### Robot learning models, on the laptop only
+
+Installed by `make policy-setup` into `.venv-policy` on the student's own
+laptop, never into an image or the repository. Licences read on the
+Hugging Face model cards and LeRobot's pages, 2026-12-10.
+
+| Component | Licence | Used for |
+|---|---|---|
+| LeRobot 0.7.1 (`huggingface/lerobot`) | Apache-2.0 | Dataset format, training, and the ACT and SmolVLA policies (`scripts/policy_arm.py`). Its SO-101 driver is not used |
+| ACT (in LeRobot, trained from scratch) | Apache-2.0 | The first learned policy, trained on the laptop |
+| SmolVLA (`lerobot/smolvla_base`) | Apache-2.0 | The language-conditioned policy, fine-tuned on a rented GPU |
+| PyTorch, torchvision | BSD-3-Clause | Running both |
+
+**Not used, and why:** pi0 / pi0.5 base weights (`lerobot/pi05_base`)
+declare the **Gemma** terms, and GR00T N1.6 base weights NVIDIA's
+non-commercial licence (N1.7: the NVIDIA Open Model License). Besides
+needing a large NVIDIA GPU, their terms would need reading for a paid
+course before any lesson depends on them.
+
 **On the GPL/LGPL entries:** `x11vnc` (GPL-2.0) and `websockify`
 (LGPL-3.0) appear only in the **`dev`** image stage, as unmodified
 distro packages invoked as separate processes. They are not linked into

@@ -139,6 +139,7 @@ keep_in_english:
   - leader arm
   - follower arm
   - zero pose
+  - range test
   # ROS
   - topic
   - service
@@ -328,3 +329,7 @@ translate:
     because: >-
       Explain as a joint pushing at its limit and staying there. A plain
       English word, so keep it once beside the explanation.
+  - term: fitted part
+    because: >-
+      Explain as a part added to the real robot that its description does
+      not have. Keep the English "fitted" once: it is the profile's key.

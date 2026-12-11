@@ -223,7 +223,7 @@ joints:
   # way, so the first motion on the physical arm is small and slow.
   # Whether these twelve are measured or assumed is `calibration:`
   # below, which tools read: the comments on each line are for people.
-  shoulder_pan:  {servo: sts3215, id: 1, zero_count: 2200, direction: 1}  # measured 2026-12-08
+  shoulder_pan:  {servo: sts3215, id: 1, zero_count: 2032, direction: 1}  # 2026-12-10: midway between the table clamp's stops (the clamp sits square); by eye it read 2200 on 12-08, 2108 on 12-10
   shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1}  # measured 2026-12-08
   elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1}  # measured 2026-12-08
   wrist_flex:    {servo: sts3215, id: 4, zero_count: 2061, direction: 1}  # measured 2026-12-08
@@ -344,3 +344,84 @@ hardware:
     # a megabaud; the wait is for the USB adapter, whose latency timer
     # is commonly 16 ms and needs lowering. provenance: estimated.
     response_timeout_ms: 10
+
+# Parts fitted to the REAL arm that its description does not have. The
+# description is upstream's and stays untouched; describe.py does not read
+# this block. The course lab (scripts/build_lab.py) draws each part, works
+# out from the meshes where it stops the arm, and `make site` fails if
+# that is more than `within_deg` from where the real arm stopped.
+fitted:
+  # The table clamp the arm is mounted with: the "LeRobot SO-101 Table
+  # Mount Clamp" from MakerWorld, Large variant (for a thicker table top).
+  # Its print files are not in this repository, only the link: these
+  # shapes are a few prisms measured off the printed part, close enough to
+  # draw it and to stop the base where the real one stops.
+  clamp:
+    title: Table clamp
+    source: https://makerworld.com/en/models/1796562
+    parent: base_link
+    # WHERE IT SITS, in base_link, millimetres and degrees: the clamp's
+    # own origin is the middle of the spine's inner face, level with the
+    # ring's underside, which rests on the base's wings (z 15.1). Its x
+    # points from the spine into the ring, towards the arm's front.
+    # Moved the clamp? Change these two, run `make site`, and it says
+    # whether the lab still stops where the real arm does.
+    at_mm: [-33.0, 0.0, 15.1]
+    yaw_deg: 0.0
+    # `fitted`: seen square on the real arm, its distance back from the
+    # base chosen so the lab's stops match the measured ones. It cannot sit
+    # snug against the base: the board holder on the base's back is in the
+    # way of the ring, so it sits just behind the holder. Square, its stops
+    # are symmetric, so the pan's zero is the count midway between them
+    # (2032): the zero by eye read 2200 one day and 2108 the next.
+    placement: fitted
+    # Each shape: an outline in the clamp's own frame, raised from z_mm[0]
+    # to z_mm[1]. Measured off the printed part.
+    shapes:
+      - name: spine  # the upright behind the base, down past the table edge
+        z_mm: [-83.5, 13.5]
+        outline_mm: [[0, -40], [0, 40], [-3, 40], [-6, 38], [-18, 26],
+                     [-19.6, 25], [-19.6, -25], [-18, -26], [-6, -38],
+                     [-3, -40]]
+      - name: leg_left  # the ring's left arm, over the base's left wing
+        z_mm: [0, 13.5]
+        outline_mm: [[0, 23], [18, 23], [30, 30], [42, 37], [54, 44],
+                     [56.5, 46], [51, 49], [45, 52.4], [41, 52.4], [33, 49],
+                     [18, 40], [0, 40]]
+      - name: leg_right  # the ring's right arm, over the base's right wing
+        z_mm: [0, 13.5]
+        outline_mm: [[0, -40], [18, -40], [33, -49], [41, -52.4],
+                     [45, -52.4], [51, -49], [56.5, -46], [54, -44],
+                     [42, -37], [30, -30], [18, -23], [0, -23]]
+      - name: jaw  # the jaw under the table top
+        z_mm: [-83.5, -71]
+        outline_mm: [[0, 40], [33.7, 40], [33.7, 37], [52.2, 32],
+                     [65.7, 18.5], [70.7, 0], [65.7, -18.5], [52.2, -32],
+                     [33.7, -37], [33.7, -40], [0, -40]]
+      - name: thread  # the screw's thread, up through the jaw
+        z_mm: [-83.5, -63]
+        outline_mm: [[58.4, 0], [55.1, 12.4], [46.1, 21.4], [33.7, 24.7],
+                     [21.4, 21.4], [12.3, 12.4], [9, 0], [12.3, -12.4],
+                     [21.4, -21.4], [33.7, -24.7], [46.1, -21.4],
+                     [55.1, -12.4]]
+      - name: knob  # the screw's knob
+        z_mm: [-99.5, -83.5]
+        outline_mm: [[73.7, 0], [70.7, 15.3], [62, 28.3], [49, 37],
+                     [33.7, 40], [18.4, 37], [5.4, 28.3], [-3.3, 15.3],
+                     [-6.3, 0], [-3.3, -15.3], [5.4, -28.3], [18.4, -37],
+                     [33.7, -40], [49, -37], [62, -28.3], [70.7, -15.3]]
+    # Where the real arm stopped against it: the powered range test
+    # (make arm-range; on a Mac, make arm-range-terminal), reduced torque,
+    # a stop being where the joint fell behind. Radians in the profile's
+    # calibration. Copied here by hand from the range map: the build
+    # reads this block, never the map. The map measured -1.733 and +1.216
+    # rad with the pan's zero at 2200; these are the same servo counts
+    # (1070 and 2993) from the zero of 2032.
+    measured:
+      date: 2026-12-10
+      record: datasets/calibration/range-2026-12-10_063532.yaml
+      stops:
+        shoulder_pan: [-1.4753, 1.4737]
+      # One run lands within about 1.5 deg of the next (an earlier run
+      # stopped at -1.756).
+      within_deg: 3
