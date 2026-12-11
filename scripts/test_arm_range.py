@@ -55,6 +55,7 @@ class Sweep(unittest.TestCase):
         r = rig(self, answers=((r'Type go', 'go'), (r'Support the arm', ''), (r'wrist roll turns', '')))
         ar.run(r.arm, None)
         rec = record(r)
+        self.assertEqual(rec['provenance'], 'measured')
         self.assertEqual(rec['problems'], [])
         for joint, ends in rec['found'].items():
             for side, e in ends.items():

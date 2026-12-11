@@ -580,6 +580,7 @@ def report(arm, found, forget=None, complete=True):
         say('\n  no stop inside the range the software uses')
     record = {
         'date': datetime.date.today().isoformat(),
+        'provenance': 'measured',
         'method': 'scripts/arm_range.py: each joint driven slowly at reduced torque toward each '
                   'end of its software range; a stop is where it fell behind, confirmed by a '
                   'push at full torque harder than the test\'s own',
