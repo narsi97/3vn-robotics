@@ -32,12 +32,17 @@ simulation, and the physical arm is simply another execution target.
 git clone https://github.com/narsi97/3vn-robotics.git
 cd 3vn-robotics
 make doctor      # checks Docker, RAM, disk, ports -- with exact fixes
-make setup       # builds the image and the ROS workspace
+make setup       # builds the image and the ROS workspace (first run: ~6 GB download)
 make so101-fetch # the SO-101's upstream description, pinned and checksummed
-make test        # the fast test suite (target: under 60s)
+make test        # the fast test suite (about a minute)
 make play        # the SO-101 in Gazebo + RViz -> http://localhost:8106/vnc.html
 make drive       # SECOND terminal: jog its joints from the keyboard
+make stop        # when you are done: `make play` runs in the foreground
 ```
+
+`make test` ends with a `Summary:` line; `0 errors, 0 failures` and about
+twenty skipped (`cppcheck`) is green. Open the noVNC address in a browser
+and give the first frame a few seconds.
 
 Everything runs in a container. You need **Docker and nothing else** — no
 ROS, no colcon, no Gazebo, no Python on your machine.
@@ -209,8 +214,9 @@ Full audit: [`THIRD_PARTY.md`](THIRD_PARTY.md) ·
   and `/joint_states` at the configured 50 Hz.
 - Six scenarios — home, move_joint, move_to_position, gripper,
   safety_limit, pick_and_place — pass against **both** Gazebo and `mock`.
-- **166 fast tests in ~7 s**, plus **12 Gazebo integration tests** in
-  ~106 s.
+- **About 1,070 fast checks in about a minute** (measured 2026-12-11, M1,
+  Docker VM at 8 GB / 8 CPUs; 20 skipped), plus Gazebo integration tests
+  that take about four minutes.
 
 ```bash
 make sim &                        # Gazebo, headless
@@ -234,9 +240,9 @@ make test-sim                     # the full Gazebo suite
   validated above it.
 
 ```bash
-make test        # ~11s,  no ROS
-make test-ros    # ~135s, real ROS graph
-make test-sim    # ~100s, Gazebo physics
+make test        # ~1 min, no simulator
+make test-ros    # ~2 min, real ROS graph
+make test-sim    # ~4 min, Gazebo physics
 make acceptance  # the full sequence + report
 ```
 

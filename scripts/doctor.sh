@@ -69,9 +69,17 @@ elif [ -n "${AVAIL_GB:-}" ]; then
   ok "disk ${AVAIL_GB}GB free"
 fi
 
-# --- Port ----------------------------------------------------------------
+# --- Ports ---------------------------------------------------------------
+# docker/compose.yml publishes all five on 127.0.0.1. If any one is taken,
+# `docker compose up` fails -- at the end of `make setup`, after the image
+# has already been built. Fail here instead.
+port_in_use_by_us() {
+  local ours
+  ours="$(docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null)"
+  grep -q "threevn-ros.*127.0.0.1:$1->" <<<"$ours"
+}
 if lsof -nP -iTCP:8106 -sTCP:LISTEN >/dev/null 2>&1; then
-  if docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -q 'threevn-ros.*8106'; then
+  if port_in_use_by_us 8106; then
     ok "port 8106 held by our own container"
   else
     bad "port 8106 is in use by another process. noVNC cannot bind.
@@ -79,6 +87,43 @@ if lsof -nP -iTCP:8106 -sTCP:LISTEN >/dev/null 2>&1; then
   fi
 else
   ok "port 8106 free"
+fi
+
+OTHER_PORTS_BAD=""
+OTHER_PORTS_OURS=""
+for pair in 8107:dashboard 6570:camera-bridge 5906:native-VNC 8765:Foxglove; do
+  port="${pair%%:*}"; what="${pair#*:}"
+  if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+    if port_in_use_by_us "$port"; then
+      OTHER_PORTS_OURS="$OTHER_PORTS_OURS $port"
+    else
+      bad "port $port ($what) is in use by another process; the container cannot publish it.
+        Fix: lsof -nP -iTCP:$port -sTCP:LISTEN   then stop that process."
+      OTHER_PORTS_BAD="$OTHER_PORTS_BAD $port"
+    fi
+  fi
+done
+if [ -z "$OTHER_PORTS_BAD" ]; then
+  if [ -n "$OTHER_PORTS_OURS" ]; then
+    ok "ports 8107 6570 5906 8765 free or held by our own container"
+  else
+    ok "ports 8107 6570 5906 8765 free"
+  fi
+fi
+
+# --- make / docker compose ------------------------------------------------
+if command -v make >/dev/null 2>&1; then
+  ok "make $(make --version | head -1 | awk '{print $NF}')"
+else
+  bad "make not installed. macOS: xcode-select --install   Linux: apt install make"
+fi
+if command -v docker >/dev/null 2>&1; then
+  if docker compose version >/dev/null 2>&1; then
+    ok "docker compose $(docker compose version --short 2>/dev/null)"
+  else
+    bad "the 'docker compose' plugin (v2) is missing; every make target uses it.
+        Fix: update Docker Desktop, or on Linux install docker-compose-plugin."
+  fi
 fi
 
 # --- git / gh ------------------------------------------------------------
