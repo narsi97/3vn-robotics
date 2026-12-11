@@ -60,12 +60,13 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
-import pick_place as pp  # noqa: E402
+import pick_place as pp  # noqa: E402  (the Arm and its planning, the fold, the prompts)
 import servo_ids as si  # noqa: E402
+import so101_bus as bus  # noqa: E402  (the bus, its registers and every stop)
 
 
 def say(text=''):
-    pp.say(text)
+    bus.say(text)
 
 
 CLEAR = 0.06         # m: no joint of the arm, nor the jaw tip, nearer the table than this
@@ -88,7 +89,7 @@ SPEED = {'shoulder_pan': 0.25, 'shoulder_lift': 0.15, 'elbow_flex': 0.15,
 # Wrist roll has no hard stop: what holds it back is the gripper's cable. It
 # stops at the first sign of load, with a tighter lag, and is never pushed.
 ROLL_LOAD, ROLL_LAG = 0.12, 0.05
-FULL = {'gripper': pp.GRIP_TORQUE}      # everything else: 1000
+FULL = {'gripper': bus.GRIP_TORQUE}     # everything else: 1000
 # The confirming push: harder than the sweep's own torque, so a joint only
 # weak at that torque moves on, but well short of full: what it pushes
 # against may be a plastic clamp. The gravity joints need the most.
@@ -96,9 +97,9 @@ CONFIRM_TORQUE = {'shoulder_pan': 500, 'shoulder_lift': 800, 'elbow_flex': 800,
                   'wrist_flex': 550, 'gripper': 450}
 
 FOUND = {}                              # the map so far, kept if the test stops part way
-PARK = dict(pp.FOLD_ABOVE)              # just above the folded rest
+PARK = dict(bus.FOLD_ABOVE)             # just above the folded rest
 # The fold's pose over the base: forearm up, leaning forward, compact.
-COMPACT = dict(pp.FOLD_ABOVE, elbow_flex=pp.FOLD_ELBOW)
+COMPACT = dict(bus.FOLD_ABOVE, elbow_flex=pp.FOLD_ELBOW)
 # The same with the wrist straight: the elbow can fold all the way without
 # bringing the jaw down to the table.
 STRAIGHT = dict(COMPACT, wrist_flex=0.0)
@@ -149,16 +150,16 @@ def end_of_range(arm, joint, sign):
     c = arm.cal[joint]
     lo, hi = arm.stored_limits()[joint]
     if hi == 0:                      # a simulated bus stores none: the URDF's limits
-        lo = arm.to_count(joint, arm.lower[joint] - pp.MARGIN)
-        hi = arm.to_count(joint, arm.upper[joint] + pp.MARGIN)
+        lo = arm.to_count(joint, arm.lower[joint] - bus.MARGIN)
+        hi = arm.to_count(joint, arm.upper[joint] + bus.MARGIN)
     ends = sorted(arm.to_rad(joint, x) for x in (lo + 5 * c['direction'], hi - 5 * c['direction']))
     if sign > 0:
         if ends[1] < arm.upper[joint]:
             return ends[1], 'servo limit'
-        return min(ends[1], arm.upper[joint] + pp.MARGIN + BEYOND), 'end of range'
+        return min(ends[1], arm.upper[joint] + bus.MARGIN + BEYOND), 'end of range'
     if ends[0] > arm.lower[joint]:
         return ends[0], 'servo limit'
-    return max(ends[0], arm.lower[joint] - pp.MARGIN - BEYOND), 'end of range'
+    return max(ends[0], arm.lower[joint] - bus.MARGIN - BEYOND), 'end of range'
 
 
 def plan_sweep(arm, joint, pose, sign):
@@ -178,18 +179,8 @@ def plan_sweep(arm, joint, pose, sign):
 
 # ------------------------------------------------------------ the bus
 
-def set_torque_limit(arm, joint, value):
-    sid = arm.cal[joint]['id']
-    packet = si.encode(sid, si.WRITE, (pp.REG_TORQUE_LIMIT, value & 0xFF, value >> 8))
-    for _ in range(3):
-        arm.link.transact(packet)
-        if si.read(arm.link, sid, pp.REG_TORQUE_LIMIT, 2) == value:
-            return
-    raise RuntimeError(f'{joint} did not take a torque limit of {value}')
-
-
 def full_torque(arm, joint):
-    set_torque_limit(arm, joint, FULL.get(joint, 1000))
+    arm.set_torque_limit(joint, FULL.get(joint, 1000))
 
 
 def check_limits(states, limits):
@@ -207,19 +198,12 @@ def check_limits(states, limits):
                                'where it is.')
 
 
-def check_states(arm, states):
-    if any(st['temp'] >= arm.watch['temperature_c'] or
-           st['error'] & pp.ERROR_BITS & ~arm.error0.get(n, 0) for n, st in states.items()):
-        arm.health(states)
-
-
-class Watch:
+class Watch(bus.Watch):
     """What every tick checks while a joint is tested: the other joints, the supply, the servos."""
 
     def __init__(self, arm, joint):
-        self.arm, self.joint = arm, joint
-        self.sagging = 0
-        self.low_volts, self.low_servo = math.inf, None
+        super().__init__(arm)
+        self.joint = joint
         self.last_q = {}       # the last good reading: where the joint is, without asking again
 
     def tick(self, limits):
@@ -231,18 +215,15 @@ class Watch:
             if n != joint and abs(q[n] - arm.goal[n]) > OTHERS_LAG:
                 raise RuntimeError(f'{n} fell {math.degrees(abs(q[n] - arm.goal[n])):.0f} deg '
                                    f'behind while {joint} was tested. Holding where it is.')
-        lowest = min(states, key=lambda n: states[n]['volts'])
-        volts = states[lowest]['volts']
-        if volts < self.low_volts:
-            self.low_volts, self.low_servo = volts, lowest
         # One low reading can be noise on the bus; two in a row is the supply.
         # A dip that restarted a servo shows in its torque limit, every tick.
-        self.sagging = self.sagging + 1 if volts < arm.volts0 * (1 - arm.watch['supply_sag']) else 0
-        if self.sagging >= 2:
+        volts, sagging = self.supply(states)
+        if sagging:
             raise RuntimeError(f'supply down to {volts:.1f} V from {arm.volts0:.1f} V while '
                                f'{joint} was at {q[joint]:+.2f} rad. Holding where it is.')
         check_limits(states, limits)
-        check_states(arm, states)
+        if arm.servo_trouble(states):
+            arm.health(states)
         return states, q
 
     def hold_for(self, seconds, limits):
@@ -253,7 +234,7 @@ class Watch:
             _, q = self.tick(limits)
             if time.monotonic() - t0 >= seconds:
                 return q
-            time.sleep(1 / pp.RATE)
+            time.sleep(1 / bus.RATE)
 
 
 def goal_at(arm, joint, rad):
@@ -273,7 +254,7 @@ def goal_back(arm, joint, rad, tries=3):
     want = arm.to_count(joint, rad)
     for _ in range(tries):
         goal_at(arm, joint, rad)
-        got = si.read(arm.link, sid, pp.REG_GOAL, 2)
+        got = si.read(arm.link, sid, bus.REG_GOAL, 2)
         if got is not None and abs(got - want) <= 2:
             return True
     return False
@@ -307,13 +288,13 @@ def seek(arm, joint, target):
     # torque come back. While it sweeps or pushes, the goal is ahead of it.
     safe = True
     try:
-        set_torque_limit(arm, joint, TORQUE[joint])
+        arm.set_torque_limit(joint, TORQUE[joint])
         t0 = time.monotonic()
         k = 0
         loaded = 0
         while True:
             k += 1
-            t = k / pp.RATE
+            t = k / bus.RATE
             travelled = speed * (t - RAMP / 2) if t > RAMP else speed * t * t / (2 * RAMP)
             cmd = start + sign * min(max(travelled, 0.0), distance)
             safe = False
@@ -340,7 +321,7 @@ def seek(arm, joint, target):
             delay = t0 + t - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
-            elif delay < -pp.LATE_STOP:
+            elif delay < -bus.LATE_STOP:
                 raise RuntimeError('the sweep stalled (paused?). Holding where it is.')
             else:
                 t0 -= delay
@@ -356,7 +337,7 @@ def seek(arm, joint, target):
             # short of full: a real stop does not give; a joint that was only
             # weak at the sweep's torque moves on.
             settled = watch.hold_for(SETTLE, limits(FULL.get(joint, 1000)))[joint]
-            set_torque_limit(arm, joint, CONFIRM_TORQUE[joint])
+            arm.set_torque_limit(joint, CONFIRM_TORQUE[joint])
             safe = False
             goal_at(arm, joint, settled + sign * CONFIRM)
             pushed = watch.hold_for(SETTLE, limits(CONFIRM_TORQUE[joint]))[joint]
@@ -396,7 +377,7 @@ def go_to(arm, pose, label):
     target = {n: pose[n] for n in arm.arm_joints}
     why = path_problem(arm, arm.goal, target)
     if why:
-        raise pp.PlanError(f'{label}: {why}')
+        raise bus.PlanError(f'{label}: {why}')
     arm.move(target, speed=pp.FOLD_SPEED, label=label, clip=False)
 
 
@@ -419,7 +400,7 @@ def run(arm, args):
     say('\n  the plan:')
     for joint, pose, signs in PLAN:
         if problem(arm, pose):
-            raise pp.PlanError(f'the test pose for {joint}: {problem(arm, pose)}')
+            raise bus.PlanError(f'the test pose for {joint}: {problem(arm, pose)}')
         for sign in signs:
             target, why = plan_sweep(arm, joint, pose, sign)
             say(f'    {joint:14s} {"down" if sign < 0 else "up  "} from {pose[joint]:+.2f} to '
@@ -427,12 +408,12 @@ def run(arm, args):
     for (_, pose_a, _), (_, pose_b, _) in zip(PLAN, PLAN[1:]):
         why = path_problem(arm, pose_a, pose_b)
         if why:
-            raise pp.PlanError(f'between test poses: {why}')
+            raise bus.PlanError(f'between test poses: {why}')
 
     say('\n  Clear about 30 cm all round the base, behind it too (the elbow test reaches about '
         '23 cm behind it), up to 40 cm high: hands, laptop, cables, the controller board. The '
         'arm moves slowly; a joint that meets something stops and backs off. Ctrl-C stops it all.')
-    folded = max(abs(q0[n] - pp.FOLDED[n]) for n in arm.arm_joints) < pp.REST_TOLERANCE
+    folded = max(abs(q0[n] - bus.FOLDED[n]) for n in arm.arm_joints) < pp.REST_TOLERANCE
     if folded:
         pp.arm_with_go(arm, q0)
     else:
@@ -504,7 +485,7 @@ def carried_over(arm, found, forget=(), complete=True):
     ('joint:side', or 'all') to drop all the same: on a run that stopped
     part way, only ends it measured again.
     """
-    path, previous = pp.latest_range_map(arm.profile, arm.cal)
+    path, previous = bus.latest_range_map(arm.profile, arm.cal)
     if previous is None:
         return {}, None, []
     forget = set(forget or ())
@@ -530,7 +511,7 @@ def carried_over(arm, found, forget=(), complete=True):
             # 'free' allows the joint FREE_LAG short of its goal: a sweep held by
             # the clamp can read 'free' that close to it. Past it by more, it is gone.
             if (new['kind'] in ('free', 'table') and
-                    sign * (new['rad'] - e['rad']) > FREE_LAG + 2 * pp.RAD_PER_COUNT):
+                    sign * (new['rad'] - e['rad']) > FREE_LAG + 2 * bus.RAD_PER_COUNT):
                 notes.append(f'{joint} {side}: the {e["kind"]} at {e["rad"]:+.3f} from {source} is '
                              f'gone: this run went past it ({new["kind"]} at {new["rad"]:+.3f})')
                 continue
@@ -610,7 +591,7 @@ def report(arm, found, forget=None, complete=True):
         'problems': problems,
         'untested': untested,
     }
-    out = pp.CALIBRATION
+    out = bus.CALIBRATION
     out.mkdir(parents=True, exist_ok=True)
     path = out / f'range-{datetime.datetime.now():%Y-%m-%d_%H%M%S}.yaml'
     path.write_text(yaml.safe_dump(record, sort_keys=False))
@@ -628,14 +609,9 @@ def main(argv=None):
                         'instead of keeping it when this run does not reach it')
     args = p.parse_args(argv)
     pp.OUT.mkdir(parents=True, exist_ok=True)
-    pp._log = pp.LOG_PATH.open('a')
+    bus._log = pp.LOG_PATH.open('a')
     say(f'\n===== {pp.stamp()}  arm_range')
-    port = args.port
-    if not port:
-        found = sorted(pathlib.Path('/dev').glob('cu.usbmodem*'))
-        if len(found) != 1:
-            sys.exit(f'Give the serial port: found {[str(f) for f in found] or "none"}')
-        port = str(found[0])
+    port = args.port or bus.find_port()
     arm = pp.Arm(port)
     say(f'  arm on {port}')
     names = {f'{n}:{side}' for n in arm.names for side in ('low', 'high')} | {'all'}
@@ -665,8 +641,8 @@ def main(argv=None):
             unsafe = getattr(arm, '_goal_unsafe', None)
             if unsafe and arm.armed:
                 sid = arm.cal[unsafe]['id']
-                goal = si.read(arm.link, sid, pp.REG_GOAL, 2)
-                here = si.read(arm.link, sid, pp.REG_POSITION, 2)
+                goal = si.read(arm.link, sid, bus.REG_GOAL, 2)
+                here = si.read(arm.link, sid, bus.REG_POSITION, 2)
                 if goal is not None and here is not None and abs(goal - here) <= 3:
                     arm._goal_unsafe = unsafe = None          # hold() brought it back
                 else:

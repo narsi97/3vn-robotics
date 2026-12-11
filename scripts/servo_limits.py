@@ -24,8 +24,6 @@ less a margin (scripts/pick_place.py).
 
 import argparse
 import datetime
-import importlib.util
-import math
 import pathlib
 import sys
 
@@ -34,36 +32,15 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import servo_ids as si  # noqa: E402
+import so101_bus as bus  # noqa: E402  (reads, read-back writes, the rest pose, the kinematics)
+from so101_bus import FOLDED, read  # noqa: E402,F401
 
-REG_MIN, REG_MAX = 9, 11
-OUT = ROOT / 'datasets/calibration'
-PROFILE = ROOT / 'src/threevn_robot_description/config/so101_follower.yaml'
-URDF = ROOT / 'vendor/so101/so101.urdf'
-# The arm folded at rest, limp, read 2026-12-09 (scripts/pick_place.py FOLDED).
-FOLDED = {'shoulder_pan': -0.046, 'shoulder_lift': -1.850, 'elbow_flex': 1.198,
-          'wrist_flex': 1.591, 'wrist_roll': 1.127, 'gripper': 0.0}
+REG_MIN, REG_MAX = bus.REG_MIN_LIMIT, bus.REG_MAX_LIMIT
 SLACK = 20           # counts beyond the URDF limit and the rest, about 1.8 deg
 
 
-def kinematics():
-    spec = importlib.util.spec_from_file_location(
-        'kinematics', ROOT / 'src/threevn_control/threevn_control/kinematics.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def read(link, sid, address, size):
-    for _ in range(3):
-        value = si.read(link, sid, address, size)
-        if value is not None:
-            return value
-    raise RuntimeError(f'servo {sid} did not answer a read of register {address}')
-
-
 def write2(link, sid, address, value):
-    packet = si.encode(sid, si.WRITE, (address, value & 0xFF, value >> 8))
-    replies, noise = si.parse(link.transact(packet))
+    replies, noise = si.parse(link.transact(bus.word(sid, address, value)))
     return not noise and len(replies) == 1 and replies[0][0] == sid and replies[0][1] == 0
 
 
@@ -73,12 +50,10 @@ def current(link, joints):
 
 
 def wanted(joints, now):
-    limits = kinematics().joint_limits(URDF.read_text())
+    limits = bus.kin.joint_limits(bus.URDF.read_text())
     out = {}
     for n, c in joints.items():
-        def count(rad):
-            return int(round(c['zero_count'] + c['direction'] * rad / (2 * math.pi / 4096)))
-        ends = [count(limits[n][0]), count(limits[n][1]), count(FOLDED[n])]
+        ends = [bus.count_of(c, limits[n][0]), bus.count_of(c, limits[n][1]), bus.count_of(c, FOLDED[n])]
         lo = max(0, min(min(ends) - SLACK, now[n]['min']))
         hi = min(4095, max(max(ends) + SLACK, now[n]['max']))
         out[n] = {'id': c['id'], 'min': lo, 'max': hi}
@@ -92,11 +67,7 @@ def put(link, limits):
                  '(make pick-place-terminal CMD=release). Nothing written.')
     def until(sid, address, size, value, send):
         """Write, read back, up to three times: a reply now and then is lost on the bus."""
-        for _ in range(3):
-            send()
-            if si.read(link, sid, address, size) == value:
-                return True
-        return False
+        return bus.write_confirmed(link, sid, address, size, value, send)
 
     for n, v in limits.items():
         sid = v['id']
@@ -115,7 +86,7 @@ def show(name, limits, joints):
     print(f'  {name}:')
     for n, v in limits.items():
         c = joints[n]
-        rad = [c['direction'] * (x - c['zero_count']) * 2 * math.pi / 4096 for x in (v['min'], v['max'])]
+        rad = [bus.rad_of(c, x) for x in (v['min'], v['max'])]
         print(f'    {n:14s} servo {v["id"]}: {v["min"]:4d}..{v["max"]:4d}  '
               f'({min(rad):+.2f} .. {max(rad):+.2f} rad)')
 
@@ -128,13 +99,8 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.mode == 'restore' and args.port and not args.file and args.port.endswith('.yaml'):
         args.port, args.file = None, args.port
-    port = args.port
-    if not port:
-        found = sorted(pathlib.Path('/dev').glob('cu.usbmodem*'))
-        if len(found) != 1:
-            sys.exit(f'Give the serial port: found {[str(f) for f in found] or "none"}')
-        port = str(found[0])
-    joints = yaml.safe_load(PROFILE.read_text())['joints']
+    port = args.port or bus.find_port()
+    joints = yaml.safe_load(bus.PROFILE.read_text())['joints']
     link = si.Link(port)
     try:
         now = current(link, joints)
@@ -151,8 +117,9 @@ def main(argv=None):
         if new == now:
             print('  already as wide as wanted: nothing written')
             return
-        OUT.mkdir(parents=True, exist_ok=True)
-        path = OUT / f'servo-limits-before-{datetime.datetime.now():%Y-%m-%d_%H%M%S}.yaml'
+        out = bus.CALIBRATION
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f'servo-limits-before-{datetime.datetime.now():%Y-%m-%d_%H%M%S}.yaml'
         path.write_text(yaml.safe_dump({
             'date': datetime.date.today().isoformat(),
             'what': 'Min/Max_Position_Limit (registers 9, 11) as found, before '
