@@ -485,6 +485,25 @@ pick-place-terminal: camera-host
 	    "$(CURDIR)" "$(HOST_PY)" "$(or $(CMD),session)" "$(PORT)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; open -a Terminal $$f; echo "  opened Terminal: $$f"
 
+# The measured run: N pick and place attempts in a row, one key after each
+# for how it went (s success, m missed grasp, d dropped, w wrong place,
+# a aborted), everything measured in datasets/trials/<date>_<time>.yaml.
+# Needs a teach first (CMD=session or CMD=teach). Opens the camera, so it
+# runs in Terminal.app. arm-test is the host-side arm code's tests: the
+# bus module, the trials, the range test, pick and place. No arm, no camera.
+#   make pick-place-trials           20 attempts
+#   make pick-place-trials N=3       a short rehearsal first
+.PHONY: pick-place-trials arm-test
+N ?= 20
+pick-place-trials:
+	@$(MAKE) --no-print-directory pick-place-terminal CMD=trials ARGS="--n $(N) $(ARGS)"
+
+arm-test: camera-host
+	$(HOST_PY) -I scripts/test_so101_bus.py
+	$(HOST_PY) -I scripts/test_trials.py
+	$(HOST_PY) -I scripts/test_arm_range.py
+	$(HOST_PY) -I scripts/test_pick_place.py
+
 # Where each joint of the real arm really stops: a slow, low-torque sweep of
 # each joint, planned through the kinematics first. Prompts for go, so Terminal.
 arm-range:

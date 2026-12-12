@@ -40,6 +40,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import pick_place as pp  # noqa: E402
 import servo_ids as si  # noqa: E402
+import so101_bus as sb  # noqa: E402
 
 VERBOSE = bool(os.environ.get('VERBOSE'))
 COUNT = 2 * math.pi / 4096
@@ -201,20 +202,20 @@ class FakeBus:
             return self._status(sid, self._registers(s)[params[0]:params[0] + params[1]]) if s else b''
         if instr == si.WRITE:
             address, data = params[0], bytes(params[1:])
-            targets = (list(self.servos.values()) if sid == pp.BROADCAST
+            targets = (list(self.servos.values()) if sid == sb.BROADCAST
                        else [self.servos[sid]] if sid in self.servos else [])
             for s in targets:
                 self._store(s, address, data)
                 self.writes.append((self.clock.now, s.sid, address, int.from_bytes(data, 'little')))
             return self._status(sid) if sid in self.servos else b''
-        if instr == pp.SYNC_READ:
-            if sid != pp.BROADCAST:
+        if instr == sb.SYNC_READ:
+            if sid != sb.BROADCAST:
                 raise AssertionError('SYNC_READ not broadcast')
             address, size = params[0], params[1]
             return b''.join(self._status(i, self._registers(self.servos[i])[address:address + size])
                             for i in params[2:] if i in self.servos and i not in self.deaf)
-        if instr == pp.SYNC_WRITE:
-            if sid != pp.BROADCAST:
+        if instr == sb.SYNC_WRITE:
+            if sid != sb.BROADCAST:
                 raise AssertionError('SYNC_WRITE not broadcast')
             address, size, rows = params[0], params[1], bytes(params[2:])
             if size < 1 or len(rows) % (size + 1):
@@ -225,9 +226,9 @@ class FakeBus:
                 if i in self.servos:
                     self._store(self.servos[i], address, data)
                     values[i] = int.from_bytes(data, 'little')
-            if address == pp.REG_GOAL:
+            if address == sb.REG_GOAL:
                 self.goals.append((self.clock.now, values))
-            elif address == pp.REG_TORQUE:
+            elif address == sb.REG_TORQUE:
                 self.torques.append((self.clock.now, values))
             self._update_sag()
             return b''
@@ -237,15 +238,15 @@ class FakeBus:
         value = int.from_bytes(data, 'little')
         if address < 40:
             raise AssertionError(f'servo {s.sid}: write to EEPROM register {address}')
-        if address == pp.REG_TORQUE and len(data) == 1:
+        if address == sb.REG_TORQUE and len(data) == 1:
             if value not in (0, 1):
                 raise AssertionError(f'servo {s.sid}: torque enable {value} (128 recentres it)')
             s.torque = value
-        elif address == pp.REG_GOAL and len(data) == 2:
+        elif address == sb.REG_GOAL and len(data) == 2:
             if value >= 4096:
                 raise AssertionError(f'servo {s.sid}: goal {value} is outside one turn')
             s.goal = value
-        elif address == pp.REG_TORQUE_LIMIT and len(data) == 2:
+        elif address == sb.REG_TORQUE_LIMIT and len(data) == 2:
             if value > 1000:
                 raise AssertionError(f'servo {s.sid}: torque limit {value}')
             s.limit = value
@@ -254,7 +255,7 @@ class FakeBus:
 
     def _registers(self, s):
         r = bytearray(72)
-        r[pp.REG_TORQUE] = s.torque
+        r[sb.REG_TORQUE] = s.torque
         r[42:44] = s.goal.to_bytes(2, 'little')
         r[48:50] = s.limit.to_bytes(2, 'little')
         position = s.reading if s.reading is not None else min(4095, max(0, int(round(s.pos))))
@@ -347,16 +348,18 @@ class Rig:
         test.addCleanup(shutil.rmtree, tmp, True)
         self.root, self.out = tmp, tmp / 'datasets/pick_place'
         for target, name, value in (
-                (pp, 'time', self.clock), (si, 'Link', self._link),
-                (pp, 'port_users', lambda port: list(busy or [])), (pp, 'say', self._say),
+                (pp, 'time', self.clock), (sb, 'time', self.clock), (si, 'Link', self._link),
+                (sb, 'port_users', lambda port: list(busy or [])), (pp, 'say', self._say),
+                (sb, 'say', self._say),
                 (pp, 'ROOT', tmp), (pp, 'OUT', self.out), (pp, 'LOG_PATH', self.out / 'session.log'),
-                (pp, 'CALIBRATION', tmp / 'datasets/calibration'), (pp, '_log', None)):
+                (sb, 'CALIBRATION', tmp / 'datasets/calibration'), (sb, '_log', None)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             test.addCleanup(patcher.stop)
-        patcher = mock.patch.object(pp, 'input', self._input, create=True)
-        patcher.start()
-        test.addCleanup(patcher.stop)
+        for target in (pp, sb):
+            patcher = mock.patch.object(target, 'input', self._input, create=True)
+            patcher.start()
+            test.addCleanup(patcher.stop)
         self.arm = pp.Arm('/dev/cu.usbmodemTEST') if make_arm else None
 
     def _link(self, port):
@@ -366,9 +369,7 @@ class Rig:
     def _say(self, text=''):
         """pick_place.say, captured: it still goes to the session log as the real one does."""
         self.said.append(text)
-        if pp._log:
-            pp._log.write(text + '\n')
-            pp._log.flush()
+        sb.log(text)
         if VERBOSE:
             print(text, flush=True)
 
@@ -557,7 +558,7 @@ class TorqueOn(unittest.TestCase):
         rig = Rig(self)
         pp.mode_check(rig.arm, ARGS)
         kinds = {p[4] for _, p in rig.bus.packets}
-        self.assertLessEqual(kinds, {si.READ, pp.SYNC_READ}, 'check sent something other than reads')
+        self.assertLessEqual(kinds, {si.READ, sb.SYNC_READ}, 'check sent something other than reads')
 
 
 class Speed(unittest.TestCase):
@@ -576,10 +577,10 @@ class Speed(unittest.TestCase):
         arm.move(arm.tuck(q0), clip=False, label='tuck')
         arm.move(q0, clip=False, label='rest')
         worst, sid, fastest = goal_steps(rig.bus.goals)
-        cap = pp.SPEED / pp.RATE / COUNT + 1          # counts per packet, plus a count of rounding
+        cap = pp.SPEED / sb.RATE / COUNT + 1          # counts per packet, plus a count of rounding
         self.assertLessEqual(worst, cap, f'servo {sid} goal stepped {worst} counts in one packet '
                                          f'(cap {cap:.1f})')
-        self.assertLessEqual(fastest, pp.SPEED + COUNT * pp.RATE * 1.01,
+        self.assertLessEqual(fastest, pp.SPEED + COUNT * sb.RATE * 1.01,
                              f'goals streamed at {fastest:.3f} rad/s')
 
 
@@ -593,7 +594,7 @@ class Speed(unittest.TestCase):
         serve = rig.bus._serve
 
         def slow(sid, instr, params):
-            if instr == pp.SYNC_READ and not stalled and len(rig.bus.goals) >= 60:
+            if instr == sb.SYNC_READ and not stalled and len(rig.bus.goals) >= 60:
                 stalled.append(rig.clock.now)
                 rig.clock.advance(0.3)
             return serve(sid, instr, params)
@@ -614,7 +615,7 @@ class Speed(unittest.TestCase):
         serve, paused = rig.bus._serve, []
 
         def pause(sid, instr, params):
-            if instr == pp.SYNC_READ and not paused and len(rig.bus.goals) >= 30:
+            if instr == sb.SYNC_READ and not paused and len(rig.bus.goals) >= 30:
                 paused.append(True)
                 rig.clock.advance(2.0)
             return serve(sid, instr, params)
@@ -1083,7 +1084,7 @@ class EndToEnd(unittest.TestCase):
         rig.bus.world = world
         with mock.patch.object(pp, 'Camera', lambda index, window: bench.camera()):
             pp.main(['run', '/dev/cu.usbmodemTEST', '--no-step'])
-        pp._log.close()
+        sb._log.close()
         text = rig.text()
         self.assertIn('STOPPED: supply sagged', text)
         self.assertIn('torque off', text)
@@ -1215,7 +1216,7 @@ class SetupLimits(unittest.TestCase):
                       'gripper': {'low': {'kind': 'stop', 'rad': -0.009}},
                       'wrist_flex': {'low': {'kind': 'weak', 'rad': -0.5}}}}))
         (cal / 'range-latest.txt').write_text('range-x.yaml\n')
-        patcher = mock.patch.object(pp, 'CALIBRATION', cal)
+        patcher = mock.patch.object(sb, 'CALIBRATION', cal)
         patcher.start()
         self.addCleanup(patcher.stop)
         arm = pp.Arm('/dev/cu.usbmodemTEST')
@@ -1232,7 +1233,7 @@ class SetupLimits(unittest.TestCase):
             'calibration': 'datasets/calibration/someone-else.yaml',
             'found': {'shoulder_pan': {'low': {'kind': 'stop', 'rad': -1.0}}}}))
         (cal / 'range-latest.txt').write_text('range-x.yaml\n')
-        patcher = mock.patch.object(pp, 'CALIBRATION', cal)
+        patcher = mock.patch.object(sb, 'CALIBRATION', cal)
         patcher.start()
         self.addCleanup(patcher.stop)
         arm = pp.Arm('/dev/cu.usbmodemTEST')

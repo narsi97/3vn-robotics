@@ -23,6 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import arm_range as ar  # noqa: E402
 import servo_ids as si  # noqa: E402
 import pick_place as pp  # noqa: E402
+import so101_bus as sb  # noqa: E402
 import test_pick_place as t  # noqa: E402
 
 LIMITS = {'shoulder_pan': (761, 3472), 'shoulder_lift': (862, 3246), 'elbow_flex': (915, 3159),
@@ -54,6 +55,7 @@ class Sweep(unittest.TestCase):
         r = rig(self, answers=((r'Type go', 'go'), (r'Support the arm', ''), (r'wrist roll turns', '')))
         ar.run(r.arm, None)
         rec = record(r)
+        self.assertEqual(rec['provenance'], 'measured')
         self.assertEqual(rec['problems'], [])
         for joint, ends in rec['found'].items():
             for side, e in ends.items():
@@ -201,7 +203,7 @@ class Supply(unittest.TestCase):
 
         def low(sid, instr, params):
             panning = r.bus.servos[1].limit < 600
-            if instr == pp.SYNC_READ and panning and len(seen) < count:
+            if instr == sb.SYNC_READ and panning and len(seen) < count:
                 seen.append(True)
                 for sv in r.bus.servos.values():
                     sv.volts = 41
@@ -248,7 +250,7 @@ class Afresh(unittest.TestCase):
 def full_map(r, pan_low=-1.756):
     """A complete earlier map with the clamp stopping the base at `pan_low`, made the latest."""
     arm = r.arm
-    cal = pp.CALIBRATION
+    cal = sb.CALIBRATION
     cal.mkdir(parents=True, exist_ok=True)
     found = {n: {'low': {'kind': 'free', 'rad': arm.urdf_lower[n]},
                  'high': {'kind': 'free', 'rad': arm.urdf_upper[n]}} for n in arm.names}
@@ -286,7 +288,7 @@ class Review2(unittest.TestCase):
         self.assertEqual(pan['kind'], 'stop')
         self.assertEqual(pan['carried_from'], 'range-old.yaml')
         self.assertNotIn('carried_from', rec['found']['gripper']['low'])   # measured again
-        latest = (pp.CALIBRATION / 'range-latest.txt').read_text().strip()
+        latest = (sb.CALIBRATION / 'range-latest.txt').read_text().strip()
         self.assertNotEqual(latest, 'range-old.yaml')
         r.bus.world = None
         again = pp.Arm('/dev/cu.usbmodemTEST')
@@ -331,7 +333,7 @@ class MapSanity(unittest.TestCase):
 
     def arm_with(self, r, found, zeros=True):
         arm = r.arm
-        cal = pp.CALIBRATION
+        cal = sb.CALIBRATION
         cal.mkdir(parents=True, exist_ok=True)
         rec = {'calibration': arm.profile['calibration']['record'], 'found': found}
         if zeros:
@@ -519,9 +521,9 @@ class Review4(unittest.TestCase):
     def test_an_end_not_swept_drops_an_older_runs_this_run(self):
         r = rig(self)
         full_map(r)
-        old = yaml.safe_load((pp.CALIBRATION / 'range-old.yaml').read_text())
+        old = yaml.safe_load((sb.CALIBRATION / 'range-old.yaml').read_text())
         old['found']['shoulder_pan']['low']['this_run'] = {'kind': 'weak', 'rad': -1.2}
-        (pp.CALIBRATION / 'range-old.yaml').write_text(yaml.safe_dump(old))
+        (sb.CALIBRATION / 'range-old.yaml').write_text(yaml.safe_dump(old))
         carried, _, _ = ar.carried_over(r.arm, {'gripper': {}})
         self.assertNotIn('this_run', carried['shoulder_pan']['low'])
 
@@ -558,9 +560,9 @@ class Review4(unittest.TestCase):
 
         def flaky(sid, instr, params):     # the elbow stops answering during the push
             pushing = s1.limit == ar.CONFIRM_TORQUE['shoulder_pan'] or getattr(r, 'gone', False)
-            if pushing and instr in (si.READ, pp.SYNC_READ, si.PING):
+            if pushing and instr in (si.READ, sb.SYNC_READ, si.PING):
                 r.gone = True
-                if instr == pp.SYNC_READ:
+                if instr == sb.SYNC_READ:
                     ids = [i for i in params[2:] if i != 3]
                     return serve(sid, instr, bytes(params[:2]) + bytes(ids)) if ids else b''
                 if sid == 3:
@@ -593,12 +595,12 @@ class Review5(unittest.TestCase):
                 r.gone = True                     # the push is on: its goal is past the clamp
             if getattr(r, 'gone', False):
                 params = bytes(params)
-                if instr == pp.SYNC_READ:
+                if instr == sb.SYNC_READ:
                     ids = [i for i in params[2:] if i != 1]
                     return serve(sid, instr, params[:2] + bytes(ids)) if ids else b''
-                if instr == si.READ and sid == 1 and params[1] == pp.STATE_BYTES:
+                if instr == si.READ and sid == 1 and params[1] == sb.STATE_BYTES:
                     return b''
-                if instr == pp.SYNC_WRITE and params[0] == pp.REG_GOAL and \
+                if instr == sb.SYNC_WRITE and params[0] == sb.REG_GOAL and \
                         (drop_goals == 'all' or r.dropped == 0):
                     size, body = params[1], params[2:]
                     kept = b''.join(body[k:k + 1 + size] for k in range(0, len(body), 1 + size)
@@ -680,7 +682,7 @@ class Review5(unittest.TestCase):
 
         def lossy(sid, instr, params):          # goal writes never reach servo 1
             params = bytes(params)
-            if instr == pp.SYNC_WRITE and params[0] == pp.REG_GOAL:
+            if instr == sb.SYNC_WRITE and params[0] == sb.REG_GOAL:
                 size, body = params[1], params[2:]
                 params = params[:2] + b''.join(body[k:k + 1 + size]
                                                for k in range(0, len(body), 1 + size) if body[k] != 1)
@@ -698,14 +700,14 @@ class Rezero(unittest.TestCase):
         """2026-12-10: pan zero 2200 -> 2032; the clamp stays at count 1070."""
         r = rig(self)
         full_map(r, pan_low=r.arm.to_rad('shoulder_pan', 1070))
-        rec = yaml.safe_load((pp.CALIBRATION / 'range-old.yaml').read_text())
+        rec = yaml.safe_load((sb.CALIBRATION / 'range-old.yaml').read_text())
         rec.pop('zeros')                                   # like the real map: none stored
         rec['found']['shoulder_pan']['low']['rad'] = -9.0  # an angle from another zero: ignored
         for sides in rec['found'].values():
             for e in sides.values():
                 e.setdefault('count', 2000)
         rec['found']['shoulder_pan']['high']['count'] = 4000
-        (pp.CALIBRATION / 'range-old.yaml').write_text(yaml.safe_dump(rec))
+        (sb.CALIBRATION / 'range-old.yaml').write_text(yaml.safe_dump(rec))
         arm = pp.Arm('/dev/cu.usbmodemTEST')
         self.assertAlmostEqual(arm.to_count('shoulder_pan', arm.lower['shoulder_pan'] - pp.SETUP_MARGIN),
                                1070, delta=1)
