@@ -1065,9 +1065,15 @@ lessons:
       - do: 'Record demonstrations: the arm goes limp, you move it through the task, Enter starts and stops each one. Aim for 50.'
         run: make policy-terminal CMD=record TASK='put the cube in the bowl'
         expect: Each episode reports its frames and rate, about 30 a second; one with a stall is offered for a redo.
+      - do: 'Optional, and only before the first demonstration: a wrist camera, the 32×32 mm module on the official wrist mount. `make camera-list` gives its number. A dataset keeps the cameras it started with, so it cannot be added later. Hold the forearm, behind the camera: the model never sees your fingers in a run, so they should not be in its demonstrations either.'
+        run: make policy-terminal CMD=record TASK='put the cube in the bowl' WRIST_CAMERA=1
+        expect: Each episode also reports pictures a second for the front and wrist cameras, about 30 each; `datasets/policy/camera-wrist.jpg` shows what the wrist camera sees.
       - do: Train ACT on the laptop's GPU. On an M1 with 8 GB a training step took 3.3 s, so the default 8,000 steps is an overnight run; `ARGS=--device=cuda` prints the same command for a rented GPU instead.
         run: make policy-train
         expect: A checkpoint under `datasets/policy/runs/`, saved every quarter of the run.
+      - do: 'With a wrist camera: train a second model on the same demonstrations without it, then put both through the same trials. The difference in success rate is what the wrist camera is worth here, measured rather than assumed.'
+        run: make policy-train ARGS="--cameras front"
+        expect: A copy of the dataset without the wrist video, `datasets/policy/<name>-front`, and a checkpoint for it; watch and run that one with `ARGS="--name <name>-front"`.
       - do: Watch the model with the arm limp. Nothing is sent to the arm; each line is where it would send the jaw.
         run: make policy-terminal CMD=watch
         expect: Lines a few a second that follow the cube when you move it.

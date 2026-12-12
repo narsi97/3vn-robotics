@@ -21,7 +21,10 @@ the model do the task, slowly, from the Mac.
     make policy CMD=check                  read-only: arm, limits, dataset, model, bus speed
     make policy-terminal CMD=record TASK='put the cube in the bowl'
                                            show it: you move the limp arm, ~50 times
+    make policy-terminal CMD=record TASK='...' WRIST_CAMERA=1
+                                           the same, with a second camera on the wrist
     make policy-train                      train ACT on the Mac's GPU (MPS)
+    make policy-train ARGS="--cameras front"   the same demonstrations, the front camera only
     make policy-terminal CMD=watch         the model runs, the arm stays limp: what it would do
     make policy-terminal CMD=run           the model drives the arm, slowly, after you type go
 
@@ -36,12 +39,21 @@ The pieces
   SO-101 driver never touches the servos (it keeps a calibration of its
   own and would write it into the servos' memory).
 * A demonstration is an episode in LeRobot's dataset format (v3), in
-  datasets/policy/<name>/: the joints in degrees and the camera, 30 times
-  a second. With no leader arm, the action at each frame is where your
-  hand had the arm one frame later.
+  datasets/policy/<name>/: the joints in degrees and each camera's
+  picture, 30 times a second. With no leader arm, the action at each frame
+  is where your hand had the arm one frame later.
+* The cameras: `front` (--camera, the laptop's or one looking at the
+  table) always, and `wrist` (--wrist-camera, the 32x32 module on the
+  wrist mount) if you give one. A dataset keeps the cameras it was started
+  with. Fit the wrist camera before recording: a camera cannot be added to
+  demonstrations afterwards, but one can be left out of training
+  (--cameras front), which is how the two are compared on the same
+  demonstrations.
 * The model is any LeRobot checkpoint that reads `observation.state` (six
-  joints) and `observation.images.front` and writes six joint targets:
-  ACT trained here, or SmolVLA trained on a rented GPU from the same data.
+  joints) and one or both of `observation.images.front` and
+  `observation.images.wrist`, and writes six joint targets: ACT trained
+  here, or SmolVLA trained on a rented GPU from the same data. The model
+  says which cameras watch and run open.
 
 What it will not do
 -------------------
@@ -64,6 +76,7 @@ import math
 import os
 import pathlib
 import select
+import shutil
 import subprocess
 import sys
 import threading
@@ -84,8 +97,10 @@ LOG_PATH = DATASETS / 'session.log'
 
 FPS = 30
 WIDTH, HEIGHT = 320, 240     # what is stored and what the model sees: small enough to train on a Mac
-CAMERA_KEY = 'front'
-IMAGE = f'observation.images.{CAMERA_KEY}'
+CAMERAS = ('front', 'wrist')  # every camera a dataset may have, in this order
+IMAGE_PREFIX = 'observation.images.'
+IMAGE = IMAGE_PREFIX + 'front'
+CAMERA_LOW = 0.5             # a camera giving under this share of FPS repeats pictures: worth a redo
 STATE, ACTION = 'observation.state', 'action'
 ROBOT_TYPE = 'so101_follower'
 EPISODE_SECONDS = 30         # an episode stops by itself after this
@@ -239,43 +254,144 @@ class LatestFrame:
         self.capture.release()
 
 
+def image_key(camera):
+    return IMAGE_PREFIX + camera
+
+
+class Cameras:
+    """
+    The cameras by name ('front', 'wrist'), each a LatestFrame, read together:
+    get() is {name: newest RGB frame}. Each keeps its own thread, so the two
+    pictures of a frame are the newest of each, at most a frame apart.
+    """
+
+    def __init__(self, cams):
+        self.cams = dict(cams)
+
+    @classmethod
+    def open(cls, sources):
+        """`sources` {name: camera number}; any already opened are closed if one fails."""
+        opened = {}
+        try:
+            for name, index in sources.items():
+                say(f'  {name} camera: {index}')
+                opened[name] = LatestFrame.open(index)
+        except BaseException:
+            for cam in opened.values():
+                cam.close()
+            raise
+        return cls(opened)
+
+    @property
+    def names(self):
+        return list(self.cams)
+
+    def get(self):
+        return {name: cam.get() for name, cam in self.cams.items()}
+
+    def counts(self):
+        """{name: pictures the camera has given so far}: their rate shows a camera that stalls."""
+        return {name: getattr(cam, 'count', 0) for name, cam in self.cams.items()}
+
+    def save(self, folder):
+        """camera.jpg (front) and camera-wrist.jpg: what each camera sees, to check by eye."""
+        for name, cam in self.cams.items():
+            cam.save(folder / ('camera.jpg' if name == 'front' else f'camera-{name}.jpg'))
+
+    def close(self):
+        for cam in self.cams.values():
+            cam.close()
+
+
+def camera_sources(args, wanted=None):
+    """
+    {name: camera number} to open: front always, wrist if --wrist-camera.
+    `wanted` (a model's cameras) narrows it, and must all be given.
+    """
+    given = {'front': args.camera}
+    if getattr(args, 'wrist_camera', None) is not None:
+        if args.wrist_camera == args.camera:
+            raise SystemExit(f'--wrist-camera {args.wrist_camera} is the front camera too: '
+                             'give each its own number')
+        given['wrist'] = args.wrist_camera
+    if wanted is None:
+        return given
+    missing = [c for c in wanted if c not in given]
+    if missing:
+        raise SystemExit(f'the model reads the {" and ".join(missing)} camera, and none was given: '
+                         'add WRIST_CAMERA=<number> (or --wrist-camera)')
+    unused = [c for c in given if c not in wanted]
+    if unused:
+        say(f'  the model does not read the {" or ".join(unused)} camera: not opening it')
+    return {c: given[c] for c in wanted}
+
+
+def camera_rates(before, after, seconds):
+    """{name: pictures a second} between two Cameras.counts()."""
+    return {n: (after[n] - before.get(n, 0)) / seconds if seconds > 0 else 0.0 for n in after}
+
+
 # ------------------------------------------------------------ demonstrations
 
-def features(names, width=WIDTH, height=HEIGHT):
+def features(names, cameras=('front',), width=WIDTH, height=HEIGHT):
     """The dataset's features: LeRobot's names, so its tools and models read it as they are."""
     joints = feature_names(names)
-    return {
+    out = {
         STATE: {'dtype': 'float32', 'shape': (len(joints),), 'names': joints},
         ACTION: {'dtype': 'float32', 'shape': (len(joints),), 'names': joints},
-        IMAGE: {'dtype': 'video', 'shape': (height, width, 3), 'names': ['height', 'width', 'channels']},
     }
+    for cam in cameras:
+        if cam not in CAMERAS:
+            raise ValueError(f'camera {cam!r}: one of {", ".join(CAMERAS)}')
+        out[image_key(cam)] = {'dtype': 'video', 'shape': (height, width, 3),
+                               'names': ['height', 'width', 'channels']}
+    return out
 
 
-def open_dataset(name, names, fps=FPS):
+def recorded_cameras(feats):
+    """The cameras a dataset's or a model's features hold, in CAMERAS order."""
+    have = [k[len(IMAGE_PREFIX):] for k in feats if k.startswith(IMAGE_PREFIX)]
+    unknown = [c for c in have if c not in CAMERAS]
+    if unknown:
+        raise RuntimeError(f'camera {", ".join(unknown)}: this script knows {", ".join(CAMERAS)}')
+    return [c for c in CAMERAS if c in have]
+
+
+def open_dataset(name, names, fps=FPS, cameras=('front',)):
     """The demonstrations dataset datasets/policy/<name>, created or carried on."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset  # noqa: PLC0415
     root = DATASETS / name
     repo_id = f'local/{name}'
     if (root / 'meta/info.json').exists():
         ds = LeRobotDataset.resume(repo_id, root=root)
-        want = features(names)
+        had = recorded_cameras(ds.meta.features)
+        if had != list(cameras):
+            ds.finalize()
+            hint = ('add WRIST_CAMERA=<number>' if 'wrist' in had
+                    else 'leave out the wrist camera, or use another --name')
+            raise RuntimeError(f'{root} was recorded with the {" and ".join(had)} camera(s), '
+                               f'not {" and ".join(cameras)}: {hint}')
+        want = features(names, cameras)
         for key, spec in want.items():
             got = ds.meta.features.get(key) or {}
             if list(got.get('shape', ())) != list(spec['shape']) or got.get('names') != spec['names']:
+                ds.finalize()
                 raise RuntimeError(f'{root} was recorded with another {key} ({got.get("shape")}, '
                                    f'{got.get("names")}): use another --name')
         if ds.meta.fps != fps:
+            ds.finalize()
             raise RuntimeError(f'{root} was recorded at {ds.meta.fps} fps, not {fps}: use another --name')
         return ds
-    return LeRobotDataset.create(repo_id, fps, features(names), root=root, robot_type=ROBOT_TYPE,
-                                 use_videos=True)
+    return LeRobotDataset.create(repo_id, fps, features(names, cameras), root=root,
+                                 robot_type=ROBOT_TYPE, use_videos=True)
 
 
 def record_episode(read_state, read_frame, stop, fps=FPS, seconds=EPISODE_SECONDS, clock=time):
     """
-    Sample the limp arm and the camera `fps` times a second until `stop()`
-    or `seconds`. Returns (rows, report): rows of (state in degrees, RGB
-    frame), report with the frames, seconds, rate and longest gap.
+    Sample the limp arm and the cameras `fps` times a second until `stop()`
+    or `seconds`. Returns (rows, report): rows of (state in degrees, the
+    cameras' RGB frames {name: frame}), report with the frames, seconds,
+    rate and longest gap.
     """
     rows, times = [], []
     t0 = clock.monotonic()
@@ -306,11 +422,13 @@ def episode_frames(rows, task):
     (the last frame's, its own).
     """
     frames = []
-    for k, (state, image) in enumerate(rows):
+    for k, (state, images) in enumerate(rows):
         nxt = rows[min(k + 1, len(rows) - 1)][0]
-        frames.append({STATE: np.asarray(state, dtype=np.float32),
-                       ACTION: np.asarray(nxt, dtype=np.float32),
-                       IMAGE: image, 'task': task})
+        frame = {STATE: np.asarray(state, dtype=np.float32),
+                 ACTION: np.asarray(nxt, dtype=np.float32), 'task': task}
+        for cam, image in images.items():
+            frame[image_key(cam)] = image
+        frames.append(frame)
     return frames
 
 
@@ -322,6 +440,10 @@ def episode_problem(report, fps=FPS):
         return f'recorded at {report["rate"]:.1f} a second, not {fps}'
     if report['longest_gap'] > SLOW_FRAME / fps:
         return f'a {report["longest_gap"] * 1000:.0f} ms gap (the bus or the Mac stalled)'
+    for cam, rate in (report.get('cameras') or {}).items():
+        if rate < CAMERA_LOW * fps:
+            return (f'the {cam} camera gave {rate:.1f} pictures a second, not {fps}: '
+                    'its picture repeats (too dark, or two cameras on one USB port?)')
     return None
 
 
@@ -347,28 +469,36 @@ def make_limp(arm):
 def mode_record(arm, args):
     names = joint_names(arm)
     make_limp(arm)
-    camera = LatestFrame.open(args.camera)
+    sources = camera_sources(args)
+    camera = Cameras.open(sources)
     ds = None
     try:
-        ds = open_dataset(args.name, names, args.fps)
+        ds = open_dataset(args.name, names, args.fps, list(sources))
         have = ds.meta.total_episodes
-        say(f'\n  dataset {DATASETS / args.name}: {have} episode(s) so far; task: "{args.task}"')
+        say(f'\n  dataset {DATASETS / args.name}: {have} episode(s) so far; task: "{args.task}"; '
+            f'cameras: {", ".join(sources)}')
         say('  Each episode: put the things where they start, press Enter, do the task by moving')
         say('  the limp arm (hold it by the upper arm and forearm, keep your hand out of the')
         say(f'  picture where you can), press Enter when done. At most {args.seconds} s each.')
-        say(f'  Aim for about 50. The camera picture is saved to {(DATASETS / "camera.jpg").relative_to(ROOT)}.')
-        camera.save(DATASETS / 'camera.jpg')
+        if 'wrist' in sources:
+            say('  The wrist camera sees whatever holds the wrist: hold the forearm, behind the')
+            say('  camera, so your fingers are not in its picture (the model never sees them in a run).')
+        say(f'  Aim for about 50. What the cameras see is saved to {DATASETS.relative_to(ROOT)}/camera*.jpg.')
+        camera.save(DATASETS)
         kept = 0
         while True:
             answer = pp.ask(f'Episode {have + kept + 1}: Enter to start, q to finish:')
             if answer == 'q':
                 break
             say('  recording... Enter to stop')
+            counts = camera.counts()
             rows, report = record_episode(lambda: to_deg(arm.positions(), names), camera.get,
                                           enter_pressed, args.fps, args.seconds)
-            camera.save(DATASETS / 'camera.jpg')
+            report['cameras'] = camera_rates(counts, camera.counts(), report['seconds'])
+            camera.save(DATASETS)
             say(f'  {report["frames"]} frames in {report["seconds"]:.1f} s ({report["rate"]:.1f} a second, '
-                f'longest gap {report["longest_gap"] * 1000:.0f} ms)')
+                f'longest gap {report["longest_gap"] * 1000:.0f} ms); pictures a second: '
+                + ', '.join(f'{c} {r:.0f}' for c, r in report['cameras'].items()))
             problem = episode_problem(report, args.fps)
             if problem:
                 say(f'  WARN  {problem}: worth doing again')
@@ -392,11 +522,21 @@ def mode_record(arm, args):
 
 # ------------------------------------------------------------ training
 
+POLICIES = ('act', 'smolvla')
+
+
 def latest_model(name=None):
-    """The newest checkpoint under datasets/policy/runs/ (of dataset `name`, if given), or None."""
-    pattern = f'{name}-*' if name else '*'
-    found = sorted(RUNS.glob(f'{pattern}/checkpoints/last/pretrained_model'),
-                   key=lambda p: p.stat().st_mtime)
+    """
+    The newest checkpoint under datasets/policy/runs/ (of dataset `name`, if
+    given), or None. A run is <dataset>-<policy>-<date>, so `cube` never
+    picks a run of `cube-front`.
+    """
+    found = []
+    for p in RUNS.glob('*/checkpoints/last/pretrained_model'):
+        run = p.parent.parent.parent.name
+        if name is None or any(run.startswith(f'{name}-{pol}-') for pol in POLICIES):
+            found.append(p)
+    found.sort(key=lambda p: p.stat().st_mtime)
     return found[-1] if found else None
 
 
@@ -429,9 +569,55 @@ def train_command(name, policy='act', steps=GPU_STEPS, batch=8, device='mps', ou
     return cmd, out
 
 
+def dataset_cameras(name):
+    """The cameras datasets/policy/<name> was recorded with."""
+    import json  # noqa: PLC0415
+    info = json.loads((DATASETS / name / 'meta/info.json').read_text())
+    return recorded_cameras(info.get('features') or {})
+
+
+def episode_count(name):
+    import json  # noqa: PLC0415
+    return json.loads((DATASETS / name / 'meta/info.json').read_text()).get('total_episodes', 0)
+
+
+def camera_subset(name, keep):
+    """
+    datasets/policy/<name>-<keep...>: the same demonstrations with only the
+    `keep` cameras, made with LeRobot's own dataset tool (remade when the
+    source has more episodes). Returns the new dataset's name.
+    """
+    had = dataset_cameras(name)
+    unknown = [c for c in keep if c not in had]
+    if unknown:
+        sys.exit(f'{name} has no {" or ".join(unknown)} camera (it has {", ".join(had)})')
+    drop = [c for c in had if c not in keep]
+    if not drop:
+        return name
+    sub = f'{name}-{"-".join(keep)}'
+    root = DATASETS / sub
+    if (root / 'meta/info.json').exists() and episode_count(sub) == episode_count(name):
+        say(f'  using {sub}: {name} without the {" and ".join(drop)} camera')
+        return sub
+    from lerobot.datasets.dataset_tools import remove_feature  # noqa: PLC0415
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset  # noqa: PLC0415
+    if root.exists():
+        shutil.rmtree(root)
+    say(f'  making {sub}: {name} without the {" and ".join(drop)} camera')
+    remove_feature(LeRobotDataset(f'local/{name}', root=DATASETS / name),
+                   [image_key(c) for c in drop], output_dir=root, repo_id=f'local/{sub}')
+    return sub
+
+
 def mode_train(args):
     if not (DATASETS / args.name / 'meta/info.json').exists():
         sys.exit(f'No dataset at {DATASETS / args.name}: record some first (CMD=record).')
+    if args.cameras:
+        keep = [c.strip() for c in args.cameras.split(',') if c.strip()]
+        source, args.name = args.name, camera_subset(args.name, keep)
+        if args.name != source:
+            say(f'  watch and run this model with ARGS="--name {args.name}"')
+    say(f'  cameras: {", ".join(dataset_cameras(args.name))}')
     if args.policy == 'smolvla' or args.device == 'cuda':
         batch = 64 if args.policy == 'smolvla' else args.batch
         cmd, _ = train_command(args.name, args.policy, args.steps or GPU_STEPS, batch, 'cuda',
@@ -450,8 +636,11 @@ def mode_train(args):
     cmd, out = train_command(args.name, args.policy, steps, args.batch, args.device)
     say(f'  training {args.policy} on {args.name} for {steps} steps, into {out.relative_to(ROOT)}')
     if args.device == 'mps':
-        say(f'  On this Mac a step took 3.3 s: about {steps * 3.3 / 3600:.0f} h. Leave it plugged in;')
-        say('  a checkpoint is saved every quarter, so stopping early still leaves one.')
+        cams = len(dataset_cameras(args.name))
+        say(f'  On this Mac a step took 3.3 s with one camera: about {steps * 3.3 / 3600:.0f} h'
+            f'{"; with " + str(cams) + " cameras it is slower (not measured yet)" if cams > 1 else ""}.')
+        say('  Leave it plugged in; a checkpoint is saved every quarter, so stopping early still')
+        say('  leaves one.')
     say('  ' + ' '.join(cmd))
     return subprocess.call(cmd)
 
@@ -459,7 +648,10 @@ def mode_train(args):
 # ------------------------------------------------------------ the model
 
 class Model:
-    """A LeRobot checkpoint: reset(), then act(state in degrees, RGB frame, task) -> degrees."""
+    """
+    A LeRobot checkpoint: reset(), then act(state in degrees, {camera: RGB
+    frame}, task) -> degrees. `cameras` are the ones it reads.
+    """
 
     def __init__(self, path, device):
         import torch  # noqa: PLC0415
@@ -470,9 +662,11 @@ class Model:
         cfg = PreTrainedConfig.from_pretrained(self.path)
         cfg.pretrained_path = self.path
         cfg.device = device
-        missing = [k for k in (STATE, IMAGE) if k not in (cfg.input_features or {})]
-        if missing:
-            raise RuntimeError(f'{self.path} does not read {missing}: it was not trained on this setup')
+        inputs = cfg.input_features or {}
+        self.cameras = recorded_cameras(inputs)
+        if STATE not in inputs or not self.cameras:
+            raise RuntimeError(f'{self.path} does not read the joints and a camera: '
+                               'it was not trained on this setup')
         self.type = cfg.type
         self.policy = get_policy_class(cfg.type).from_pretrained(self.path, config=cfg)
         self.policy.to(device).eval()
@@ -485,8 +679,11 @@ class Model:
     def reset(self):
         self.policy.reset()
 
-    def act(self, state, frame, task):
-        action = self._predict({STATE: np.asarray(state, dtype=np.float32), IMAGE: frame},
+    def act(self, state, frames, task):
+        obs = {STATE: np.asarray(state, dtype=np.float32)}
+        for cam in self.cameras:
+            obs[image_key(cam)] = frames[cam]
+        action = self._predict(obs,
                                self.policy, self.device, self.pre, self.post, use_amp=False,
                                task=task, robot_type=ROBOT_TYPE)
         return np.asarray(action.detach().cpu().numpy(), dtype=np.float32).reshape(-1)
@@ -608,7 +805,7 @@ def load_model(args):
                  'or give --model.')
     say(f'  model {path}')
     model = Model(path, args.device)
-    say(f'  a {model.type} policy, on {args.device}')
+    say(f'  a {model.type} policy, on {args.device}, reading the {" and ".join(model.cameras)} camera(s)')
     if not args.task:
         args.task = dataset_task(args.name) or ''
     if args.task:
@@ -619,7 +816,7 @@ def load_model(args):
 def mode_watch(arm, args):
     """The model runs on the live camera and joints; nothing is sent to the arm."""
     model = load_model(args)
-    camera = LatestFrame.open(args.camera)
+    camera = Cameras.open(camera_sources(args, model.cameras))
     try:
         say('\n  WATCH: the arm will not move. Put the things where an episode starts.')
         say('  Each line is where the model would send the jaw. Ctrl-C stops.')
@@ -632,7 +829,7 @@ def mode_run(arm, args):
     if args.speed > bus.SPEED:
         sys.exit(f'--speed {args.speed} is over pick_place\'s {bus.SPEED} rad/s cap')
     model = load_model(args)
-    camera = LatestFrame.open(args.camera)
+    camera = Cameras.open(camera_sources(args, model.cameras))
     try:
         limits = joint_limits(arm, arm.profile, read_user_limits())
         say('\n  Limits for this run:')
@@ -661,7 +858,7 @@ def mode_check(arm, args):
         import json  # noqa: PLC0415
         meta = json.loads(info.read_text())
         say(f'\n  dataset {args.name}: {meta["total_episodes"]} episodes, {meta["total_frames"]} frames '
-            f'at {meta["fps"]} fps')
+            f'at {meta["fps"]} fps, cameras: {", ".join(recorded_cameras(meta.get("features") or {}))}')
     else:
         say(f'\n  dataset {args.name}: none yet (CMD=record)')
     model = latest_model(args.name)
@@ -680,7 +877,12 @@ def main(argv=None):
     p.add_argument('--name', default='first-task', help='dataset name in datasets/policy/')
     p.add_argument('--task', default=os.environ.get('TASK', ''),
                    help='what the demonstrations do, in words (default: $TASK)')
-    p.add_argument('--camera', type=int, default=0)
+    p.add_argument('--camera', type=int, default=0, help='the front camera\'s number')
+    wrist = os.environ.get('WRIST_CAMERA')
+    p.add_argument('--wrist-camera', type=int, default=int(wrist) if wrist else None,
+                   help='the wrist camera\'s number (default: $WRIST_CAMERA; none if unset)')
+    p.add_argument('--cameras', default=None,
+                   help='train: the cameras to train on, e.g. front (a copy of the dataset without the others)')
     p.add_argument('--fps', type=int, default=FPS)
     p.add_argument('--seconds', type=float, default=None,
                    help=f'episode length cap (record, default {EPISODE_SECONDS}) or run length (watch/run, default 20)')
