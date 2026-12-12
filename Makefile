@@ -50,7 +50,7 @@ RVIZ    ?= 1
         cad cad-test cad-masses play drive vnc foxglove workspace grasp \
         so101 so101-fetch site site-serve course-check fake-bus watch camera \
         leader leader-lag servo-ids serial-relay find-zero \
-        camera-board camera-capture camera-calibrate camera-send camera-bridge \
+        camera-board camera-list camera-capture camera-calibrate camera-send camera-bridge \
         camera-mount camera-host-test camera-host \
         terms-check lab-fetch fake-arm same-move same-move-compare robot-first-run
 
@@ -314,6 +314,7 @@ camera: build
 # sends as /camera/image_raw and /camera/camera_info.
 #
 #   make camera-board                 a checkerboard to print (SQUARE_MM=25)
+#   make camera-list                  which camera numbers open (run it in Terminal.app)
 #   make camera-capture               photograph it (CAMERA=0)
 #   make camera-calibrate SQUARE_MM=24.6   the square as MEASURED on the print
 #   make camera-bridge                in the container; leave it running
@@ -329,6 +330,9 @@ camera-host:
 
 camera-board: camera-host
 	$(HOST_PY) -I scripts/camera_host.py board --square-mm $(SQUARE_MM)
+
+camera-list: camera-host
+	$(HOST_PY) -I scripts/camera_host.py list
 
 camera-capture: camera-host
 	$(HOST_PY) -I scripts/camera_host.py capture --camera $(CAMERA)
@@ -523,9 +527,13 @@ arm-range-terminal:
 # through pick_place's bus code. CMD: check | record | watch | run.
 # record, watch and run open the camera: policy-terminal runs them in
 # Terminal.app. TASK is what the demonstrations do, in words (no ' in it).
+# WRIST_CAMERA=<number> adds the wrist camera to record, watch and run
+# (make camera-list shows the numbers); a dataset keeps the cameras it was
+# started with, and ARGS="--cameras front" trains on the front one only.
 .PHONY: policy-setup policy policy-terminal policy-train policy-test
 POLICY_PY := .venv-policy/bin/python
 LEROBOT   := lerobot[smolvla,dataset,training]==0.7.1
+POLICY_CAMS = $(if $(WRIST_CAMERA),--wrist-camera $(WRIST_CAMERA))
 policy-setup:
 	@command -v uv >/dev/null || { echo "  needs uv: https://docs.astral.sh/uv/"; exit 1; }
 	@test -x $(POLICY_PY) || uv venv --python 3.12 .venv-policy
@@ -533,12 +541,12 @@ policy-setup:
 	  uv pip install --python $(POLICY_PY) "$(LEROBOT)" pyserial pyyaml
 
 policy: policy-setup
-	TASK='$(TASK)' $(POLICY_PY) -I scripts/policy_arm.py $(or $(CMD),check) $(PORT) $(ARGS)
+	TASK='$(TASK)' $(POLICY_PY) -I scripts/policy_arm.py $(or $(CMD),check) $(PORT) $(POLICY_CAMS) $(ARGS)
 
 policy-terminal: policy-setup
 	@f=$${TMPDIR:-/tmp}/3vn-policy.command; \
 	  printf '#!/bin/zsh\ncd "%s" && TASK=%s %s -I scripts/policy_arm.py %s %s %s\necho; read "?Press Enter to close. "\n' \
-	    "$(CURDIR)" "'$(TASK)'" "$(POLICY_PY)" "$(or $(CMD),record)" "$(PORT)" "$(ARGS)" > $$f; \
+	    "$(CURDIR)" "'$(TASK)'" "$(POLICY_PY)" "$(or $(CMD),record)" "$(PORT)" "$(POLICY_CAMS) $(ARGS)" > $$f; \
 	  chmod +x $$f; open -a Terminal $$f; echo "  opened Terminal: $$f"
 
 policy-train: policy-setup

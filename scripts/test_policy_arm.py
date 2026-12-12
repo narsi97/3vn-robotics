@@ -42,11 +42,15 @@ COUNT = tpp.COUNT
 
 
 class FakeCamera:
-    def __init__(self):
-        self.frame = np.zeros((pa.HEIGHT, pa.WIDTH, 3), np.uint8)
-        self.closed = False
+    """A camera giving a picture each time it is asked (its count is its rate), or none new if stalled."""
+
+    def __init__(self, shade=0, stalled=False):
+        self.frame = np.full((pa.HEIGHT, pa.WIDTH, 3), shade, np.uint8)
+        self.closed, self.count, self.stalled = False, 0, stalled
 
     def get(self, timeout=5.0):
+        if not self.stalled:
+            self.count += 1
         return self.frame
 
     def save(self, path):
@@ -57,20 +61,24 @@ class FakeCamera:
 
 
 class FakeModel:
-    """Always wants the same pose, in degrees."""
+    """Always wants the same pose, in degrees, and reads `cameras`."""
 
     type = 'fake'
 
-    def __init__(self, want_deg):
+    def __init__(self, want_deg, cameras=('front',)):
         self.want = np.asarray(want_deg, np.float32)
-        self.calls, self.resets = 0, 0
+        self.cameras = list(cameras)
+        self.calls, self.resets, self.seen = 0, 0, set()
 
     def reset(self):
         self.resets += 1
 
-    def act(self, state, frame, task):
+    def act(self, state, frames, task):
         self.calls += 1
-        assert state.shape == (6,) and frame.shape == (pa.HEIGHT, pa.WIDTH, 3)
+        assert state.shape == (6,) and set(frames) == set(self.cameras), frames.keys()
+        for cam, frame in frames.items():
+            assert frame.shape == (pa.HEIGHT, pa.WIDTH, 3)
+            self.seen.add((cam, int(frame[0, 0, 0])))
         return self.want
 
 
@@ -99,19 +107,27 @@ class Rig(tpp.Rig):
         data = self.root / 'datasets/policy'
         data.mkdir(parents=True)
         self.data = data
-        self.camera = FakeCamera()
+        self.cameras = {}              # camera number -> FakeCamera, as the script opens them
         for target, name, value in (
                 (pa, 'time', self.clock), (pa, 'DATASETS', data), (pa, 'RUNS', data / 'runs'),
                 (pa, 'USER_LIMITS', data / 'limits.yaml'), (pa, 'ROOT', self.root),
-                (pa.LatestFrame, 'open', classmethod(lambda cls, index: self.camera))):
+                (pa.LatestFrame, 'open', classmethod(lambda cls, index: self.open_camera(index)))):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             test.addCleanup(patcher.stop)
 
+    def open_camera(self, index):
+        """Camera n's picture is shaded n, so a test can tell which camera a frame came from."""
+        return self.cameras.setdefault(index, FakeCamera(shade=index))
+
+    @property
+    def camera(self):
+        return self.open_camera(0)
+
     def args(self, **kw):
-        base = dict(name='t', task='touch the cube', camera=0, fps=pa.FPS, seconds=4.0, model=None,
-                    policy='act', steps=None, batch=8, device='cpu', speed=pa.SPEED,
-                    floor_mm=pa.FLOOR_MM)
+        base = dict(name='t', task='touch the cube', camera=0, wrist_camera=None, cameras=None,
+                    fps=pa.FPS, seconds=4.0, model=None, policy='act', steps=None, batch=8,
+                    device='cpu', speed=pa.SPEED, floor_mm=pa.FLOOR_MM)
         base.update(kw)
         return types.SimpleNamespace(**base)
 
@@ -126,7 +142,7 @@ class Units(unittest.TestCase):
         self.assertEqual(pa.feature_names(NAMES)[0], 'shoulder_pan.pos')
 
     def test_the_action_is_where_the_hand_had_the_arm_next(self):
-        rows = [(np.full(6, k, np.float32), f'img{k}') for k in range(4)]
+        rows = [(np.full(6, k, np.float32), {'front': f'img{k}'}) for k in range(4)]
         frames = pa.episode_frames(rows, 'task')
         self.assertEqual([f[pa.ACTION][0] for f in frames], [1, 2, 3, 3])
         self.assertEqual([f[pa.STATE][0] for f in frames], [0, 1, 2, 3])
@@ -288,7 +304,7 @@ class Running(unittest.TestCase):
         floor = args.floor_mm / 1000
         for _ in range(int(args.seconds * args.fps)):
             before = arm.tool_at(driver.goal)[2]
-            goal = driver.tick(pa.from_deg(model.act(np.zeros(6), rig.camera.get(), ''), NAMES))
+            goal = driver.tick(pa.from_deg(model.act(np.zeros(6), {'front': rig.camera.get()}, ''), NAMES))
             after = arm.tool_at(goal)[2]
             self.assertTrue(after >= floor or after >= before,
                             f'sent the jaw down to {after * 1000:.1f} mm, below the floor')
@@ -306,6 +322,117 @@ class Running(unittest.TestCase):
         self.assertIn('behind its goal', str(ctx.exception))
         held = rig.bus.goals[-1][1]
         self.assertLessEqual(abs(held[1] - pan.hi), 2, 'the hold is not where the pan stopped')
+
+
+class WristCamera(unittest.TestCase):
+    """A second camera on the wrist: recorded beside the front one, read by a model that wants it."""
+
+    def test_a_dataset_has_one_video_per_camera(self):
+        feats = pa.features(NAMES, ['front', 'wrist'])
+        self.assertEqual(pa.recorded_cameras(feats), ['front', 'wrist'])
+        self.assertEqual(feats[pa.IMAGE]['dtype'], 'video')
+        self.assertEqual(feats['observation.images.wrist']['shape'], (pa.HEIGHT, pa.WIDTH, 3))
+        self.assertEqual(pa.recorded_cameras(pa.features(NAMES)), ['front'])
+        with self.assertRaises(ValueError):
+            pa.features(NAMES, ['top'])
+        with self.assertRaises(RuntimeError):
+            pa.recorded_cameras({'observation.images.top': {}})
+
+    def test_each_frame_keeps_both_pictures(self):
+        rows = [(np.full(6, k, np.float32), {'front': f'f{k}', 'wrist': f'w{k}'}) for k in range(3)]
+        frames = pa.episode_frames(rows, 'task')
+        self.assertEqual([f[pa.IMAGE] for f in frames], ['f0', 'f1', 'f2'])
+        self.assertEqual([f['observation.images.wrist'] for f in frames], ['w0', 'w1', 'w2'])
+
+    def test_which_cameras_open(self):
+        rig = Rig(self)
+        self.assertEqual(pa.camera_sources(rig.args()), {'front': 0})
+        self.assertEqual(pa.camera_sources(rig.args(wrist_camera=1)), {'front': 0, 'wrist': 1})
+        with self.assertRaises(SystemExit):
+            pa.camera_sources(rig.args(wrist_camera=0))          # one camera can't be both
+        with self.assertRaises(SystemExit) as ctx:
+            pa.camera_sources(rig.args(), wanted=['front', 'wrist'])
+        self.assertIn('WRIST_CAMERA', str(ctx.exception))
+        self.assertEqual(pa.camera_sources(rig.args(wrist_camera=1), wanted=['front']), {'front': 0})
+        self.assertIn('not opening it', rig.text())
+
+    def test_record_with_a_wrist_camera(self):
+        starts, keeps = iter(['', 'q']), iter([''])
+        rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
+                                 (r'Enter keeps it', lambda _p: next(keeps))])
+        ds, opened = FakeDataset(), []
+        stops = iter([False] * 39 + [True])
+
+        def open_dataset(name, names, fps, cameras):
+            opened.append(list(cameras))
+            return ds
+        with mock.patch.object(pa, 'open_dataset', open_dataset), \
+                mock.patch.object(pa, 'enter_pressed', lambda: next(stops)):
+            pa.mode_record(rig.arm, rig.args(wrist_camera=2))
+        self.assertEqual(opened, [['front', 'wrist']])
+        ep = ds.episodes[0]
+        self.assertEqual(len(ep), 40)
+        self.assertEqual(int(ep[0][pa.IMAGE][0, 0, 0]), 0, 'the front picture is camera 0')
+        self.assertEqual(int(ep[0]['observation.images.wrist'][0, 0, 0]), 2, 'the wrist picture is camera 2')
+        self.assertTrue(rig.cameras[0].closed and rig.cameras[2].closed)
+        self.assertIn('fingers are not in its picture', rig.text())
+        self.assertNotIn('WARN', rig.text())
+        self.assertEqual(rig.bus.goals, [], 'record sent goals to the arm')
+
+    def test_a_camera_that_stops_giving_pictures_is_reported(self):
+        starts, keeps = iter(['', 'q']), iter(['r'])
+        rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
+                                 (r'Enter keeps it', lambda _p: next(keeps))])
+        rig.cameras[2] = FakeCamera(shade=2, stalled=True)
+        stops = iter([False] * 39 + [True])
+        with mock.patch.object(pa, 'open_dataset', lambda *a: FakeDataset()), \
+                mock.patch.object(pa, 'enter_pressed', lambda: next(stops)):
+            pa.mode_record(rig.arm, rig.args(wrist_camera=2))
+        self.assertIn('WARN  the wrist camera gave 0.0 pictures a second', rig.text())
+
+    def test_the_model_decides_the_cameras_of_a_watch(self):
+        rig = Rig(self)
+        model = FakeModel(pa.to_deg(rig.arm.positions(), NAMES), cameras=['front', 'wrist'])
+        with mock.patch.object(pa, 'Model', lambda path, device: model):
+            pa.mode_watch(rig.arm, rig.args(model=str(rig.root), wrist_camera=1))
+        self.assertEqual({cam for cam, _ in model.seen}, {'front', 'wrist'})
+        self.assertEqual(model.seen, {('front', 0), ('wrist', 1)})
+        self.assertTrue(all(c.closed for c in rig.cameras.values()))
+
+    def test_a_wrist_model_without_a_wrist_camera_opens_nothing(self):
+        rig = Rig(self)
+        model = FakeModel(pa.to_deg(rig.arm.positions(), NAMES), cameras=['front', 'wrist'])
+        with mock.patch.object(pa, 'Model', lambda path, device: model), self.assertRaises(SystemExit):
+            pa.mode_watch(rig.arm, rig.args(model=str(rig.root)))
+        self.assertEqual(rig.cameras, {})
+        self.assertEqual(model.calls, 0)
+
+    def test_a_front_only_copy_names_its_cameras(self):
+        rig = Rig(self)
+        info = {'total_episodes': 3, 'features': pa.features(NAMES, ['front', 'wrist'])}
+        (rig.data / 'cube/meta').mkdir(parents=True)
+        (rig.data / 'cube/meta/info.json').write_text(__import__('json').dumps(info, default=list))
+        self.assertEqual(pa.dataset_cameras('cube'), ['front', 'wrist'])
+        self.assertEqual(pa.camera_subset('cube', ['front', 'wrist']), 'cube', 'nothing to drop')
+        with self.assertRaises(SystemExit):
+            pa.camera_subset('cube', ['top'])
+        # A copy that is up to date is used as it is, without LeRobot.
+        info['features'] = pa.features(NAMES, ['front'])
+        (rig.data / 'cube-front/meta').mkdir(parents=True)
+        (rig.data / 'cube-front/meta/info.json').write_text(__import__('json').dumps(info, default=list))
+        self.assertEqual(pa.camera_subset('cube', ['front']), 'cube-front')
+
+    def test_runs_of_a_front_only_copy_are_not_the_dataset_s_own(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.object(pa, 'RUNS', tmp):
+            for k, run in enumerate(('cube-act-1', 'cube-front-act-2')):
+                p = tmp / run / 'checkpoints/last/pretrained_model'
+                p.mkdir(parents=True)
+                os.utime(p, (1000 + k, 1000 + k))
+            self.assertEqual(pa.latest_model('cube').parent.parent.parent.name, 'cube-act-1')
+            self.assertEqual(pa.latest_model('cube-front').parent.parent.parent.name, 'cube-front-act-2')
+            self.assertEqual(pa.latest_model().parent.parent.parent.name, 'cube-front-act-2')
 
 
 class Training(unittest.TestCase):
@@ -380,7 +507,8 @@ class LeRobotSmoke(unittest.TestCase):
             rng = np.random.default_rng(0)
             for _ in range(2):
                 rows = [(rng.normal(0, 20, 6).astype(np.float32),
-                         rng.integers(0, 255, (pa.HEIGHT, pa.WIDTH, 3), dtype=np.uint8)) for _ in range(40)]
+                         {'front': rng.integers(0, 255, (pa.HEIGHT, pa.WIDTH, 3), dtype=np.uint8)})
+                        for _ in range(40)]
                 for frame in pa.episode_frames(rows, 'touch the cube'):
                     ds.add_frame(frame)
                 ds.save_episode()
@@ -399,10 +527,48 @@ class LeRobotSmoke(unittest.TestCase):
             self.assertIsNotNone(path, f'no checkpoint under {out}')
             model = pa.Model(path, device)
             model.reset()
-            action = model.act(np.zeros(6, np.float32), np.zeros((pa.HEIGHT, pa.WIDTH, 3), np.uint8),
+            action = model.act(np.zeros(6, np.float32), {'front': np.zeros((pa.HEIGHT, pa.WIDTH, 3), np.uint8)},
                                'touch the cube')
             self.assertEqual(action.shape, (6,))
             self.assertTrue(np.all(np.isfinite(action)))
+
+    def test_two_cameras_record_train_load_act_and_a_front_only_copy(self):
+        import subprocess
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='policy_smoke2_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        both = ['front', 'wrist']
+        with mock.patch.object(pa, 'DATASETS', tmp), mock.patch.object(pa, 'RUNS', tmp / 'runs'):
+            ds = pa.open_dataset('two', NAMES, cameras=both)
+            rng = np.random.default_rng(1)
+            for _ in range(2):
+                rows = [(rng.normal(0, 20, 6).astype(np.float32),
+                         {c: rng.integers(0, 255, (pa.HEIGHT, pa.WIDTH, 3), dtype=np.uint8) for c in both})
+                        for _ in range(40)]
+                for frame in pa.episode_frames(rows, 'touch the cube'):
+                    ds.add_frame(frame)
+                ds.save_episode()
+            ds.finalize()
+            with self.assertRaises(RuntimeError) as ctx:          # carried on without the wrist camera
+                pa.open_dataset('two', NAMES)
+            self.assertIn('WRIST_CAMERA', str(ctx.exception))
+            self.assertEqual(pa.dataset_cameras('two'), both)
+            front = pa.camera_subset('two', ['front'])
+            self.assertEqual(front, 'two-front')
+            self.assertEqual(pa.dataset_cameras(front), ['front'])
+            self.assertEqual(pa.episode_count(front), 2)
+            device = 'mps' if __import__('torch').backends.mps.is_available() else 'cpu'
+            for name, cams in (('two', both), (front, ['front'])):
+                cmd, out = pa.train_command(name, 'act', steps=4, batch=2, device=device)
+                cmd += ['--log_freq=1', '--policy.chunk_size=10', '--policy.n_action_steps=10']
+                done = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-3000:])
+                model = pa.Model(pa.latest_model(name), device)
+                self.assertEqual(model.cameras, cams)
+                model.reset()
+                frames = {c: np.zeros((pa.HEIGHT, pa.WIDTH, 3), np.uint8) for c in cams}
+                action = model.act(np.zeros(6, np.float32), frames, 'touch the cube')
+                self.assertEqual(action.shape, (6,))
+                self.assertTrue(np.all(np.isfinite(action)))
 
 
 if __name__ == '__main__':
