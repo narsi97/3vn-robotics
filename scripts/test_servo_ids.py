@@ -6,7 +6,9 @@ stops a new arm: several servos still at the factory id, all answering.
 
 import pathlib
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import servo_ids as si  # noqa: E402
@@ -115,6 +117,39 @@ class Renumber(unittest.TestCase):
         bus.servos.pop(0)
         self.assertEqual(si.scan(bus), {i: 'clean' for i in range(1, 7)})
         self.assertIn('12.0 V', si.health(bus, 3))
+
+
+class FindingThePort(unittest.TestCase):
+    """The board is found by its name on a Mac and on Linux, and through
+    pyserial where there is no /dev (Windows)."""
+
+    def dev(self, *names):
+        d = pathlib.Path(tempfile.mkdtemp(prefix='dev_'))
+        for n in names:
+            (d / n).touch()
+        return d
+
+    def test_mac_and_linux_names_are_found_and_nothing_else(self):
+        for name in ('cu.usbmodem5A7A', 'ttyACM0', 'ttyUSB0'):
+            d = self.dev(name, 'ttyS0', 'tty.Bluetooth')
+            self.assertEqual(si.find_ports(d), [str(d / name)], name)
+
+    def test_without_a_dev_match_pyserial_lists_usb_ports(self):
+        usb = mock.Mock(device='COM3', vid=0x1A86)
+        builtin = mock.Mock(device='COM1', vid=None)
+        fake = mock.Mock(comports=lambda: [builtin, usb])
+        with mock.patch.dict(sys.modules, {'serial': mock.Mock(), 'serial.tools': mock.Mock(list_ports=fake),
+                                           'serial.tools.list_ports': fake}):
+            self.assertEqual(si.find_ports(self.dev()), ['COM3'])
+
+    def test_the_port_given_wins_and_two_boards_are_refused(self):
+        self.assertEqual(si.the_port('COM7'), 'COM7')
+        with mock.patch.object(si, 'find_ports', return_value=['/dev/ttyACM0', '/dev/ttyACM1']), \
+                self.assertRaises(SystemExit) as ctx:
+            si.the_port()
+        self.assertIn('ttyACM1', str(ctx.exception))
+        with mock.patch.object(si, 'find_ports', return_value=['/dev/ttyACM0']):
+            self.assertEqual(si.the_port(), '/dev/ttyACM0')
 
 
 if __name__ == '__main__':
