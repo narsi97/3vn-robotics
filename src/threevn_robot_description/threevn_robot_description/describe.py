@@ -285,6 +285,7 @@ def _describe_vendor(cfg, target, controllers):
                          source.parent)
     _absolute_mesh_paths(root, source.parent)
     _derive_limits(root, cfg)
+    _widen_for_rest(root, cfg, target)
     _add_joint_dynamics(root, cfg)
     _anchor(root, cfg['description'].get('anchor'))
     _camera(root, (cfg.get('sensors') or {}).get('camera'), target)
@@ -456,6 +457,42 @@ def _derive_limits(root, cfg):
         limit.set('velocity', str(derived[1]))
 
 
+def resting_limits(cfg, target):
+    """
+    Return {joint: (lower, upper)} where the real arm's rest is past a limit.
+
+    Only for a hardware target that records where its arm rests
+    (`hardware.<target>.resting`). A folded arm lying limp on its own stops
+    can be past the description's limit: the SO-101's lift rests at about
+    -1.85 rad, and upstream's limit is -1.745. ros2_control's joint limiter
+    refuses an arm it finds outside its limits, and takes the arm's
+    controller out of service the moment it starts, so the real arm could
+    never be started from where it is left. The limit is widened to the
+    rest, plus the slack the servo's own goal limit keeps there, and no
+    further. Simulation keeps upstream's limits: its arm is never left
+    lying anywhere.
+    """
+    resting = ((cfg.get('hardware') or {}).get(target) or {}).get('resting')
+    if not resting:
+        return {}
+    slack = resting.get('slack_rad', 0.0)
+    return {name: (rad - slack, rad + slack)
+            for name, rad in (resting.get('pose') or {}).items()}
+
+
+def _widen_for_rest(root, cfg, target):
+    rest = resting_limits(cfg, target)
+    for joint in root.findall('joint'):
+        limit = joint.find('limit')
+        if limit is None or joint.get('name') not in rest:
+            continue
+        low, high = rest[joint.get('name')]
+        if low < float(limit.get('lower')):
+            limit.set('lower', f'{low:.4f}')
+        if high > float(limit.get('upper')):
+            limit.set('upper', f'{high:.4f}')
+
+
 def _add_joint_dynamics(root, cfg):
     """
     Give every servo-driven joint the friction a gearbox has.
@@ -586,12 +623,20 @@ def _ros2_control(root, cfg, target, plugin):
     block = ET.Element('ros2_control', name=cfg['meta']['model'], type='system')
     hardware = ET.SubElement(block, 'hardware')
     ET.SubElement(hardware, 'plugin').text = plugin
+    setup = {}
     if target == 'mock':
         _param(hardware, 'calculate_dynamics', 'true')
     elif target not in VENDOR_PLUGINS:
-        for key, value in cfg['hardware'][target].items():
-            if key != 'plugin':
+        params = cfg['hardware'][target]
+        for key, value in params.items():
+            if key not in ('plugin', 'stop_margin_rad', 'resting'):
                 _param(hardware, key, value)
+        # When to stop, from what the servos say about themselves: the
+        # same thresholds the course lab's Arm panel and the Mac's own bus
+        # code hold on, so the three drivers of one arm agree.
+        for key, value in sorted(_watch(cfg).items()):
+            _param(hardware, f'watch_{key}', value)
+        setup = setup_range(cfg, params.get('stop_margin_rad', 0.0))
 
     for name in controlled_joints(cfg):
         if name not in limits:
@@ -606,9 +651,16 @@ def _ros2_control(root, cfg, target, plugin):
             # and how that servo's counts map onto this joint's radians.
             spec = cfg['joints'][name]
             _param(joint, 'id', spec['id'])
-            for key in ('zero_count', 'direction'):
+            for key in ('zero_count', 'direction', 'torque_limit'):
                 if key in spec:
                     _param(joint, key, spec[key])
+            if name in setup:
+                _param(joint, 'min_rad', setup[name][0])
+                _param(joint, 'max_rad', setup[name][1])
+            if name == cfg['gripper']['joint']:
+                # A gripper closes on things: it stalls, works hard and
+                # falls behind its goal, and that is not a fault.
+                _param(joint, 'stall_ok', 'true')
             if 'load' in reports:
                 # The servo reports load as a share of what it can
                 # deliver. 100 % is the joint's effort limit, derived
@@ -633,6 +685,41 @@ def _ros2_control(root, cfg, target, plugin):
         if 'temperature' in reports and target not in VENDOR_PLUGINS:
             ET.SubElement(joint, 'state_interface', name='temperature')
     return block
+
+
+def setup_range(cfg, margin=0.0):
+    """
+    Return {joint: (lower, upper)} radians that this SETUP allows.
+
+    A part fitted to the real arm that its description does not have (a
+    table clamp) stops a joint inside the description's limits. Where the
+    profile records where the real arm stopped against it, the hardware
+    keeps its goals `margin` clear of that. Nothing above the seam knows
+    the part is there, so this is the one place that can.
+    """
+    out = {}
+    for part in (cfg.get('fitted') or {}).values():
+        stops = ((part or {}).get('measured') or {}).get('stops') or {}
+        for name, (low, high) in stops.items():
+            lo, hi = out.get(name, (float('-inf'), float('inf')))
+            lo, hi = max(lo, low + margin), min(hi, high - margin)
+            if lo >= hi:
+                raise DescriptionUnavailable(
+                    f'{cfg["meta"]["model"]}: the measured stops of {name} '
+                    f'leave it no range once kept {margin} rad clear of')
+            out[name] = (round(lo, 4), round(hi, 4))
+    return out
+
+
+def _watch(cfg):
+    """Return the servos' stop thresholds (`servos.<model>.watch`), if any."""
+    models = {spec.get('servo') for spec in (cfg.get('joints') or {}).values()}
+    watches = [((cfg.get('servos') or {}).get(m) or {}).get('watch') for m in models]
+    watches = [w for w in watches if w]
+    if len(watches) > 1 and any(w != watches[0] for w in watches):
+        raise DescriptionUnavailable(
+            f'{cfg["meta"]["model"]}: its servos disagree on when to stop (`watch`)')
+    return dict(watches[0]) if watches else {}
 
 
 def _self_reported(cfg, joint):

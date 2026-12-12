@@ -46,6 +46,9 @@ datasets/*
 # And the measured pick-and-place runs: a few hundred lines of numbers each
 # (make pick-place-trials writes them), the evidence behind a success rate.
 !datasets/trials/
+# Recordings of the same move on each backend (make same-move): small CSVs,
+# kept so the comparison travels with the code that made it.
+!datasets/same_move/
 
 # Generated CAD. A build product, like build/ and install/:
 # regenerate with `make cad`. Committing it would create a second

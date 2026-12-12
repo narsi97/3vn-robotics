@@ -134,12 +134,15 @@ def update_profile(text, results, today, leader=False, record=None):
     else:
         head, block, tail = '', text, ''
     for name, (zero, direction) in results.items():
-        pattern = (rf'^(    {name}:\s*\{{id: \d+, )zero_count: -?\d+, direction: -?\d+\}}.*$'
+        # Whatever follows direction in the braces (the gripper's
+        # torque_limit) is the joint's, not the calibration's: kept.
+        pattern = (rf'^(    {name}:\s*\{{id: \d+, )zero_count: -?\d+, direction: -?\d+'
+                   rf'([^}}]*)\}}.*$'
                    if leader else
                    rf'^(  {name}:\s*\{{servo: \w+, id: \d+, )zero_count: -?\d+, '
-                   rf'direction: -?\d+\}}.*$')
+                   rf'direction: -?\d+([^}}]*)\}}.*$')
         note = '' if leader else f'  # measured {today}'
-        replacement = rf'\g<1>zero_count: {zero}, direction: {direction}}}' + note
+        replacement = rf'\g<1>zero_count: {zero}, direction: {direction}\g<2>}}' + note
         block, n = re.subn(pattern, replacement, block, count=1, flags=re.M)
         if n != 1:
             raise ValueError(f'could not find {name} in the profile to update')

@@ -145,9 +145,37 @@ TEST(Motion, ALimpServoDoesNotMove)
 {
   ft::FakeBus bus;
   bus.addServo(1, 1000);
-  setGoal(bus, 1, 3000);
   bus.step(5.0);
   EXPECT_EQ(presentPosition(bus, 1), 1000);
+  EXPECT_FALSE(bus.torqueEnabled(1));
+}
+
+TEST(Motion, WritingAGoalPowersALimpServo)
+{
+  // What the real STS3215s did on the Mac's bus code (2026-12): a goal
+  // write turns torque on by itself. So a goal is never written to a
+  // limp arm "just to set it up": that is the same as powering it.
+  ft::FakeBus bus;
+  bus.addServo(1, 1000);
+  setGoal(bus, 1, 3000);
+  EXPECT_TRUE(bus.torqueEnabled(1));
+  bus.step(5.0);
+  EXPECT_EQ(presentPosition(bus, 1), 3000);
+}
+
+TEST(Motion, AGoalPastTheServosOwnLimitsStopsAtThem)
+{
+  // Registers 9 and 11, in the servo's EEPROM. The servo clamps every
+  // goal to them, so a joint sent past one stalls short of its goal.
+  ft::FakeBus bus;
+  bus.addServo(1, 2000);
+  bus.setPositionLimits(1, 761, 3472);
+  setGoal(bus, 1, 4000);
+  bus.step(5.0);
+  EXPECT_EQ(presentPosition(bus, 1), 3472);
+  setGoal(bus, 1, 100);
+  bus.step(5.0);
+  EXPECT_EQ(presentPosition(bus, 1), 761);
 }
 
 TEST(Motion, TheGoalDoesNotFollowTheShaftWhileLimp)
@@ -277,6 +305,16 @@ TEST(Sync, WriteReachesEveryServoNamedAndGetsNoReply)
   EXPECT_TRUE(reply.empty());
   EXPECT_EQ(bus.goal(1), 1111);
   EXPECT_EQ(bus.goal(2), 2222);
+}
+
+TEST(Faults, AServosOwnFlagsAreInEveryReply)
+{
+  ft::FakeBus bus;
+  bus.addServo(1);
+  bus.servo(1).error = ft::fault::kOverload;
+  const auto replies = parse(send(bus, ft::encodePing(1)));
+  ASSERT_EQ(replies.size(), 1u);
+  EXPECT_EQ(replies[0].error, ft::fault::kOverload);
 }
 
 TEST(Faults, ACorruptedReplyFailsItsChecksum)

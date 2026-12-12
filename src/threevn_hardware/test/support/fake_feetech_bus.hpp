@@ -37,6 +37,12 @@
 /// goal register does not follow the shaft while torque is off, so an
 /// interface that enables torque without first setting the goal jumps
 /// here, visibly, whether or not it would on the bench.
+///
+/// Three things it does because the real servos did them, on the Mac's
+/// own bus code in December 2026: a goal is clamped to the position
+/// limits in the servo's EEPROM (registers 9 and 11); WRITING a goal
+/// turns torque on by itself; and a 7.4 V servo on a 5 V supply may
+/// carry the input-voltage flag in every reply (see `error`).
 
 #ifndef SUPPORT__FAKE_FEETECH_BUS_HPP_
 #define SUPPORT__FAKE_FEETECH_BUS_HPP_
@@ -79,6 +85,8 @@ public:
     double hand_amplitude = 0.0;
     double hand_period = 4.0;
     double hand_centre = kCentreCount;
+    /// The error byte of every reply this servo sends: its own fault flags.
+    uint8_t error = 0;
   };
 
   /// Put a hand on a servo: from now on, while it is limp, it is moved.
@@ -97,6 +105,12 @@ public:
     servo.table[reg::kId] = id;
     // The goal does NOT start at the shaft. See the file comment.
     writeWord(servo, reg::kGoalPosition, kCentreCount);
+    // A servo as it leaves the factory: the whole turn, position mode,
+    // full torque.
+    writeWord(servo, reg::kMinPositionLimit, 0);
+    writeWord(servo, reg::kMaxPositionLimit, kMaxCount);
+    servo.table[reg::kMode] = 0;
+    writeWord(servo, reg::kTorqueLimit, 1000);
     servo.table[reg::kPresentVoltage] = 50;       // 5.0 V, the bill of materials' supply
     servo.table[reg::kPresentTemperature] = 25;
     servos_[id] = servo;
@@ -106,6 +120,14 @@ public:
   Servo & servo(uint8_t id) {return servos_.at(id);}
 
   int goal(uint8_t id) {return readWord(servos_.at(id), reg::kGoalPosition);}
+  int torqueLimit(uint8_t id) {return readWord(servos_.at(id), reg::kTorqueLimit);}
+
+  /// Store what scripts/servo_limits.py writes: the EEPROM goal limits.
+  void setPositionLimits(uint8_t id, int lowest, int highest)
+  {
+    writeWord(servos_.at(id), reg::kMinPositionLimit, lowest);
+    writeWord(servos_.at(id), reg::kMaxPositionLimit, highest);
+  }
   bool torqueEnabled(uint8_t id) {return servos_.at(id).table[reg::kTorqueEnable] != 0;}
 
   /// Corrupt the checksum of the next reply the bus sends.
@@ -137,7 +159,10 @@ public:
     time_ += seconds;
     for (auto & entry : servos_) {
       Servo & servo = entry.second;
-      const double goal = readWord(servo, reg::kGoalPosition);
+      // The servo never goes past its own limits, whatever it was sent.
+      const double goal = std::fmin(
+        readWord(servo, reg::kMaxPositionLimit),
+        std::fmax(readWord(servo, reg::kMinPositionLimit), readWord(servo, reg::kGoalPosition)));
       const double error = goal - servo.position;
       int load = 0;
       servo.velocity = 0.0;
@@ -190,8 +215,11 @@ private:
     uint8_t id, const std::vector<uint8_t> & params, std::vector<uint8_t> & reply)
   {
     // A status packet carries the error byte where an instruction
-    // carries its opcode. Zero: this servo has nothing to complain of.
-    std::vector<uint8_t> packet = encode(id, static_cast<Instruction>(0), params);
+    // carries its opcode: the servo's own fault flags, zero when it has
+    // nothing to complain of.
+    const auto it = servos_.find(id);
+    const uint8_t error = it == servos_.end() ? 0 : it->second.error;
+    std::vector<uint8_t> packet = encode(id, static_cast<Instruction>(error), params);
     if (corrupt_next_) {
       packet.back() = static_cast<uint8_t>(packet.back() ^ 0x5A);
       corrupt_next_ = false;
@@ -203,6 +231,10 @@ private:
   {
     for (std::size_t i = 0; i < size && address + i < servo.table.size(); ++i) {
       servo.table[address + i] = data[i];
+    }
+    // As the STS3215 does: a goal written to a limp servo powers it.
+    if (address <= reg::kGoalPosition && address + size > reg::kGoalPosition) {
+      servo.table[reg::kTorqueEnable] = 1;
     }
   }
 

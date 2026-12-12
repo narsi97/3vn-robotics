@@ -80,15 +80,38 @@ enum class Instruction : uint8_t
 namespace reg
 {
 constexpr uint8_t kId = 5;                   // 1 byte, EEPROM
+// The four below were checked on the real servos, 2026-12-09/10, by the
+// Mac's own bus code (scripts/servo_limits.py, scripts/pick_place.py),
+// not by this file: 9 and 11 read back the limits that script wrote,
+// 33 read 0 on all six, 48 read 1000 and took 500 on the jaw.
+constexpr uint8_t kMinPositionLimit = 9;     // 2 bytes, EEPROM: every goal is clamped to it
+constexpr uint8_t kMaxPositionLimit = 11;    // 2 bytes, EEPROM
+constexpr uint8_t kMode = 33;                // 1 byte: 0 is position mode
 constexpr uint8_t kTorqueEnable = 40;        // 1 byte: 0 limp, 1 holding
 constexpr uint8_t kGoalPosition = 42;        // 2 bytes, counts
 constexpr uint8_t kGoalSpeed = 46;           // 2 bytes, counts/s, 0 = fastest
+constexpr uint8_t kTorqueLimit = 48;         // 2 bytes, of 1000; RAM, back to EEPROM's at power-up
 constexpr uint8_t kPresentPosition = 56;     // 2 bytes, counts
 constexpr uint8_t kPresentSpeed = 58;        // 2 bytes, sign in bit 15
 constexpr uint8_t kPresentLoad = 60;         // 2 bytes, 0.1 %, sign in bit 10
 constexpr uint8_t kPresentVoltage = 62;      // 1 byte, 0.1 V
 constexpr uint8_t kPresentTemperature = 63;  // 1 byte, degrees C
 }  // namespace reg
+
+/// The error byte of a status packet: the servo's own fault flags.
+namespace fault
+{
+/// Input voltage outside the servo's range. A 7.4 V servo run from the
+/// bill of materials' 5 V supply may raise it all the time, so it is
+/// reported and not acted on; the supply has its own check.
+constexpr uint8_t kVoltage = 0x01;
+constexpr uint8_t kAngleSensor = 0x02;
+constexpr uint8_t kOverheat = 0x04;
+constexpr uint8_t kOvercurrent = 0x08;
+constexpr uint8_t kOverload = 0x20;
+/// The flags that stop the arm. The same set scripts/pick_place.py stops on.
+constexpr uint8_t kStop = kAngleSensor | kOverheat | kOvercurrent | kOverload;
+}  // namespace fault
 
 /// One turn of the output shaft, in encoder counts.
 constexpr int kCountsPerTurn = 4096;
@@ -219,6 +242,16 @@ struct Calibration
   int zero_count = kCentreCount;
   int direction = 1;    // +1 or -1
 };
+
+/// Whether a present-position reading is a place the shaft can be.
+///
+/// Bit 15 is a sign bit on this servo, and a reading past one turn is
+/// not a position. Either is a garbled or misunderstood reply, and an
+/// arm is never held, or moved, on one.
+inline bool isPosition(int count)
+{
+  return count >= 0 && count <= kMaxCount;
+}
 
 inline double toRadians(int count, const Calibration & calibration)
 {

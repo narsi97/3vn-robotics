@@ -52,7 +52,7 @@ RVIZ    ?= 1
         leader leader-lag servo-ids serial-relay find-zero \
         camera-board camera-capture camera-calibrate camera-send camera-bridge \
         camera-mount camera-host-test camera-host \
-        terms-check lab-fetch
+        terms-check lab-fetch fake-arm same-move same-move-compare robot-first-run
 
 help:
 	@echo ""
@@ -94,6 +94,10 @@ help:
 	@echo "  make servo-ids Number a new arm's servos 1-6, one at a time (on the host, over USB)"
 	@echo "  make find-zero Measure the arm's joint zeros by hand, read-only (on the host)"
 	@echo "  make serial-relay  Serve the arm's USB port as TCP for make robot (on a Mac host)"
+	@echo "  make fake-arm  The real SO-101's bus, simulated on the Mac: rehearse the relay path"
+	@echo "  make robot-first-run  The first real make robot, step by step (prints the checklist)"
+	@echo "  make same-move BACKEND=mock|gz|real  One scripted move, commanded vs measured, recorded"
+	@echo "  make same-move-compare A=... B=...  Two recordings of it, side by side"
 	@echo "  make policy    An open robot model on the real arm: record, train, watch, run (on a Mac host)"
 	@echo "  make leader-lag  How far behind the leader the follower runs"
 	@echo ""
@@ -253,7 +257,7 @@ course-check:
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
 	   python3 scripts/build_site.py --root /src --check && \
 	   PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_assembly.py && \
-	   for t in scripts/test_show*.py scripts/test_topics.py scripts/test_flow.py scripts/test_servo_ids.py scripts/test_find_zero.py scripts/test_serial_relay.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
+	   for t in scripts/test_show*.py scripts/test_topics.py scripts/test_flow.py scripts/test_servo_ids.py scripts/test_find_zero.py scripts/test_serial_relay.py scripts/test_fake_arm.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
 
 # Recordings are dubbed and subtitled into other languages, and
 # recordings/terms.yaml says which words stay in English when they are.
@@ -439,6 +443,32 @@ serial-relay:
 	@test -x .venv-host/bin/python || python3 -m venv .venv-host
 	@.venv-host/bin/python -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	.venv-host/bin/python -I scripts/serial_relay.py $(PORT) $(ARGS)
+
+# The real SO-101's servo bus, simulated ON THE MAC behind a serial device
+# (a pseudo-terminal), for rehearsing the real path end to end: this, then
+#   make serial-relay PORT=<the device it prints> ARGS="--baud 115200"
+#   make robot TRANSPORT=tcp ENDPOINT=host.docker.internal:6560
+# It starts folded at the measured rest, with the measured servo limits, and
+# drops 1% of replies. ARGS="--dip 30:1:4.0" dips the supply; --help for more.
+# It never opens a real serial port.
+fake-arm:
+	python3 -I scripts/fake_arm.py $(ARGS)
+
+# The first real make robot, step by step: the checklist in docs/so101.md.
+robot-first-run:
+	@awk '/^## The first real run/{on=1} on&&/^## /&&!/^## The first real run/{exit} on' docs/so101.md
+
+# One scripted joint trajectory, run unchanged on whatever stack is up, with
+# commanded and measured joint states recorded to datasets/same_move/.
+# BACKEND only labels the recording: mock, gz or real.
+same-move: build
+	@test -n "$(BACKEND)" || { echo "  BACKEND=mock, gz or real: the label for the recording"; exit 1; }
+	$(RUN_TTY) "ros2 run threevn_control same_move --backend $(BACKEND) $(ARGS)"
+
+# Two recordings of it side by side. A and B are file names in datasets/same_move/.
+same-move-compare:
+	@test -n "$(A)" -a -n "$(B)" || { echo "  A=<recording> B=<recording>, from datasets/same_move/"; exit 1; }
+	$(RUN) "cd /ws/datasets/same_move && ros2 run threevn_control compare_moves $(A) $(B) --out report-$(basename $(notdir $(A)))-vs-$(basename $(notdir $(B))).md"
 
 # Pick what the laptop camera sees and place it, on the real SO-101, from
 # the Mac (scripts/pick_place.py). CMD: check | wiggle | teach | run.
@@ -713,7 +743,9 @@ ifneq ($(HW_TARGET),esp32)
 # `stop` is not a prerequisite here: it would kill a fake bus started
 # for exactly this run.
 robot: build
-	-@$(RUN) "pkill -9 -f 'ros2 laun[c]h' ; pkill -9 -f 'robot_state_pub[l]isher' ; pkill -9 -f 'ros2_control_no[d]e' ; true" 2>/dev/null
+	-@$(RUN) "pkill -INT -f 'ros2 laun[c]h' ; \
+	          for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f 'ros2_control_no[d]e' >/dev/null || break; sleep 0.5; done ; \
+	          pkill -9 -f 'ros2 laun[c]h' ; pkill -9 -f 'robot_state_pub[l]isher' ; pkill -9 -f 'ros2_control_no[d]e' ; true" 2>/dev/null
 	@$(RUN) "ros2 run threevn_robot_description describe $(PROFILE) --preflight $(HW_ARGS)" || exit 1
 	$(RUN_TTY) "ros2 launch threevn_bringup robot.launch.py target:=$(HW_TARGET) profile:=$(PROFILE) $(HW_LAUNCH)"
 else

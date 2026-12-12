@@ -67,17 +67,18 @@ traces:
       - layer: hardware interface
         file: src/threevn_hardware/src/feetech_system_interface.cpp
         symbol: FeetechSystemInterface::write
-        note: 'Every cycle: each joint''s command, or where it was last seen if nothing has commanded it.'
+        note: 'Every cycle: each joint''s command, or its last goal if nothing has commanded it, kept inside the range the setup allows and no faster than the speed cap.'
         stops:
           - {at: 'const double command = get_command<double>', vars: {'command': 'each joint''s setpoint this cycle'}}
-          - {at: 'goals.push_back(std::isfinite(command)', vars: {'goals': 'one for each servo, in radians'}}
+          - {at: 'target = joint.goal + std::min'}
+          - {at: 'goals.push_back(joint.goal);', vars: {'goals': 'one for each servo, in radians'}}
           - {at: 'if (!writeGoals(goals))'}
       - layer: hardware interface
         file: src/threevn_hardware/src/feetech_system_interface.cpp
         symbol: FeetechSystemInterface::writeGoals
-        note: 'Radians to counts with the profile''s zero_count and direction, then one packet for all servos.'
+        note: 'Radians to counts with the profile''s zero_count and direction, inside the servo''s own limits, then one packet for all servos.'
         stops:
-          - {at: 'const int count = feetech::toCount', vars: {'radians': '[{positions}] (the arm joints)'}}
+          - {at: 'const int count = goalCount(', vars: {'radians': '[{positions}] (the arm joints)'}}
           - {at: 'values.push_back(', vars: {'values': 'one (id, two bytes) pair for each servo'}}
           - {at: 'feetech::encodeSyncWrite(feetech::reg::kGoalPosition'}
           - {at: 'return transport_->write(packet.data()', vars: {'packet': '{packet}'}}
@@ -121,7 +122,7 @@ traces:
         symbol: FeetechSystemInterface::writeGoals
         note: 'Each setpoint as counts, every cycle.'
         stops:
-          - {at: 'const int count = feetech::toCount', vars: {'radians': '[{positions}] (the arm joints)'}}
+          - {at: 'const int count = goalCount(', vars: {'radians': '[{positions}] (the arm joints)'}}
           - {at: 'values.push_back(', vars: {'values': 'one (id, two bytes) pair for each servo'}}
           - {at: 'feetech::encodeSyncWrite(feetech::reg::kGoalPosition'}
           - {at: 'return transport_->write(packet.data()', vars: {'packet': '{packet}'}}
@@ -165,7 +166,7 @@ traces:
         symbol: FeetechSystemInterface::writeGoals
         note: 'Each setpoint as counts, every cycle.'
         stops:
-          - {at: 'const int count = feetech::toCount', vars: {'radians': '[{positions}] (the arm joints)'}}
+          - {at: 'const int count = goalCount(', vars: {'radians': '[{positions}] (the arm joints)'}}
           - {at: 'values.push_back(', vars: {'values': 'one (id, two bytes) pair for each servo'}}
           - {at: 'feetech::encodeSyncWrite(feetech::reg::kGoalPosition'}
           - {at: 'return transport_->write(packet.data()', vars: {'packet': '{packet}'}}

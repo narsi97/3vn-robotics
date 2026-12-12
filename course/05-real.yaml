@@ -79,7 +79,9 @@ lessons:
       simulated bus of six STS3215s behind a TCP port and over a USB serial
       adapter. TCP is also how a Mac will reach the real adapter, because
       Docker on macOS cannot pass a USB device into a container. The
-      host-side bridge for that does not exist yet.
+      host-side bridge for that is `scripts/serial_relay.py` (`make
+      serial-relay`); it has run against a simulated arm on the Mac, and
+      on the real one is planned.
     concepts:
       - term: Host-side control loop
         meaning: Running the control loop on the computer that runs ROS, with the hardware below it doing only what must be done in real time. Here the servos close their own position loops.
@@ -237,15 +239,15 @@ lessons:
         expect: '`FF FF 01 02 01 FB`. The sum is `01 + 02 + 01 = 04`, and its complement is `FB`.'
       - do: 'Run the three suites that cover the bus: the hand-worked packets, the simulated bus, and the interface against it.'
         run: "make shell\ncd /ws/build/threevn_hardware\n./test_feetech_protocol | tail -1\n./test_fake_feetech_bus | tail -1\n./test_feetech_system_interface | tail -1\n"
-        expect: '`[  PASSED  ] 24 tests.`, `[  PASSED  ] 16 tests.`, `[  PASSED  ] 31 tests.`'
+        expect: '`[  PASSED  ] 24 tests.`, `[  PASSED  ] 21 tests.`, `[  PASSED  ] 51 tests.`'
       - do: 'Now misread the manual on purpose. On the host, in `src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp`, find `checksum()` and change `~sum & 0xFF` to `sum & 0xFF`: the complement, forgotten. Then rebuild that package and run all three again, in the shell.'
         run: "cd /ws && colcon build --packages-select threevn_hardware\ncd /ws/build/threevn_hardware\n./test_feetech_protocol | tail -1\n./test_fake_feetech_bus | tail -1\n./test_feetech_system_interface | tail -1\n"
-        expect: '`13 FAILED TESTS` in the first, every one a packet worked out by hand. Then `PASSED 16` and `PASSED 31`: the simulated bus checks with the same wrong function, so it agrees with the wrong driver, and every interface test passes on top of it.'
+        expect: '`13 FAILED TESTS` in the first, every one a packet worked out by hand. Then `PASSED 21` and `PASSED 51`: the simulated bus checks with the same wrong function, so it agrees with the wrong driver, and every interface test passes on top of it.'
       - do: Put it back, rebuild, and confirm all three are green.
         run: "git checkout src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp\nmake test\n"
         expect: '`git checkout` on the host. `make test` rebuilds and runs everything: `0 failures`.'
     checkpoint: >-
-      13 hand-worked packet tests failed while the simulated bus and 31
+      13 hand-worked packet tests failed while the simulated bus and 51
       interface tests passed with the same broken checksum, and you can
       explain why.
     pitfalls:
@@ -287,7 +289,8 @@ lessons:
       |---|---|---|
       | a servo does not answer at start-up | the interface refuses to configure, naming the joint and its id | you run it in this lesson |
       | the bus connection closes while running | the next write fails, and the controller manager takes the hardware and every controller out of service in that cycle | you run it in this lesson |
-      | a servo is connected but silent | one missed reply is a glitch and the last state stands; half a second of silence is an error | the `Link` tests |
+      | a servo is connected but silent | a missed reply is asked for again in the same cycle; one still missing is a glitch and the last state stands; half a second of silence is an error | the `Link` tests |
+      | a servo flags a fault, runs hot, pushes too hard for too long or falls far behind, or the supply sags | the arm is **held** where it is, torque on, and the controllers go out of service; Ctrl-C then releases it | the `Guard` and `Shutdown` tests |
       | a reply arrives corrupted | its checksum fails, it is dropped, and the parser keeps looking for the next header | the `Parse` tests |
       | the stack is stopped | the hardware is deactivated, and torque is released: the arm goes limp | you run it in this lesson |
       | the host stops: a crash, a hang | the servos keep torque on and hold the last goal | **not decided yet** |
@@ -349,7 +352,7 @@ lessons:
         expect: "`state: id=1 label=unconfigured`, and all three controllers `inactive`. The arm's log says `Deactivating following hardware components as their write cycle resulted in an error: [ so101_follower ]`. One failed write took the whole arm out of service, in one cycle."
       - do: A bus that stays connected but goes quiet takes a slower path, and the unit tests show it. Run them, in the same shell.
         run: "cd /ws/build/threevn_hardware\n./test_feetech_system_interface --gtest_filter='Link.*:Shutdown.*'\n"
-        expect: 'Five tests: one missed reply is a glitch, a servo that stays quiet is an error, the link recovers when it comes back, deactivation releases the servos, cleanup closes the bus.'
+        expect: 'Nine tests: a missed reply is asked for again, one still missing is a glitch, a reading no shaft can be at is not a position, a servo that stays quiet is an error, the link recovers when it comes back; deactivation releases the servos, an error leaves the arm held rather than limp, stopping the process releases it even then, cleanup closes the bus.'
       - do: 'Read how `make stop` now stops things: asked first, then told.'
         run: 'grep -n -B8 -A4 "^stop: up" Makefile'
     checkpoint: >-
@@ -403,15 +406,18 @@ lessons:
       |---|---|---|
       | the robot client | **rejects** before sending, naming the joint | a programmer's mistake, loudly |
       | the controller manager | **clamps** every command, below the seam | any caller, even one bypassing the client |
-      | the servo itself | **clamps** to angle limits stored in its own memory | the host crashing — **not set up yet** |
+      | the servo itself | **clamps** to angle limits stored in its own memory | the host crashing — written on the real arm by `scripts/servo_limits.py` |
 
       **Not redundant.** The client reports a mistake where the intent was
       expressed. The controller manager prevents it silently, and **a clamped
       goal still reports `SUCCEEDED`**, which is why the reporting layer is
       still required. The servo's own limits are the only layer that remains
-      when the host fails, and on this arm they are not yet in place: an
-      STS3215 stores a minimum and maximum angle in its memory, and this
-      project's hardware interface does not write them yet.
+      when the host fails. An STS3215 stores a minimum and maximum angle in
+      its memory; on this arm they were written once, from the Mac, by
+      `scripts/servo_limits.py`. The hardware interface reads them at start,
+      keeps every goal inside them and refuses to power a joint it finds
+      outside them, but never writes them: limits that change every start
+      protect nothing.
 
       **Not a safety system.** Software cannot stop a failed servo, a
       brownout, a stripped gear or a collision. The most trustworthy limit is
