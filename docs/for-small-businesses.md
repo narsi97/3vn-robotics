@@ -272,8 +272,32 @@ no simulator and no Docker, using the course's own script.
 
 ## How 3VN can help
 
-The course and its code are open and free to use. 3VN Systems wrote
-them, and runs the arm the course is taught on.
+3VNSYSTEMS wrote this course and its code, and runs the arm it is
+taught on. What exists today:
 
-> **To be filled in by 3VN:** what 3VN offers small businesses, and how
-> to get in touch.
+- **The course and its code, free and open.** The course is at
+  [3vnsystems.com/robotics](https://3vnsystems.com/robotics/), every
+  lesson with the SO-101 simulated beside it in the browser. The code is
+  on [GitHub](https://github.com/narsi97/3vn-robotics) under Apache-2.0,
+  so your technical person can use it and change it for your task.
+- **Measured numbers, as they come in.** The blanks on this page are
+  filled in from the course's own arm as each run is done, with the date
+  and how it was measured. Nothing is filled in before it is measured.
+- **Questions about the course or the code.** Open an issue on
+  [GitHub](https://github.com/narsi97/3vn-robotics/issues). Anyone can
+  read the answer, so do not put anything private in it.
+- **Talking about your own task.** 3VNSYSTEMS builds software for small
+    businesses. To ask whether an open arm suits your job, use *Need
+    software for your business?* on [3vnsystems.com](https://3vnsystems.com/),
+    choose *Something else*, or email info@smallfarm.app, the contact
+    address the homepage gives. It helps to say:
+    - what the arm would pick up: size, weight, material, and how many
+      kinds;
+    - where it would put them, and how exactly;
+    - how many an hour or a day you need;
+    - what a failure costs you: a part on the floor, a broken part, a
+      stopped line;
+    - who works near where the arm would be.
+
+    We reply by email. A first answer may well be "not yet" or "no", for
+    the reasons on this page.
