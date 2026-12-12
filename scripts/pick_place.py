@@ -1408,7 +1408,7 @@ MODES = {'check': mode_check, 'wiggle': mode_wiggle, 'teach': mode_teach, 'run':
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('mode', choices=MODES)
-    p.add_argument('port', nargs='?', help='serial port (default: the only /dev/cu.usbmodem*)')
+    p.add_argument('port', nargs='?', help='serial port (default: the only board plugged in)')
     p.add_argument('--camera', type=int, default=None,
                    help='camera number (default: the one teach used, else 0)')
     p.add_argument('--spots', type=int, default=6)

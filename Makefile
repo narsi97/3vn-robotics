@@ -429,7 +429,7 @@ HW_LAUNCH := $(if $(TRANSPORT),transport:=$(TRANSPORT),) $(if $(ENDPOINT),endpoi
 #   make servo-ids CMD=scan PORT=/dev/cu.usbmodem...
 servo-ids:
 	@test -x .venv-host/bin/python || (python3 -m venv .venv-host && .venv-host/bin/pip -q install pyserial)
-	.venv-host/bin/python -I scripts/servo_ids.py $(or $(CMD),setup) $(or $(PORT),$(firstword $(wildcard /dev/cu.usbmodem* /dev/ttyACM*)))
+	.venv-host/bin/python -I scripts/servo_ids.py $(or $(CMD),setup) $(PORT)
 
 # Joint calibration, by hand and read-only: pose the limp arm at zero,
 # then turn each joint a little. It refuses an arm with torque on.
@@ -475,6 +475,13 @@ same-move-compare:
 	@test -n "$(A)" -a -n "$(B)" || { echo "  A=<recording> B=<recording>, from datasets/same_move/"; exit 1; }
 	$(RUN) "cd /ws/datasets/same_move && ros2 run threevn_control compare_moves $(A) $(B) --out report-$(basename $(notdir $(A)))-vs-$(basename $(notdir $(B))).md"
 
+# The *-terminal targets: on a Mac, only an app the user granted camera
+# permission (Terminal.app) may open the camera, so the command is written
+# to a .command file ($$f) and opened there. Linux and Windows have no such
+# gate: it runs right here, in this terminal.
+IN_TERMINAL = if [ "$$(uname)" = Darwin ]; then open -a Terminal $$f; echo "  opened Terminal: $$f"; \
+	  else sh $$f; fi
+
 # Pick what the laptop camera sees and place it, on the real SO-101, from
 # the Mac (scripts/pick_place.py). CMD: check | wiggle | teach | run.
 # teach and run open the camera, which macOS allows only to an app with
@@ -486,9 +493,9 @@ pick-place: camera-host
 pick-place-terminal: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-pick-place.command; \
-	  printf '#!/bin/zsh\ncd "%s" && %s -I scripts/pick_place.py %s %s %s\necho; read "?Press Enter to close. "\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/pick_place.py %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(or $(CMD),session)" "$(PORT)" "$(ARGS)" > $$f; \
-	  chmod +x $$f; open -a Terminal $$f; echo "  opened Terminal: $$f"
+	  chmod +x $$f; $(IN_TERMINAL)
 
 # The measured run: N pick and place attempts in a row, one key after each
 # for how it went (s success, m missed grasp, d dropped, w wrong place,
@@ -518,9 +525,9 @@ arm-range:
 arm-range-terminal:
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-arm-range.command; \
-	  printf '#!/bin/zsh\ncd "%s" && %s -I scripts/arm_range.py %s %s\necho; read "?Press Enter to close. "\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/arm_range.py %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(PORT)" "$(ARGS)" > $$f; \
-	  chmod +x $$f; open -a Terminal $$f; echo "  opened Terminal: $$f"
+	  chmod +x $$f; $(IN_TERMINAL)
 
 # An open robot model (LeRobot's ACT or SmolVLA) on the real SO-101, from
 # the Mac (scripts/policy_arm.py). LeRobot lives in its own .venv-policy
@@ -546,9 +553,9 @@ policy: policy-setup
 
 policy-terminal: policy-setup
 	@f=$${TMPDIR:-/tmp}/3vn-policy.command; \
-	  printf '#!/bin/zsh\ncd "%s" && TASK=%s %s -I scripts/policy_arm.py %s %s %s\necho; read "?Press Enter to close. "\n' \
+	  printf '#!/bin/sh\ncd "%s" && TASK=%s %s -I scripts/policy_arm.py %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "'$(TASK)'" "$(POLICY_PY)" "$(or $(CMD),record)" "$(PORT)" "$(POLICY_CAMS) $(ARGS)" > $$f; \
-	  chmod +x $$f; open -a Terminal $$f; echo "  opened Terminal: $$f"
+	  chmod +x $$f; $(IN_TERMINAL)
 
 policy-train: policy-setup
 	$(POLICY_PY) -I scripts/policy_arm.py train $(ARGS)

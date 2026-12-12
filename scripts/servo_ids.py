@@ -16,8 +16,10 @@ it can hear more than one.
     python3 scripts/servo_ids.py set   PORT NEW_ID # renumber the one servo present
     python3 scripts/servo_ids.py check PORT        # all six: position, volts, temp
 
-PORT is a serial device (/dev/cu.usbmodem...) or tcp:HOST:PORT for the
-simulated bus (`make fake-bus`). Needs pyserial for a serial device.
+PORT is a serial device (/dev/cu.usbmodem... on a Mac, /dev/ttyACM0 on
+Linux, COM3 on Windows) or tcp:HOST:PORT for the simulated bus (`make
+fake-bus`). Left out, the only board plugged in is used. Needs pyserial
+for a serial device.
 
 What it writes: torque off, the EEPROM lock open, the new id, the lock
 shut again. Nothing else. It never enables torque or sends a goal, so no
@@ -39,6 +41,37 @@ PING, READ, WRITE = 0x01, 0x02, 0x03
 REG_ID, REG_TORQUE, REG_LOCK = 5, 40, 55
 REG_POSITION, REG_VOLTAGE, REG_TEMPERATURE = 56, 62, 63
 MAX_ID = 253
+
+
+#: Where a USB servo board appears under /dev: macOS names it cu.usbmodem*,
+#: Linux ttyACM* (CDC boards like the Waveshare one) or ttyUSB* (CH340 ones).
+PORT_PATTERNS = ('cu.usbmodem*', 'ttyACM*', 'ttyUSB*')
+
+
+def find_ports(dev=pathlib.Path('/dev')):
+    """
+    Every serial device that could be the servo board, on any OS. /dev on
+    macOS and Linux; where there is no /dev (Windows) or nothing matched,
+    pyserial's list of USB ports (COM3 and the like), if it is installed.
+    """
+    found = sorted(str(p) for pattern in PORT_PATTERNS for p in dev.glob(pattern))
+    if found:
+        return found
+    try:
+        from serial.tools import list_ports  # noqa: PLC0415
+    except ImportError:
+        return []
+    return sorted(p.device for p in list_ports.comports() if p.vid is not None)
+
+
+def the_port(port=None, hint=''):
+    """`port` if given, else the one board plugged in; exits if none or several."""
+    if port:
+        return port
+    found = find_ports()
+    if len(found) != 1:
+        sys.exit(f'Give the serial port: found {found or "none"}.{hint}')
+    return found[0]
 
 
 def encode(servo_id, instruction, params=()):
@@ -199,9 +232,10 @@ def describe(heard):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('command', choices=['scan', 'setup', 'set', 'check'])
-    p.add_argument('port')
+    p.add_argument('port', nargs='?', help='default: the only board plugged in')
     p.add_argument('new_id', nargs='?', type=int)
     a = p.parse_args(argv)
+    a.port = the_port(a.port)
     link = Link(a.port)
     try:
         if a.command == 'scan':
