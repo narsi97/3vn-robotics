@@ -347,7 +347,11 @@ hardware:
     control_rate_hz: 50
     # How long a servo has to answer a request. A reply is ten bytes at
     # a megabaud; the wait is for the USB adapter, whose latency timer
-    # is commonly 16 ms and needs lowering. provenance: estimated.
+    # is commonly 16 ms and needs lowering. Measured 2026-12-12 on the
+    # real arm, a sync read of all six: median 1.4 ms on the Mac's own
+    # port, 2.4 ms from the container through serial_relay (p99 9.5 ms,
+    # 300 reads). The long stalls of the first ROS run were the host
+    # pausing the whole process, not the bus. provenance: measured.
     response_timeout_ms: 10
     # A servo whose reply went missing is asked again, alone, in the same
     # cycle. The real arm drops one now and then: the Mac's bus code
