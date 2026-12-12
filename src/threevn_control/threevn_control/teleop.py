@@ -456,7 +456,10 @@ def main(argv=None):
         return 0
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        # Ctrl-C makes rclpy shut its own context down before this runs;
+        # a second rclpy.shutdown() then raises RCLError, which printed a
+        # traceback and made `make drive` exit 1 on a clean quit.
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

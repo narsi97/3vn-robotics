@@ -46,7 +46,7 @@ RVIZ    ?= 1
 
 .DEFAULT_GOAL := help
 .PHONY: help doctor setup up down shell build test test-sim lint urdf \
-        view mock sim robot stop scenario dash acceptance clean nuke test-ros \
+        view mock sim robot stop scenario dash acceptance acceptance-report clean nuke test-ros \
         cad cad-test cad-masses play drive vnc foxglove workspace grasp \
         so101 so101-fetch site site-serve course-check fake-bus watch camera \
         leader leader-lag servo-ids serial-relay find-zero \
@@ -103,7 +103,8 @@ help:
 	@echo ""
 	@echo "  make dash      Live dashboard             -> $(DASH)"
 	@echo "  make scenario  Run a scenario (NAME=home, or NAME=all)"
-	@echo "  make acceptance  Full end-to-end run + report"
+	@echo "  make acceptance  Full end-to-end run + report (make dash too, to name the build in it)"
+	@echo "  make acceptance-report  Copy that report out of the container to ./acceptance.md"
 	@echo "  make stop      Stop any running robot/sim stack"
 	@echo ""
 	@echo "  make runtime         Build the robot image (no simulator)"

@@ -40,6 +40,7 @@ import xml.etree.ElementTree as ET
 from conftest import PROFILE
 from conftest import run
 import pytest
+from threevn_control.kinematics import forward_kinematics
 from threevn_control.kinematics import tool_position
 from threevn_robot_description.describe import robot_facts
 
@@ -72,6 +73,10 @@ ARRIVED = 0.001
 #: velocity-limit constraint replaces the servo and the press wins on
 #: ANY description, which would make this test about something else.
 PRESS = 0.05
+
+#: The same press for a revolute jaw, as a fraction of its effort limit:
+#: PRESS is a twentieth of the 3VN finger's 10 N.
+PRESS_FRACTION = 0.05
 
 
 def finger_position(attempts=3):
@@ -118,15 +123,23 @@ def clearance(position):
     return min(position - LOWER, UPPER - position)
 
 
-def closing_direction():
+def pressing_wrench():
     """
-    Return the unit vector, in world, along which the finger closes.
+    Return (wrench text, link name) for a light press toward closed.
 
     The model spawns at the world origin, unrotated, with every arm joint
-    at zero, so the description's root frame is the world. Measured
-    through the description's own kinematics rather than assumed, so a
-    profile that mounts the gripper differently is still pressed the
+    at zero, so the description's root frame is the world. Everything is
+    measured through the description's own kinematics rather than assumed,
+    so a profile that mounts the gripper differently is still pressed the
     right way.
+
+    A prismatic finger (the 3VN arm's) is pressed with a FORCE of PRESS
+    newtons along the way it closes. A revolute jaw (the SO-101's) has no
+    direction to close along: its link frame sits ON the joint axis, so
+    closed and open are the same point and the old "closed minus open"
+    was a zero vector, normalised to NaN, which poisoned the physics
+    and made the next goal hang. It is pressed with a TORQUE about the
+    joint axis instead, the same twentieth of its effort limit.
     """
     import numpy as np
     # findall, not iter: <ros2_control> holds <joint> elements of its own.
@@ -135,14 +148,33 @@ def closing_direction():
     children = {j.find('child').get('link') for j in joints}
     base = next(link.get('name') for link in root.findall('link')
                 if link.get('name') not in children)
-    finger = next(j.find('child').get('link') for j in joints
-                  if j.get('name') == JOINT)
-    closed = np.array(tool_position(ROBOT['urdf'], {JOINT: CLOSED},
-                                    target=finger, base=base))
-    opened = np.array(tool_position(ROBOT['urdf'], {JOINT: OPEN},
-                                    target=finger, base=base))
-    along = closed - opened
-    return along / np.linalg.norm(along), f"{ROBOT['model']}::{finger}"
+    spec = next(j for j in joints if j.get('name') == JOINT)
+    finger = spec.find('child').get('link')
+    name = f"{ROBOT['model']}::{finger}"
+
+    if spec.get('type') == 'prismatic':
+        closed = np.array(tool_position(ROBOT['urdf'], {JOINT: CLOSED},
+                                        target=finger, base=base))
+        opened = np.array(tool_position(ROBOT['urdf'], {JOINT: OPEN},
+                                        target=finger, base=base))
+        along = closed - opened
+        along = along / np.linalg.norm(along)
+        force = ', '.join(f'{axis}: {PRESS * value:.6f}'
+                          for axis, value in zip('xyz', along))
+        return f'force: {{{force}}}', name
+
+    axis = np.array([float(v) for v in
+                     spec.find('axis').get('xyz').split()])
+    # Rotating about an axis leaves that axis where it is, so the child
+    # frame's orientation at CLOSED carries the joint axis into the world.
+    rotation = forward_kinematics(ROBOT['urdf'], {JOINT: CLOSED},
+                                  target=finger, base=base)[:3, :3]
+    about = rotation @ (axis / np.linalg.norm(axis))
+    toward_closed = 1.0 if CLOSED > OPEN else -1.0
+    press = PRESS_FRACTION * float(spec.find('limit').get('effort'))
+    torque = ', '.join(f'{label}: {toward_closed * press * value:.6f}'
+                       for label, value in zip('xyz', about))
+    return f'torque: {{{torque}}}', name
 
 
 def test_the_finger_spawns_clear_of_its_stops(simulator):
@@ -176,10 +208,11 @@ def test_a_light_press_does_not_lock_the_finger(simulator):
     """
     A press the servo can easily resist does not stop the gripper opening.
 
-    The finger is closed and pressed toward its closed end with PRESS
-    newtons, then told to open. A servo held clear of its stop resists
-    the press and opens. A finger at its stop is locked by the same press,
-    and on the old description it stayed locked after the press ended.
+    The finger is closed and pressed toward its closed end (PRESS newtons,
+    or the equivalent torque for a revolute jaw), then told to open. A
+    servo held clear of its stop resists the press and opens. A finger at
+    its stop is locked by the same press, and on the old description it
+    stayed locked after the press ended.
     """
     code, out = run(
         ['gz', 'service', '-s', f'/world/{WORLD}/entity/system/add',
@@ -190,9 +223,7 @@ def test_a_light_press_does_not_lock_the_finger(simulator):
          'filename: "gz-sim-apply-link-wrench-system"}'])
     assert code == 0 and 'true' in out, f'could not add ApplyLinkWrench:\n{out}'
 
-    direction, link = closing_direction()
-    force = ', '.join(f'{axis}: {PRESS * value:.6f}'
-                      for axis, value in zip('xyz', direction))
+    wrench, link = pressing_wrench()
     code, out = command(CLOSED)
     assert code == 0, out
     settle_at(CLOSED)
@@ -200,7 +231,7 @@ def test_a_light_press_does_not_lock_the_finger(simulator):
         code, out = run(
             ['gz', 'topic', '-t', f'/world/{WORLD}/wrench/persistent',
              '-m', 'gz.msgs.EntityWrench', '-p',
-             f'entity: {{name: "{link}", type: LINK}}, wrench: {{force: {{{force}}}}}'])
+             f'entity: {{name: "{link}", type: LINK}}, wrench: {{{wrench}}}'])
         assert code == 0, out
         time.sleep(1.5)
         pressed = finger_position()
@@ -209,7 +240,7 @@ def test_a_light_press_does_not_lock_the_finger(simulator):
         assert code == 0, out
         position = settle_at(OPEN)
         assert abs(position - OPEN) <= ARRIVED, (
-            f'pressed toward closed with {PRESS} N, {JOINT} sat at {pressed!r} '
+            f'pressed toward closed ({wrench}), {JOINT} sat at {pressed!r} '
             f'and, told to open, got to {position!r}. A servo loses to a press '
             'that light only when its joint is on a hard stop.')
     finally:

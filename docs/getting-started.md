@@ -19,9 +19,10 @@ the interface to everything in the course.
 make doctor
 ```
 
-Checks the daemon, architecture (native vs emulated), Docker VM memory and
-CPUs, free disk, port 8106, and `git`/`gh`. Every failure prints the exact
-fix rather than a diagnosis.
+Checks the daemon, `docker compose`, `make`, architecture (native vs
+emulated), Docker VM memory and CPUs, free disk, the five ports the
+container publishes (8106, 8107, 6570, 5906, 8765), and `git`/`gh`. Every
+failure prints the exact fix rather than a diagnosis.
 
 **The one that catches most people:** Docker Desktop defaults to less
 memory than Gazebo needs. Set **Settings → Resources → Memory to 6 GB or
@@ -36,7 +37,17 @@ make setup
 
 Builds the image (ROS 2 Jazzy + Gazebo Harmonic, several GB — this takes a
 while the first time) and then the ROS workspace. Subsequent runs are
-cached.
+cached. The build pulls from Docker Hub, so it needs a working connection
+to it.
+
+Then fetch the arm. The SO-101's description is TheRobotStudio's, not
+committed here: it is downloaded once, at a pinned commit, and checksummed.
+Without it `make view`, `make play` and `make urdf` stop with a missing
+`so101.urdf`, and the SO-101's tests skip.
+
+```bash
+make so101-fetch
+```
 
 ## 4. Prove it works
 
@@ -44,9 +55,10 @@ cached.
 make test
 ```
 
-The description test suite. No simulator, no hardware, budgeted to stay
-under 60 seconds — because a slow suite is a suite nobody runs before
-committing.
+The test suite: about a thousand checks. No simulator, no hardware,
+budgeted to stay at about a minute — because a slow suite is a suite
+nobody runs before committing. It ends with a `Summary:` line; `0 errors,
+0 failures` is green, and about twenty skips (`cppcheck`) are expected.
 
 ## 5. Look at the robot
 
@@ -65,21 +77,26 @@ XQuartz.
 
 ## 6. Drive the whole robot
 
-`make view` shows the arm alone. For the robot this project actually
-builds towards -- arm on a mobile base, with a camera:
+`make view` shows the arm alone. `make play` runs the SO-101 in Gazebo
+with RViz beside it:
 
 ```bash
 make play          # headless Gazebo + RViz  -> http://localhost:8106/vnc.html
 make drive         # in a SECOND terminal: keyboard teleop
+make stop          # when you are done
 ```
 
-`w a s d` drives, `1..4` picks an arm joint, `,` and `.` jog it, `[` and
-`]` work the gripper. Let go and the robot stops -- because the
-controller brakes on a stale command, not because teleop told it to.
+`make play` stays in the foreground, so it needs its own terminal. In
+`make drive`, `1..5` picks an arm joint, `,` and `.` jog it, `h` homes the
+arm, and `[` and `]` work the gripper. (`w a s d` drives a mobile base;
+the SO-101 has none, and says so.) Let go and the robot stops -- because
+the controller brakes on a stale command, not because teleop told it to.
 
-It runs at roughly **a third of real time** on an M1 with no GPU. That is
-CPU physics, not a fault. If the view itself is laggy that is a separate
-problem with a better fix -- see [viewing.md](viewing.md).
+Gazebo's real-time factor depends on the machine: it was about 1.0 on an
+8-core M1, and it is worth measuring rather than assuming (the Stage 3
+lesson "Simulation time and wall time" shows how). If the *view* itself is
+laggy that is a separate problem with a better fix -- see
+[viewing.md](viewing.md).
 
 ## 7. See the seam
 
