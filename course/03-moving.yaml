@@ -89,6 +89,14 @@ lessons:
         expect: 'One component, `so101_follower`, `active`, listing the six position interfaces it has claimed: five arm joints and the gripper. In Gazebo the thing behind them is the physics engine.'
       - do: When you are done, stop everything from the host.
         run: make stop
+        expect: >-
+          `stopped`, within a few seconds. The first terminal says `user
+          interrupted with ctrl-c (SIGINT)`, which is how `make stop` asks
+          the launch to quit, and ends in `make: *** [play] Error 137`,
+          under a Docker banner offering to debug a Compose error. 137 is
+          128 + 9: whatever had not quit by then was killed with signal 9,
+          which is what `make stop` does next. It is not a crash. The shell
+          in the second terminal is still open; `exit` it.
     checkpoint: >-
       Gazebo runs headless, RViz shows the arm at port 8106, and all three
       controllers report `active`.
