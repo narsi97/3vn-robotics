@@ -289,8 +289,8 @@ taught on. What exists today:
 - **Talking about your own task.** 3VNSYSTEMS builds software for small
     businesses. To ask whether an open arm suits your job, use *Need
     software for your business?* on [3vnsystems.com](https://3vnsystems.com/),
-    choose *Something else*, or email info@smallfarm.app, the contact
-    address the homepage gives. It helps to say:
+    choose *Something else*, or email
+    [3vnsystems@gmail.com](mailto:3vnsystems@gmail.com). It helps to say:
     - what the arm would pick up: size, weight, material, and how many
       kinds;
     - where it would put them, and how exactly;
