@@ -16,7 +16,7 @@ This only READS. It never enables torque, never sends a goal, and
 refuses to run if any servo has torque on: you move the limp arm by
 hand, and it reads where each servo is.
 
-    python3 scripts/find_zero.py                    # the follower, first /dev/cu.usbmodem*
+    python3 scripts/find_zero.py                    # the follower, first board found
     python3 scripts/find_zero.py PORT --write       # and put the result in the profile
     python3 scripts/find_zero.py PORT --leader      # the leader arm's own numbers
 
@@ -249,12 +249,12 @@ def session(link, names, limits, ask=input, say=print):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('port', nargs='?', help='serial device or tcp:HOST:PORT; '
-                   'default the first /dev/cu.usbmodem*')
+                   'default the first board plugged in')
     p.add_argument('--leader', action='store_true', help="the leader arm's block, not the "
                    "follower's")
     p.add_argument('--write', action='store_true', help='put the result in the profile')
     a = p.parse_args(argv)
-    port = a.port or next(iter(sorted(pathlib.Path('/dev').glob('cu.usbmodem*'))), None)
+    port = a.port or next(iter(si.find_ports()), None)
     if not port:
         print('  FAIL  no serial device found. Is the servo board plugged in and powered?')
         return 1

@@ -458,7 +458,8 @@ class Training(unittest.TestCase):
         rig = Rig(self)
         (rig.data / 'cube/meta').mkdir(parents=True)
         (rig.data / 'cube/meta/info.json').write_text('{}')
-        with mock.patch.object(pa.subprocess, 'call') as call:
+        with mock.patch.object(pa.subprocess, 'call') as call, \
+                mock.patch.object(pa, 'best_device', return_value='mps'):
             pa.mode_train(rig.args(name='cube', policy='smolvla', device='mps'))
             pa.mode_train(rig.args(name='cube', policy='act', device='cuda'))
         call.assert_not_called()
@@ -469,11 +470,35 @@ class Training(unittest.TestCase):
         rig = Rig(self)
         (rig.data / 'cube/meta').mkdir(parents=True)
         (rig.data / 'cube/meta/info.json').write_text('{}')
-        with mock.patch.object(pa.subprocess, 'call', return_value=0) as call:
+        with mock.patch.object(pa.subprocess, 'call', return_value=0) as call, \
+                mock.patch.object(pa, 'best_device', return_value='mps'):
             pa.mode_train(rig.args(name='cube', device='mps'))
         cmd = call.call_args[0][0]
         self.assertIn(f'--steps={pa.MAC_STEPS}', cmd)
         self.assertIn('--policy.device=mps', cmd)
+
+    def test_on_an_nvidia_machine_act_and_smolvla_train_right_here(self):
+        rig = Rig(self)
+        (rig.data / 'cube/meta').mkdir(parents=True)
+        (rig.data / 'cube/meta/info.json').write_text('{}')
+        for policy in ('act', 'smolvla'):
+            with mock.patch.object(pa.subprocess, 'call', return_value=0) as call, \
+                    mock.patch.object(pa, 'best_device', return_value='cuda'):
+                pa.mode_train(rig.args(name='cube', policy=policy, device=None))
+            cmd = call.call_args[0][0]
+            self.assertIn('--policy.device=cuda', cmd, policy)
+            self.assertIn(f'--steps={pa.GPU_STEPS}', cmd, policy)
+
+    def test_the_device_is_this_machines_best(self):
+        def torch(cuda, mps):
+            return types.SimpleNamespace(
+                cuda=types.SimpleNamespace(is_available=lambda: cuda),
+                backends=types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: mps)))
+        for cuda, mps, want in ((True, False, 'cuda'), (False, True, 'mps'), (False, False, 'cpu')):
+            with mock.patch.dict(sys.modules, {'torch': torch(cuda, mps)}):
+                self.assertEqual(pa.best_device(), want)
+        with mock.patch.dict(sys.modules, {'torch': None}):
+            self.assertEqual(pa.best_device(), 'cpu', 'no torch: the CPU')
 
     def test_smolvla_starts_from_the_pretrained_base(self):
         cmd, _ = pa.train_command('cube', 'smolvla', device='cuda')

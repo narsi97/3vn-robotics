@@ -609,6 +609,23 @@ def camera_subset(name, keep):
     return sub
 
 
+def best_device():
+    """
+    What this machine trains and runs a model on: an NVIDIA GPU (cuda), an
+    Apple-silicon one (mps), or else the CPU. Without torch, the CPU.
+    """
+    try:
+        import torch  # noqa: PLC0415
+    except ImportError:
+        return 'cpu'
+    if torch.cuda.is_available():
+        return 'cuda'
+    mps = getattr(torch.backends, 'mps', None)
+    if mps is not None and mps.is_available():
+        return 'mps'
+    return 'cpu'
+
+
 def mode_train(args):
     if not (DATASETS / args.name / 'meta/info.json').exists():
         sys.exit(f'No dataset at {DATASETS / args.name}: record some first (CMD=record).')
@@ -618,12 +635,16 @@ def mode_train(args):
         if args.name != source:
             say(f'  watch and run this model with ARGS="--name {args.name}"')
     say(f'  cameras: {", ".join(dataset_cameras(args.name))}')
-    if args.policy == 'smolvla' or args.device == 'cuda':
+    here = best_device()
+    device = args.device or here
+    # Train here unless the device asked for is not on this machine, or the
+    # policy is SmolVLA and there is no NVIDIA GPU: then say what to run there.
+    if (device != 'cpu' and device != here) or (args.policy == 'smolvla' and device != 'cuda'):
         batch = 64 if args.policy == 'smolvla' else args.batch
         cmd, _ = train_command(args.name, args.policy, args.steps or GPU_STEPS, batch, 'cuda',
                                out=f'outputs/{args.name}-{args.policy}', here=False)
         if args.policy == 'smolvla':
-            say('  SmolVLA is too big to train in 8 GB on this Mac: LeRobot says about 4 h on one')
+            say('  SmolVLA is too big to train without an NVIDIA GPU: LeRobot says about 4 h on one')
             say('  A100 for 20,000 steps.')
         say(f'  On a machine with an NVIDIA GPU (a rented one, or Colab): copy the folder')
         say(f'  {(DATASETS / args.name).relative_to(ROOT)} there, at the same path,')
@@ -632,10 +653,13 @@ def mode_train(args):
         say(f'\n  Then copy outputs/{args.name}-{args.policy}/checkpoints/last/pretrained_model back')
         say(f'  into datasets/policy/runs/{args.name}-{args.policy}-<date>/checkpoints/last/.')
         return 0
-    steps = args.steps or MAC_STEPS
-    cmd, out = train_command(args.name, args.policy, steps, args.batch, args.device)
-    say(f'  training {args.policy} on {args.name} for {steps} steps, into {out.relative_to(ROOT)}')
-    if args.device == 'mps':
+    steps = args.steps or (GPU_STEPS if device == 'cuda' else MAC_STEPS)
+    cmd, out = train_command(args.name, args.policy, steps, args.batch, device)
+    say(f'  training {args.policy} on {args.name} on {device} for {steps} steps, '
+        f'into {out.relative_to(ROOT)}')
+    if device == 'cpu':
+        say('  No GPU here: on the CPU this will be very slow. A rented GPU is the faster road.')
+    if device == 'mps':
         cams = len(dataset_cameras(args.name))
         say(f'  On this Mac a step took 3.3 s with one camera: about {steps * 3.3 / 3600:.0f} h'
             f'{"; with " + str(cams) + " cameras it is slower (not measured yet)" if cams > 1 else ""}.')
@@ -804,6 +828,7 @@ def load_model(args):
         sys.exit(f'No model found{" at " + str(path) if path else ""}: train one (make policy-train) '
                  'or give --model.')
     say(f'  model {path}')
+    args.device = args.device or best_device()
     model = Model(path, args.device)
     say(f'  a {model.type} policy, on {args.device}, reading the {" and ".join(model.cameras)} camera(s)')
     if not args.task:
@@ -873,7 +898,7 @@ def main(argv=None):
     global _log
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('mode', choices=MODES)
-    p.add_argument('port', nargs='?', help='serial port (default: the only /dev/cu.usbmodem*)')
+    p.add_argument('port', nargs='?', help='serial port (default: the only board plugged in)')
     p.add_argument('--name', default='first-task', help='dataset name in datasets/policy/')
     p.add_argument('--task', default=os.environ.get('TASK', ''),
                    help='what the demonstrations do, in words (default: $TASK)')
@@ -890,7 +915,8 @@ def main(argv=None):
     p.add_argument('--policy', default='act', choices=('act', 'smolvla'))
     p.add_argument('--steps', type=int, default=None)
     p.add_argument('--batch', type=int, default=8)
-    p.add_argument('--device', default='mps')
+    p.add_argument('--device', choices=('cuda', 'mps', 'cpu'),
+                   help="default: this machine's best (cuda, then mps, then cpu)")
     p.add_argument('--speed', type=float, default=SPEED, help='rad/s cap in run')
     p.add_argument('--floor-mm', type=float, default=FLOOR_MM)
     args = p.parse_args(argv)

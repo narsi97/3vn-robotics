@@ -10,7 +10,7 @@ runs on the Mac, opens the port, and passes bytes both ways, unchanged,
 between it and one TCP client: the robot's FeetechSystemInterface with
 its tcp transport, exactly as it talks to `make fake-bus`.
 
-    python3 scripts/serial_relay.py                     # the first /dev/cu.usbmodem*
+    python3 scripts/serial_relay.py                     # the first board found
     python3 scripts/serial_relay.py /dev/cu.usbmodem... --listen 127.0.0.1:6560
     make robot TRANSPORT=tcp ENDPOINT=host.docker.internal:6560   # then, in the container
 
@@ -27,19 +27,21 @@ relay's.
 """
 
 import argparse
-import glob
+import pathlib
 import socket
 import sys
 import threading
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import servo_ids as si  # noqa: E402  (find_ports)
 
 BAUD = 1_000_000
 DEFAULT_LISTEN = '127.0.0.1:6560'
 
 
 def first_port():
-    patterns = ('/dev/cu.usbmodem*', '/dev/ttyACM*', '/dev/ttyUSB*')
-    ports = sorted(p for pattern in patterns for p in glob.glob(pattern))
+    ports = si.find_ports()
     return ports[0] if ports else None
 
 
@@ -134,7 +136,7 @@ class Relay:
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    p.add_argument('port', nargs='?', help='serial device; default the first /dev/cu.usbmodem*')
+    p.add_argument('port', nargs='?', help='serial device; default the first board plugged in')
     p.add_argument('--listen', default=DEFAULT_LISTEN,
                    help=f'HOST:PORT (default {DEFAULT_LISTEN})')
     p.add_argument('--baud', type=int, default=BAUD)

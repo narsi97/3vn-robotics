@@ -160,12 +160,9 @@ def write_confirmed(link, sid, address, size, value, send, tries=3):
 
 
 def find_port():
-    """The one /dev/cu.usbmodem* there is; exits if there are none or several."""
-    found = sorted(pathlib.Path('/dev').glob('cu.usbmodem*'))
-    if len(found) != 1:
-        sys.exit(f'Give the serial port: found {[str(f) for f in found] or "none"}. '
-                 'Is the arm plugged in and powered?')
-    return str(found[0])
+    """The one servo board plugged in, on any OS (servo_ids.find_ports); exits if
+    there are none or several."""
+    return servo_ids.the_port(None, ' Is the arm plugged in and powered?')
 
 
 def port_users(port):
