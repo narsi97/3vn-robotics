@@ -1,6 +1,6 @@
 # The course in seasons: plan
 
-A working note (2026-12-07), not a lesson. Nothing in it is built yet.
+A working note (2026-12-07, updated 2026-12-12), not a lesson.
 It lives in `course/` beside `interactive-plan.md`; the site builder
 reads only `*.yaml` from here.
 
@@ -39,12 +39,50 @@ profile as the one source of truth, the test layers and budget, CI
 parity, gated deploys, measured-not-assumed provenance, and the lab's
 rule that every widget says what is real.
 
+### Safety stays on the robot
+
+A rule for every season and every way of reaching a robot (the laptop,
+the browser lab, a remote session, a fleet service): **anything off
+the robot sends authorized, high-level tasks; the robot's own local
+controller does real-time motor control and enforces safety.** Speed
+caps, joint and workspace limits, the range map, stopping on a stale
+command or a lost link, and the emergency stop all live on the robot
+side and cannot be turned off from a page or a cloud service. The
+Season 1 tools already work this way (`so101_bus.py`'s 0.5 rad/s cap,
+refusing targets outside the stored limits, the lab panel holding on
+Esc, blur or lag); later seasons keep it, and a fleet makes it
+mandatory.
+
 ## 2. Season 1: a fixed arm sorting things on a table
 
 The whole idea of Season 1 is to stay as simple as possible: one arm,
 one laptop, one table. The six stages that exist today become **Season
 1, stages 1–6**, unchanged. Two new stages make the arm useful and
 finish the season.
+
+### Two levels
+
+Season 1 is finished at one of two levels, each with its own
+certificate:
+
+| Level | Stages | Needs | Name |
+|---|---|---|---|
+| A | 1–4 | A laptop. Everything runs in simulation and the browser lab | Robotics software engineering: simulation |
+| B | 5–8 | Level A plus a real SO-101 (about US$130–140) and any camera | Robotics software engineering: real robot |
+
+Level B is taught on **an arm the student owns**. Stage 5's hardware
+work is hands-on and can't be done from a booking: posing the limp
+arm to find its zeros, checking and widening the servos' EEPROM
+limits, fitting the table clamp, and recording demonstrations by
+moving the follower by hand. A shared, remotely booked arm (section 8)
+is an add-on, not the main path: good for running and evaluating
+policies, practical assessments and final demos, not for calibration
+or teaching by hand.
+
+Each level ends in a portfolio built from the student's own repo:
+source, test results, simulation recordings and CI runs for Level A;
+for Level B also calibration records, measured trials
+(`datasets/trials/`) and recordings of the real arm.
 
 ### Cameras: whatever the student has
 
@@ -186,7 +224,33 @@ Optional, at the end of the season they belong to:
   authors' words. For students who want lidar and the outdoors, as an
   elective.
 
-## 5. Season 3: open, decided after Season 2 runs on hardware
+## 5. Season 3: many robots (a direction, not yet stages)
+
+**Direction, as of 2026-12-12: a fleet.** The stages are still decided
+after Season 2 runs on real hardware, because what breaks there says
+what Season 3 should teach. What is settled about the direction:
+
+- **Robots first, not cloud services.** Identity, provisioning,
+  scheduling, observability and staged rollout are taught as what a
+  fleet of real robots needs, not as a cloud or SRE course with robots
+  as props. Season 1 stage 4 already teaches CI, gated releases and
+  monitoring for one robot; Season 3 does not re-teach them.
+- **Multi-robot simulation comes first.** It is what every other
+  lesson runs on: many simulated robots, mixed with the real ones the
+  student has, with faults injected (a dropped link, a stalled joint, a
+  bad release).
+- **A small real fleet.** The student's own Season 1 arm and Season 2
+  XLeRobot, plus simulated robots; more real arms are optional.
+- **One interface for different robots, built from two.** A
+  capability interface that isn't tied to the SO-101 or XLeRobot is
+  designed once both exist and run, by generalizing what they share,
+  not ahead of time. Robot profiles are the starting point.
+- **Final project, as a direction:** register robots, assign tasks,
+  watch their health, coordinate them, and recover from failures
+  across the fleet, with the robot-side safety rule (section 1)
+  unchanged.
+
+Other candidates considered:
 
 Season 2 already ends with a robot that does a task by itself from one
 prompt, so making it "more autonomous" is not a season: running without
@@ -195,7 +259,7 @@ the laptop, running unattended and learned skills are Season 2 bonuses
 Candidates, to decide once Season 2 has run on real hardware, because
 what breaks there says what Season 3 should teach:
 
-- **Many robots, not one** (the leading idea). Several robots sharing a
+- **Many robots, not one** (chosen as the direction above). Several robots sharing a
   space and a task list, one place to watch and update them all, a bad
   release stopped before it reaches every robot. It builds on the
   course's own strengths: deployment, monitoring, gated releases.
@@ -263,7 +327,43 @@ what breaks there says what Season 3 should teach:
    Ubuntu 22.04, so Jazzy runs in containers on the Jetson; models need
    a CUDA base image matched to the Jetson's JetPack. A short spike on
    the real board settles it before the bonus depends on it.
-7. **Season 3** (section 5): open until Season 2 has run on hardware.
+7. **Season 3** (section 5): a fleet, as a direction; its stages wait
+   until Season 2 has run on hardware.
 8. **Order of build.** Stage 7's real objects and stage 8's wrist camera
    need no new robot and can start now; the season folders and URL
    redirects are a separate, mechanical change best done first, alone.
+
+## 8. Platform and business: notes
+
+Notes from reviewing a fuller roadmap on 2026-12-12; none of this is
+built, and the order matters more than the list.
+
+**Three areas, in this order:**
+
+1. **The course (Academy).** What exists: the site, its lessons, the
+   browser lab. Next: progress, assessments and certificates for the
+   two Season 1 levels. Sold with a kit.
+2. **A remote robot lab.** Shared, booked physical robots streamed to
+   the browser, added when an institution pays for it. It needs an
+   arm that resets its own scene, a fixed camera, recovery with nobody
+   in the room, and the safety rule in section 1. Simulation handles
+   most exercises; booked time is for assessments and final projects.
+3. **Engineering tools.** Development environments, CI and deployment
+   come from existing services (GitHub Actions, Codespaces or similar),
+   taught on, not rebuilt. Model and fleet tooling grows out of
+   Season 1 stage 6 and Season 3, not as a separate product.
+
+**Business model, to test:**
+
+- Free: introductory lessons and the browser lab in simulation.
+- Individuals: per-season purchase or subscription; a kit (or a parts
+  list) for Level B.
+- Institutions: licences with cohorts, an instructor dashboard,
+  assessments and usage reports; booked remote robots and workshops
+  fit here first.
+- Later: own hardware kits and dedicated institutional labs.
+
+**Before charging:** every model, dataset and hardware design used
+must allow commercial use. Check each against `THIRD_PARTY.md`, as
+was done when ruling out pi0.5 and GR00T, and add XLeRobot's terms
+before Season 2 is sold.

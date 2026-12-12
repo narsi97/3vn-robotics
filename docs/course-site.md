@@ -27,6 +27,12 @@ Every lesson has the same shape, so a student learns where to look:
 | stretch | `exercise` | a `task`, with an optional `hint` and `answer` |
 | going deeper | `read` | docs in `docs/`, linked by their rendered page |
 | try it in the lab | `lab` | optional: a `brief` and `tasks`, each a `do` the browser lab checks with a `check`; see [The lab](#the-lab) |
+| figures | `figures` | optional, shown under the reasoning: a file as an editor shows it (`code`), a folder as its explorer does (`tree`), or a screenshot (`image`); see [Figures](#figures) |
+
+From **when it goes wrong** to **stretch**, the page puts the parts in
+one rounded panel marked *Bonus*, under the lesson. They are worth
+reading but not needed to finish it, so the lesson's own path visibly
+ends at the checkpoint. **Going deeper** follows the panel.
 
 Plus `minutes`, so stage and course durations are **summed, never
 typed** — the same rule as the robot's inertia tensors.
@@ -35,6 +41,37 @@ The curriculum is DATA, in `course/*.yaml`. Adding a lesson is adding a
 block to a YAML file; the generator knows nothing about any particular
 lesson. That is the same reasoning that puts the robot's dimensions in
 YAML rather than in the xacro.
+
+### Figures
+
+A lesson's `figures:` are shown right after its reasoning, each with a
+`caption`. Three kinds:
+
+```yaml
+    figures:
+      - label: docker/Dockerfile (cut down)   # a file, as an editor shows it
+        code: |
+          FROM ros:jazzy-ros-base AS base
+        caption: ...
+      - caption: ...                          # folders, side by side
+        panes:
+          - label: "host: 3vn-robotics/"
+            tree: |
+              src/          @bind    the packages you edit
+                config/so101_follower.yaml
+      - image: gazebo-gui-so101.png           # a file in course/media/
+        alt: what the picture shows, for a screen reader
+        caption: ...
+```
+
+A `tree` has one entry a line, indented two spaces a level; a name
+ending in `/` is a folder. After two spaces, an optional `@tag` (`bind`,
+`volume`, `image`, `fetched`, `ignored`, `link`) becomes a coloured chip,
+and the rest of the line is a note. Only images a lesson names are copied
+into the site, from `course/media/` to the course's `media/`. The
+Gazebo screenshots there were taken from `make sim GUI=1`'s desktop, as
+the container's screen (`DISPLAY=:1`), with the camera placed through
+`gz service -s /gui/move_to/pose`.
 
 ### It is validated before it is rendered
 
