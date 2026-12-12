@@ -580,6 +580,67 @@ dl.terms dt { font: 600 17px/1.4 var(--serif); margin-top: 14px; }
 dl.terms dd { margin: 2px 0 0 0; color: var(--dim); font-size: 15px; }
 .stretch { border: 1px dashed color-mix(in srgb, var(--violet) 50%, var(--line));
            border-radius: 10px; padding: 12px 18px; }
+/* The bonus: "When it goes wrong" to "Stretch", in a panel of its own
+   under the lesson, so the lesson's own path visibly ends at its
+   checkpoint. */
+.bonus { margin: 52px 0 0; padding: 22px 26px 26px; border-radius: 22px;
+         background: color-mix(in srgb, var(--violet) 5%, var(--sunken));
+         border: 1px solid color-mix(in srgb, var(--violet) 22%, var(--line)); }
+.bonus-tag { display: inline-block; margin: 0; padding: 2px 12px; border-radius: 999px;
+             font: 600 11.5px/1.7 var(--mono); letter-spacing: .12em; text-transform: uppercase;
+             color: var(--violet); background: color-mix(in srgb, var(--violet) 12%, var(--panel));
+             border: 1px solid color-mix(in srgb, var(--violet) 30%, var(--line)); }
+.bonus-lede { margin: 8px 0 0; color: var(--dim); font-size: 14.5px; }
+.bonus > h2 { margin-top: 34px; }
+.bonus > .bonus-lede + h2 { margin-top: 20px; }
+@media (max-width: 600px) { .bonus { padding: 18px 16px 20px; border-radius: 18px; } }
+/* Figures: a file as an editor shows it, a folder as its explorer does,
+   or a screenshot. */
+.fig { margin: 26px 0; }
+.fig figcaption { color: var(--dim); font-size: 14px; margin-top: 8px; }
+.fig-shot img { display: block; width: 100%; height: auto; border-radius: 12px;
+                border: 1px solid var(--line); background: var(--sunken); }
+.fig .panes { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.fig .pane { border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+             background: var(--panel); min-width: 0; }
+.fig .pane.dark { background: var(--term); border-color: color-mix(in srgb, var(--term) 70%, var(--line)); }
+.fig .bar { display: flex; align-items: center; gap: 6px; padding: 8px 12px;
+            background: var(--sunken); border-bottom: 1px solid var(--line);
+            font: 12px/1.4 var(--mono); color: var(--dim); }
+.fig .pane.dark .bar { background: color-mix(in srgb, var(--term) 85%, #fff);
+                       border-color: transparent; color: color-mix(in srgb, var(--term-ink) 70%, transparent); }
+.fig .bar i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); flex: none; }
+.fig .pane.dark .bar i { background: color-mix(in srgb, var(--term-ink) 25%, transparent); }
+.fig .bar span { margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+pre.listing { margin: 0; border: 0; border-radius: 0; padding: 12px 14px 14px 0;
+              counter-reset: ln; }
+pre.listing code { font-size: 13px; line-height: 1.6; }
+pre.listing .ln { display: block; counter-increment: ln; padding-left: 3.4em; position: relative; min-height: 1.6em;
+                  white-space: pre; }
+pre.listing .ln::before { content: counter(ln); position: absolute; left: 0; width: 2.4em;
+                          text-align: right; color: color-mix(in srgb, var(--term-ink) 35%, transparent);
+                          user-select: none; }
+pre.listing .c { color: color-mix(in srgb, var(--term-ink) 52%, transparent); font-style: italic; }
+pre.listing .k { color: #7dd3fc; font-weight: 600; }
+ul.tree { list-style: none; margin: 0; padding: 8px 0 10px; font: 13px/1.5 var(--mono); }
+ul.tree li { position: relative; padding: 3px 12px 3px calc(34px + var(--d, 0) * 18px); }
+ul.tree li:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+ul.tree li::before { content: ""; position: absolute; top: 8px; left: calc(14px + var(--d, 0) * 18px);
+                     width: 13px; height: 11px; border-radius: 2px; }
+ul.tree li.dir::before { background: color-mix(in srgb, var(--warn) 55%, var(--panel));
+                         box-shadow: inset 0 2px 0 color-mix(in srgb, var(--warn) 75%, var(--panel)); }
+ul.tree li.file::before { width: 10px; height: 12px; top: 7px; margin-left: 1px;
+                          border: 1.5px solid color-mix(in srgb, var(--dim) 70%, transparent); }
+ul.tree .nm { color: var(--ink); overflow-wrap: anywhere; margin-right: 6px; }
+ul.tree li.dir > .nm { font-weight: 600; }
+ul.tree .tag { display: inline-block; font-size: 10.5px; line-height: 1.6; padding: 0 7px; border-radius: 999px;
+               border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+ul.tree .t-bind { color: var(--teal); border-color: color-mix(in srgb, var(--teal) 45%, var(--line)); }
+ul.tree .t-volume { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 45%, var(--line)); }
+ul.tree .t-image { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+ul.tree .t-ignored, ul.tree .t-fetched { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+ul.tree .t-link { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
+ul.tree .tnote { display: block; color: var(--dim); font: 12.5px/1.45 var(--sans); margin-top: 1px; }
 .pager { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 44px; }
 .pager a, .pager span { display: block; border: 1px solid var(--line); border-radius: 10px;
                         padding: 12px 16px; text-decoration: none; background: var(--panel);
@@ -1383,6 +1444,8 @@ def validate(stages, root, tags=None, meta=None, families=None):
         for name in lesson.get('read') or []:
             check_doc(lwhere, name)
 
+        errors.extend(check_figures(lwhere, lesson, root))
+
         for i, pit in enumerate(lesson.get('pitfalls') or [], 1):
             for part in ('symptom', 'cause', 'fix'):
                 if not pit.get(part):
@@ -1794,6 +1857,131 @@ def recommend(name, stages, picks=RELATED_PICKS):
 def code_block(text):
     """Render a shell snippet as a fenced block."""
     return render('```bash\n' + str(text).strip() + '\n```')
+
+
+#: Where a lesson's `figures:` images live, and where the site serves them
+#: from inside the course's folder.
+MEDIA_DIR = pathlib.Path('course') / 'media'
+MEDIA_URL = 'media/'
+
+#: A file tree's tags, `@name` after an entry: the words shown in its chip.
+#: An unknown tag is shown as written, with its hyphens as spaces.
+TREE_TAGS = {
+    'bind': 'bind mount', 'volume': 'named volume', 'image': 'in the image',
+    'ignored': 'git-ignored', 'fetched': 'fetched', 'link': 'symlink',
+}
+
+
+def tree_html(text):
+    """
+    Render a `tree:` as an editor's file explorer.
+
+    One entry a line, indented two spaces a level; a name ending in `/`
+    is a folder. After the name, two or more spaces, then an optional
+    `@tag` and an optional note:
+
+        src/            @bind    the packages you edit
+          config/so101_follower.yaml
+    """
+    rows = []
+    for raw in str(text).rstrip().splitlines():
+        if not raw.strip():
+            continue
+        depth = (len(raw) - len(raw.lstrip(' '))) // 2
+        name, *rest = re.split(r'\s{2,}', raw.strip(), maxsplit=1)
+        rest = rest[0] if rest else ''
+        tag = ''
+        if rest.startswith('@'):
+            tag, _, rest = rest[1:].partition(' ')
+        note = rest.strip()
+        kind = 'dir' if name.endswith('/') else 'file'
+        chip = (f'<span class="tag t-{esc(tag)}">{esc(TREE_TAGS.get(tag, tag.replace("-", " ")))}</span>'
+                if tag else '')
+        rows.append(f'<li class="{kind}" style="--d:{depth}"><span class="nm">{esc(name)}</span>'
+                    f'{chip}{f"<span class=tnote>{inline(note)}</span>" if note else ""}</li>')
+    return f'<ul class="tree">{"".join(rows)}</ul>'
+
+
+def listing_html(text):
+    """
+    Render a `code:` as an editor shows a file: numbered lines, comments
+    dimmed and each line's leading keyword (FROM, RUN, ...) marked.
+    """
+    lines = []
+    for line in str(text).rstrip('\n').splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith('#'):
+            body = f'<span class="c">{esc(line)}</span>'
+        else:
+            match = re.match(r'^(\s*)([A-Z][A-Z_]+)(\b.*)$', line)
+            body = (f'{esc(match.group(1))}<span class="k">{esc(match.group(2))}</span>'
+                    f'{esc(match.group(3))}' if match else esc(line))
+        lines.append(f'<span class="ln">{body}</span>')
+    # Block spans, so no newline between them: it would double every line.
+    return f'<pre class="listing"><code>{"".join(lines)}</code></pre>'
+
+
+def figure_panes(figure):
+    """A figure's panes: its `panes:` list, or the figure itself as one."""
+    return figure.get('panes') or [figure]
+
+
+def figures_html(item):
+    """
+    A lesson's `figures:`: a file as an editor shows it (`code`), a
+    folder as its explorer shows it (`tree`), or a screenshot (`image`,
+    a file in course/media/). Panes in one figure sit side by side.
+    """
+    out = []
+    for figure in item.get('figures') or []:
+        if figure.get('image'):
+            inner = (f'<img src="{MEDIA_URL}{esc(figure["image"])}" alt="{esc(figure["alt"])}" '
+                     f'loading="lazy" decoding="async">')
+            cls = 'fig fig-shot'
+        else:
+            panes = []
+            for pane in figure_panes(figure):
+                content = tree_html(pane['tree']) if pane.get('tree') else listing_html(pane['code'])
+                panes.append(f'<div class="pane{" dark" if pane.get("code") else ""}">'
+                             f'<div class="bar"><i></i><i></i><i></i>'
+                             f'<span>{esc(pane.get("label", ""))}</span></div>{content}</div>')
+            inner = f'<div class="panes">{"".join(panes)}</div>'
+            cls = 'fig fig-panes'
+        cap = f'<figcaption>{inline(figure["caption"])}</figcaption>' if figure.get('caption') else ''
+        out.append(f'<figure class="{cls}">{inner}{cap}</figure>')
+    return ''.join(out)
+
+
+def check_figures(where, item, root):
+    """What is wrong with an item's `figures:`, as a list of strings."""
+    errors = []
+    figures = item.get('figures')
+    if figures is None:
+        return errors
+    if not isinstance(figures, list):
+        return [f'{where}: `figures` must be a list']
+    for i, figure in enumerate(figures, 1):
+        at = f'{where} figure {i}'
+        if not isinstance(figure, dict):
+            errors.append(f'{at}: must be a mapping')
+            continue
+        if not figure.get('caption'):
+            errors.append(f'{at}: missing `caption`')
+        if figure.get('image'):
+            if not figure.get('alt'):
+                errors.append(f'{at}: an image needs `alt` text')
+            name = str(figure['image'])
+            if '/' in name or name.startswith('.'):
+                errors.append(f'{at}: `image` is a file name in {MEDIA_DIR}/, not a path')
+            elif not (root / MEDIA_DIR / name).is_file():
+                errors.append(f'{at}: {MEDIA_DIR}/{name} does not exist')
+            continue
+        for j, pane in enumerate(figure_panes(figure), 1):
+            if not isinstance(pane, dict) or bool(pane.get('tree')) == bool(pane.get('code')):
+                errors.append(f'{at} pane {j}: needs exactly one of `tree`, `code` or `image`')
+            elif not pane.get('label'):
+                errors.append(f'{at} pane {j}: missing `label`')
+    return errors
 
 
 def read_list(names):
@@ -2430,6 +2618,7 @@ def lesson_page(lesson, sequence, position, vocab, by_id, sim=None, shown=''):
                      + said(f'<a href="{tag_href(t)}">{esc(vocab[t]["label"])}</a>'
                             for t in touched) + '.</p>')
     parts.append(rewrite_links(render(lesson.get('body', ''))))
+    parts.append(figures_html(lesson))
     parts.extend(notes(lesson))
 
     # The lesson's simulation: its stage's scene, with its tasks if it has
@@ -2472,6 +2661,12 @@ def lesson_page(lesson, sequence, position, vocab, by_id, sim=None, shown=''):
     parts.append(f'<div class="check"><strong>Checkpoint:'
                  f'</strong> {inline(lesson["checkpoint"])}</div>')
 
+    # Everything from here to "Going deeper" is a bonus: worth reading,
+    # not needed to finish the lesson. It sits in a panel of its own,
+    # under the main content, so the lesson's own path ends at the
+    # checkpoint.
+    bonus_at = len(parts)
+
     if lesson.get('pitfalls'):
         parts.append('<h2>When it goes wrong</h2>')
         for pit in lesson['pitfalls']:
@@ -2506,6 +2701,17 @@ def lesson_page(lesson, sequence, position, vocab, by_id, sim=None, shown=''):
             parts.append(f'<details><summary>One way to do it</summary><div>'
                          f'{rewrite_links(render(exercise["answer"]))}</div></details>')
         parts.append('</div>')
+
+    if len(parts) > bonus_at:
+        has = [words for key, words in (('pitfalls', 'what goes wrong'),
+                                        ('concepts', 'the terms'),
+                                        ('quiz', 'a self-check'),
+                                        ('exercise', 'a stretch')) if lesson.get(key)]
+        listed = has[0] if len(has) == 1 else ', '.join(has[:-1]) + ' and ' + has[-1]
+        parts.insert(bonus_at, '<section class="bonus" aria-label="Bonus">'
+                     '<p class="bonus-tag">Bonus</p><p class="bonus-lede">Not needed to '
+                     f'finish the lesson: {listed}.</p>')
+        parts.append('</section>')
 
     if lesson.get('read'):
         parts.append('<h2>Going deeper</h2>' + read_list(lesson['read']))
@@ -3306,6 +3512,12 @@ def build(root, out, stages, meta, tags):
         target = folder / script
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SCRIPTS_DIR / script, target)
+    # The screenshots lessons show: only those a lesson names.
+    images = {fig['image'] for stage in stages for le in stage['lessons']
+              for fig in le.get('figures') or [] if fig.get('image')}
+    for name in sorted(images):
+        (folder / MEDIA_URL).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / MEDIA_DIR / name, folder / MEDIA_URL / name)
     return len(list(out.rglob('*.html')))
 
 

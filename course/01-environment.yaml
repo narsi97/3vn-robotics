@@ -57,6 +57,62 @@ lessons:
       **Reading the output.** Read the `doctor` output even when every check
       passes. The list of checks doubles as a list of the usual failure
       modes.
+
+      **The file itself.** Below is `docker/Dockerfile` cut down to its
+      shape. Each `FROM ... AS` starts a stage that builds on the one
+      before, so the robot's image, CI's and yours share their lower
+      layers and differ only at the top. Read it top to bottom: what
+      each stage adds is what that audience needs and the one below
+      does not.
+    figures:
+      - label: docker/Dockerfile (cut down)
+        code: |
+          # One file, several stages. `make setup` builds the `dev` one.
+          ARG ROS_DISTRO=jazzy
+
+          # base: what the ROBOT needs. ROS 2, ros2_control, no simulator.
+          FROM ros:${ROS_DISTRO}-ros-base AS base
+          ARG ROS_DISTRO
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+                ros-${ROS_DISTRO}-ros2-control \
+                ros-${ROS_DISTRO}-ros2-controllers \
+                ros-${ROS_DISTRO}-xacro \
+                ros-${ROS_DISTRO}-robot-state-publisher \
+           && rm -rf /var/lib/apt/lists/*
+
+          # simdeps: + Gazebo Harmonic. Only what simulates needs it.
+          FROM base AS simdeps
+          ARG ROS_DISTRO
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+                ros-${ROS_DISTRO}-ros-gz \
+                ros-${ROS_DISTRO}-gz-ros2-control \
+           && rm -rf /var/lib/apt/lists/*
+
+          # ci: + test tools and software OpenGL. What CI runs.
+          FROM simdeps AS ci
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+                python3-pytest libgl1-mesa-dri \
+           && rm -rf /var/lib/apt/lists/*
+          ENV LIBGL_ALWAYS_SOFTWARE=1
+          WORKDIR /ws
+          COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+          ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+
+          # dev: + RViz and a desktop in the browser. What you run.
+          FROM ci AS dev
+          ARG ROS_DISTRO
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+                ros-${ROS_DISTRO}-rviz2 \
+                xvfb x11vnc novnc supervisor \
+           && rm -rf /var/lib/apt/lists/*
+          USER 10001
+          # No COPY of src/: it is mounted at run time (next lesson).
+        caption: >-
+          The real file, 268 lines, adds comments, a `cad` stage between
+          `ci` and `dev`, and the `builder` and `runtime` stages that make
+          the image shipped to a robot, which starts from `base` and so
+          never contains Gazebo. Notice what is absent: no `--platform`,
+          and no copy of your source.
     lab:
       brief: >-
         The arm on this page is drawn from the same SO-101 description
@@ -211,6 +267,49 @@ lessons:
       **Discovery range.** ROS 2 discovers other nodes automatically across
       the network, so two developers on one Wi-Fi network can silently join
       each other's ROS graph. The container limits discovery to itself.
+
+      **Seen from both sides.** On the left, the checkout as your editor's
+      explorer shows it; on the right, the container's `/ws` as
+      `make shell` sees it. `src/` is the same folder in both. `build/`,
+      `install/` and `log/` exist only on the right.
+    figures:
+      - caption: >-
+          The same project from the host and from inside the container.
+          A bind mount is one folder seen from both sides; a named volume
+          lives in Docker's own storage and never appears in the checkout.
+          Under `install/`, each installed config is a symlink back into
+          `src/`, which is why editing one needs no rebuild.
+        panes:
+          - label: "host: 3vn-robotics/"
+            tree: |
+              3vn-robotics/
+                docker/                @image   Dockerfile, compose.yml, entrypoint.sh: change one and the image rebuilds
+                src/                   @bind    the ROS packages you edit
+                  threevn_robot_description/
+                    config/
+                      so101_follower.yaml
+                    launch/
+                    urdf/
+                  threevn_sim/
+                  threevn_bringup/
+                scripts/               @bind    mounted read-only
+                vendor/                @fetched `make so101-fetch` puts the arm here; git ignores it
+                datasets/              @ignored recordings, kept out of git
+                Makefile
+          - label: "container: /ws/"
+            tree: |
+              /ws/
+                src/                   @bind    the same files as on the left
+                  threevn_robot_description/
+                    config/
+                      so101_follower.yaml
+                build/                 @volume  colcon's intermediate files
+                install/               @volume  what ROS runs from
+                  threevn_robot_description/
+                    share/…/so101_follower.yaml  @link  points back into `/ws/src/`
+                log/                   @volume  build and test logs
+                scripts/               @bind
+                vendor/                @bind
     lab:
       brief: >-
         The named poses under the joints panel come from the profile,
@@ -550,6 +649,16 @@ lessons:
 
       Every later part of the course — Gazebo, a simulated servo bus, the
       real arm — plugs into this seam as a substitute implementation.
+    figures:
+      - image: gazebo-so101-gz-backend.png
+        alt: >-
+          The yellow SO-101 arm in Gazebo, bent forward over a grey
+          ground plane with its gripper open.
+        caption: >-
+          The `gz` implementation: the SO-101 in Gazebo, sent to this pose
+          by a goal to `arm_controller`, the same controller and the same
+          action `mock` and `feetech` answer. Taken with `make sim GUI=1`;
+          the simulation below is a kinematic stand-in for all three.
     lab:
       # The repository's code behind this lesson, in the Code tab.
       code: [pose]

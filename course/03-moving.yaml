@@ -61,6 +61,20 @@ lessons:
       the previous one. On a busy machine a controller can still miss its
       activation window; the first pitfall below is the most common
       failure in this stage.
+    figures:
+      - image: gazebo-gui-so101.png
+        alt: >-
+          Gazebo's window: the yellow SO-101 arm on a grey ground plane on
+          the left; on the right the world's properties (physics engine
+          dartsim, world empty_bench) and the entity tree listing
+          ground_plane, sun and so101_follower.
+        caption: >-
+          What headless skips: Gazebo's own window, here added with
+          `make sim GUI=1` and drawn on the CPU. The entity tree lists
+          `so101_follower`, spawned into the `empty_bench` world, and the
+          arm holds a pose sent through `arm_controller`. The real-time
+          factor in the corner read about 20%: physics and rendering
+          sharing the CPU, the slow motion this lesson describes.
     lab:
       brief: >-
         RViz draws the arm at the joint positions published by
