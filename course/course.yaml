@@ -60,3 +60,4 @@ robot:
   read:
     - so101.md
     - so101-spike.md
+    - for-small-businesses.md
