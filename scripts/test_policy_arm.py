@@ -34,6 +34,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import pick_place as pp  # noqa: E402
 import policy_arm as pa  # noqa: E402
+import so101_bus as sb  # noqa: E402
 import test_pick_place as tpp  # noqa: E402
 
 NAMES = tpp.NAMES
@@ -237,7 +238,7 @@ class Running(unittest.TestCase):
             pa.mode_watch(rig.arm, args)
         self.assertGreater(model.calls, 100)
         kinds = {p[4] for _, p in rig.bus.packets}
-        self.assertLessEqual(kinds, {tpp.si.READ, pp.SYNC_READ}, 'watch sent something other than reads')
+        self.assertLessEqual(kinds, {tpp.si.READ, sb.SYNC_READ}, 'watch sent something other than reads')
 
     def test_run_needs_go(self):
         rig = Rig(self, answers=[(r'Type go', 'no')])

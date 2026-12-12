@@ -74,7 +74,8 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
-import pick_place as pp  # noqa: E402  (Arm, Camera's opener, say, ask, the safety limits)
+import pick_place as pp  # noqa: E402  (Arm, the prompts, check, show_state, arm_with_go)
+import so101_bus as bus  # noqa: E402  (the bus, the speed cap and every stop)
 
 DATASETS = ROOT / 'datasets/policy'
 USER_LIMITS = DATASETS / 'limits.yaml'
@@ -98,7 +99,7 @@ _log = None
 
 
 def say(text=''):
-    pp.say(text)
+    bus.say(text)
 
 
 def stamp():
@@ -161,7 +162,7 @@ def joint_limits(arm, profile, user):
     for part, spec in (profile.get('fitted') or {}).items():
         for n, ends in ((spec.get('measured') or {}).get('stops') or {}).items():
             if n in out:
-                narrow(n, ends[0] + pp.SETUP_MARGIN, ends[1] - pp.SETUP_MARGIN, f'{part} stop')
+                narrow(n, ends[0] + bus.SETUP_MARGIN, ends[1] - bus.SETUP_MARGIN, f'{part} stop')
     for n, (lo, hi) in user.items():
         if n not in out:
             raise ValueError(f'{USER_LIMITS.name}: no joint called {n} (joints: {", ".join(out)})')
@@ -202,7 +203,7 @@ class LatestFrame:
 
     @classmethod
     def open(cls, index):
-        camera_host = pp._load('camera_host', ROOT / 'scripts/camera_host.py')
+        camera_host = bus.load('camera_host', ROOT / 'scripts/camera_host.py')
         return cls(camera_host.open_camera(index, 640, 480, autofocus=True))
 
     def _loop(self):
@@ -515,8 +516,11 @@ class Driver:
         self.floor = floor_m
         self.goal = dict(arm.goal) if live else arm.positions()
         self.clipped, self.floored, self.ticks = set(), 0, 0
-        self.loaded_since, self.sagging = {}, 0
-        self.peak_lag = 0.0
+        self.watch = bus.Watch(arm)
+
+    @property
+    def peak_lag(self):
+        return self.watch.peak_lag
 
     def target(self, wanted):
         """Where the arm is sent this tick, from where the model wants it."""
@@ -546,35 +550,8 @@ class Driver:
         return goal
 
     def check(self, states):
-        """pick_place's in-move checks on one reading; holds and raises on trouble."""
-        arm, now = self.arm, time.monotonic()
-        for n in arm.arm_joints:
-            lag = abs(arm.to_rad(n, states[n]['count']) - self.goal[n])
-            self.peak_lag = max(self.peak_lag, lag)
-            if lag > pp.TRACK_LIMIT:
-                arm.hold(states)
-                raise RuntimeError(f'{n} fell {math.degrees(lag):.0f} deg behind its goal: '
-                                   'blocked or overloaded. Holding where it is.')
-            if states[n]['load'] >= pp.LOAD_STOP:
-                self.loaded_since.setdefault(n, now)
-                if now - self.loaded_since[n] >= pp.LOAD_FOR:
-                    arm.hold(states)
-                    raise RuntimeError(f'{n} at {states[n]["load"]:.0%} load for {pp.LOAD_FOR} s: '
-                                       'stalled. Holding where it is.')
-            else:
-                self.loaded_since.pop(n, None)
-        volts = min(s['volts'] for s in states.values())
-        self.sagging = self.sagging + 1 if volts < arm.volts0 * (1 - arm.watch['supply_sag']) else 0
-        if self.sagging >= 2:
-            arm.hold(states)
-            raise RuntimeError(f'supply down to {volts:.1f} V from {arm.volts0:.1f} V. Holding where it is.')
-        try:
-            if any(s['temp'] >= arm.watch['temperature_c'] or s['error'] & pp.ERROR_BITS & ~arm.error0.get(n, 0)
-                   for n, s in states.items()):
-                arm.health(states)
-        except RuntimeError as exc:
-            arm.hold(states)
-            raise RuntimeError(f'{exc}. Holding where it is.') from exc
+        """pick_place's in-move checks on one reading (so101_bus.Watch); holds and raises on trouble."""
+        self.watch.check(states, self.goal)
 
 
 def drive(arm, model, camera, args, live):
@@ -607,7 +584,7 @@ def drive(arm, model, camera, args, live):
         delay = t0 + k / args.fps - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        elif delay < -pp.LATE_STOP and live:
+        elif delay < -bus.LATE_STOP and live:
             # A late tick only slows the arm (each tick moves at most speed/fps),
             # but a loop this late is not watching the arm: stop.
             arm.hold()
@@ -652,8 +629,8 @@ def mode_watch(arm, args):
 
 
 def mode_run(arm, args):
-    if args.speed > pp.SPEED:
-        sys.exit(f'--speed {args.speed} is over pick_place\'s {pp.SPEED} rad/s cap')
+    if args.speed > bus.SPEED:
+        sys.exit(f'--speed {args.speed} is over pick_place\'s {bus.SPEED} rad/s cap')
     model = load_model(args)
     camera = LatestFrame.open(args.camera)
     try:
@@ -722,18 +699,12 @@ def main(argv=None):
 
     DATASETS.mkdir(parents=True, exist_ok=True)
     _log = LOG_PATH.open('a')
-    pp._log = _log
+    bus._log = _log
     say(f'\n===== {stamp()}  policy_arm {args.mode}')
     if args.mode == 'train':
         return mode_train(args)
 
-    port = args.port
-    if not port:
-        found = sorted(pathlib.Path('/dev').glob('cu.usbmodem*'))
-        if len(found) != 1:
-            sys.exit(f'Give the serial port: found {[str(f) for f in found] or "none"}. '
-                     'Is the arm plugged in and powered?')
-        port = str(found[0])
+    port = args.port or bus.find_port()
     arm = pp.Arm(port)
     say(f'  arm on {port}')
     try:
