@@ -289,19 +289,14 @@ class Motion(unittest.TestCase):
 
 class Port(unittest.TestCase):
 
-    @staticmethod
-    def dev(*names):
-        found = [pathlib.Path('/dev') / n for n in names]
-        return types.SimpleNamespace(Path=lambda _where: types.SimpleNamespace(
-            glob=lambda pattern: iter(found)))
-
     def test_find_port_takes_the_only_one(self):
-        with mock.patch.object(sb, 'pathlib', self.dev('cu.usbmodem1')):
-            self.assertEqual(sb.find_port(), '/dev/cu.usbmodem1')
+        for name in ('/dev/cu.usbmodem1', '/dev/ttyACM0', '/dev/ttyUSB0', 'COM3'):
+            with mock.patch.object(sb.servo_ids, 'find_ports', return_value=[name]):
+                self.assertEqual(sb.find_port(), name)
 
     def test_find_port_refuses_none_or_two(self):
-        for names in ((), ('cu.usbmodem1', 'cu.usbmodem2')):
-            with mock.patch.object(sb, 'pathlib', self.dev(*names)), \
+        for names in ([], ['/dev/ttyACM0', '/dev/ttyACM1']):
+            with mock.patch.object(sb.servo_ids, 'find_ports', return_value=names), \
                     self.assertRaises(SystemExit) as ctx:
                 sb.find_port()
             self.assertIn('Is the arm plugged in', str(ctx.exception.code))
