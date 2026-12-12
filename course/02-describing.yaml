@@ -90,7 +90,7 @@ lessons:
         nothing to install. Predict each motion before making it; every
         slider stops at its joint's limit.
       tasks:
-        - do: Turn on **Frames**, or press `f`. Each joint's own axes appear; its axis is the blue one, z.
+        - do: Press `f` to turn on the frames. Each joint's own axes appear; its axis is the blue one, z.
           check: {view: frames}
         - do: Predict which way a positive `shoulder_pan` swings the arm. Then drag it to its upper limit.
           hint: Look at where its blue axis points before you drag.
@@ -413,7 +413,7 @@ lessons:
           check: {view: tf}
         - do: Roll the wrist past +90°. The tool frame turns with the gripper link, because a fixed joint gives it no motion of its own.
           check: {joint: wrist_roll, above: 1.5708}
-        - do: Turn on **Frames** and find the tool frame's axes at the tip of the fixed jaw. That is all it is.
+        - do: Press `f` for the frames and find the tool frame's axes at the tip of the fixed jaw. That is all it is.
           check: {view: frames}
         - do: Switch the inspector to **/joint_states**. `effort` is empty; here nothing has mass to push against.
           check: {view: states}
@@ -579,7 +579,7 @@ lessons:
         - do: Reach out and down. Put the tool 25 cm or more in front of the base along x, and within 5 cm of the bench.
           hint: '`shoulder_lift` leans the arm forward; `elbow_flex` and `wrist_flex` bring the tip down.'
           check: {tool: {x_above: 0.25, z_below: 0.05}}
-        - do: Turn on **Frames** and find the tool frame's axes at the tip of the fixed jaw.
+        - do: Press `f` for the frames and find the tool frame's axes at the tip of the fixed jaw.
           check: {view: frames}
     steps:
       - do: Start the viewer, and open **http://localhost:8106/vnc.html**.

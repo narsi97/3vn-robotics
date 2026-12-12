@@ -438,8 +438,8 @@ lessons:
     lab:
       brief: >-
         A fixed overhead camera looks straight down at the bench; its
-        picture is inset in the view and its frustum is drawn. Move the jaw
-        through it and compare the picture with what **tf** reports. The page
+        picture is inset in the view (**Top view**, under **Show**). Move the
+        jaw through it and compare the picture with what **tf** reports. The page
         is kinematic, a drawing of the arm with no physics and no rendered
         sensor; turning a real rendered picture into metres, and measuring
         the error, is the Gazebo half below.

@@ -651,7 +651,7 @@ lessons:
       profile, not the arm or the map: a new measurement counts once it is
       copied in. The lab draws the
       clamp, faint where it is below the bench top, and while it is on, its
-      stops are the base's limits. The **Clamp** button takes it off.
+      stops are the base's limits. Untick **Clamp** under **Show** to take it off.
 
       **Where it sits is fitted.** The first map's stops were not
       symmetric: −99° one way, +70° the other. In the lab, a square clamp
@@ -769,8 +769,8 @@ lessons:
           check: {joint: shoulder_pan, at: upper}
         - do: Now the other way. The real arm stopped at −84.5°, and the lab's stop is within 3° of it.
           check: {joint: shoulder_pan, at: lower}
-        - do: Take the clamp off with the **Clamp** button and turn the base past −105°. The description allows it; the clamped arm does not.
-          hint: The **Clamp** button is in the tool bar, beside **View**. The base's row under **Joints** strikes the clamp's range through while it is off.
+        - do: Take the clamp off (untick **Clamp** under **Show**) and turn the base past −105°. The description allows it; the clamped arm does not.
+          hint: In the tool bar, **Show** opens a menu, and **Clamp** is in it. The base's row under **Joints** strikes the clamp's range through while it is off.
           check: {joint: shoulder_pan, below: -1.84}
   - id: roll-back-with-a-pull
     title: Image deployment and pull-based rollback

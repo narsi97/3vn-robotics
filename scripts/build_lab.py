@@ -1702,6 +1702,32 @@ span.jname { cursor: default; }
 .lab-dock.folded .dock-fold svg + svg, .lab-dock.folded .dock-fold span { display: inline; }
 .lab-dock.folded .dock-fold svg:first-child { display: none; }
 .lab.dock-folded .lab-status { bottom: 62px; }
+/* A menu in the bar (Show, Hardware): its button, and the popover it opens.
+   The popover is in the top layer, so neither the bar's scrolling nor its
+   transform clips it; lab.js sets where it sits. */
+.lab-dock .dock-menu svg + svg { width: 12px; height: 12px; margin-left: -3px; opacity: .7; }
+.lab-dock .dock-menu[aria-expanded="true"] { color: var(--ink); background: var(--sunken); }
+.lab-dock .dock-menu.on { color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+.lab-dock .dock-pop { position: fixed; inset: auto; margin: 0; padding: 5px; min-width: 190px;
+                      flex-direction: column; gap: 2px; color: var(--ink);
+                      background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+                      box-shadow: 0 12px 34px rgba(0, 0, 0, .22); }
+.lab-dock .dock-pop:popover-open { display: flex; }
+.lab-dock .dock-pop button { width: 100%; justify-content: flex-start; height: 36px; padding: 0 10px; }
+.lab-dock .dock-pop button > span { flex: 1; text-align: left; }
+.lab-dock .dock-pop button[aria-pressed="true"] { background: none; box-shadow: none; }
+.lab-dock .dock-pop button:hover { background: var(--sunken); }
+.lab-dock .dock-pop kbd { font: 600 10.5px/1 var(--mono); color: var(--dim); border: 1px solid var(--line);
+                          border-radius: 4px; padding: 2px 5px; }
+/* A switch shows its state as a tick box; a button that opens a panel or
+   resets the view has none. */
+.lab-dock .dock-pop button[aria-pressed]::after { content: ''; width: 15px; height: 15px; flex: none;
+  border: 1.5px solid var(--line); border-radius: 4px; box-sizing: border-box; }
+.lab-dock .dock-pop button[aria-pressed="true"]::after { border-color: var(--accent); background: var(--accent)
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.5l2.5 2.5L12 5.5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+  center / 100% no-repeat; }
+.lab-dock .dock-pop button[data-toggle]::after { display: none; }
+.lab-dock .dock-pop button[data-toggle][aria-pressed="true"] { background: var(--sunken); }
 .lab-status { position: absolute; left: 50%; transform: translateX(-50%); bottom: 66px; z-index: 2;
               width: max-content; max-width: calc(100% - 2 * 368px); text-align: center;
               font: 11.5px/1.5 var(--mono); color: var(--dim); background: color-mix(in srgb, var(--panel) 70%, transparent);
@@ -1745,6 +1771,7 @@ span.jname { cursor: default; }
   .lab-dock { gap: 1px; padding: 4px; }
   .lab-dock button { min-width: 34px; padding: 0 5px; }
   .lab-dock .sep { margin: 6px 1px; }
+  .lab-dock .dock-menu svg + svg { display: none; }
 }
 @media (max-width: 420px) {
   .lab-dock button { min-width: 32px; padding: 0 4px; }
@@ -1948,6 +1975,8 @@ pre.code .ln { color: #6b7690; display: inline-block; min-width: 3.2em; user-sel
 @media (max-width: 899px) { #lab:not(.inline) .game-hud { top: 48px; bottom: auto; max-width: calc(100% - 20px); } }
 #lab.inline .lab-hint { left: 10px; right: auto; }
 @media (max-width: 480px) { #lab.inline .lab-dock button span { display: none; } }
+/* A menu's items keep their names however narrow the bar is. */
+#lab .lab-dock .dock-pop button span { display: inline; }
 #lab.inline .lab-col .panel + .panel, #lab.inline .lab-col.right { border-top: 1px solid var(--line); }
 /* A front page's simulation with room to spare: the view on the left, and
    the prompt, the tool bar and the open panel in a column on its right,
@@ -2008,7 +2037,6 @@ ICONS = {
     'tasks': '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>',
     'joints': '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
     'inspect': '<path d="M4 5h16v14H4z"/><path d="M7 9l3 3-3 3M12 15h5"/>',
-    'frames': '<path d="M5 19V5M5 19h14M5 19l9-6"/>',
     'rec': '<circle cx="12" cy="12" r="6"/>',
     'play': '<path d="M8 5l11 7-11 7z"/>',
     'view': '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/>',
@@ -2022,12 +2050,20 @@ ICONS = {
     'fold': '<path d="M6 9l6 6 6-6"/>',
     'tools': '<path d="M4 7h16M4 12h16M4 17h16"/>',
     'code': '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
-    'keys': '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
     'arm': '<path d="M9 3v6M15 3v6M7 9h10v3a5 5 0 0 1-10 0z"/><path d="M12 17v4"/>',
     'leader': '<path d="M5 20h5M7.5 20v-6l5-5 4 2"/><circle cx="7.5" cy="14" r="1.6"/>'
               '<circle cx="12.5" cy="9" r="1.6"/><path d="M16.5 11l2.5-2.5"/>',
     'game': '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14 14h-4l-1.6 1.8A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="13.5" r=".6"/>',
     'clamp': '<path d="M18 5H7v14h5"/><path d="M18 5v4M15 13v7M12 13h6"/>',
+    # Reach: an arc swept from a pivot, as the arm sweeps its workspace.
+    'reach': '<path d="M5 19a14 14 0 0 1 14-14"/><path d="M5 19l9.5-9.5"/><circle cx="5" cy="19" r="1.6"/>',
+    # The Show menu: what the 3D view shows, in layers.
+    'layers': '<path d="M12 4l9 4.5-9 4.5-9-4.5z"/><path d="M3 13l9 4.5 9-4.5"/>',
+    # The Hardware menu: a chip, for the real things on a cable.
+    'chip': '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 7V4M14 7V4M10 20v-3M14 20v-3'
+            'M7 10H4M7 14H4M20 10h-3M20 14h-3"/>',
+    # A menu opens upward, out of the bar at the foot of the view.
+    'caret': '<path d="M8 14l4-4 4 4"/>',
 }
 
 
@@ -2040,6 +2076,26 @@ def fitted_shown(model, have):
 def icon(name):
     """One of the dock's icons as inline SVG."""
     return f'<svg viewBox="0 0 24 24" aria-hidden="true">{ICONS[name]}</svg>'
+
+
+def key_hint(key):
+    """A menu item's keyboard shortcut, shown beside its name."""
+    return f'<kbd aria-hidden="true">{key}</kbd>'
+
+
+def dock_menu(key, label, icon_name, title, items):
+    """A dock button that opens a small menu of other dock buttons.
+
+    The menu is a popover, so it opens above the bar however the bar is
+    clipped; lab.js places it next to its button. The items keep their
+    own data- attributes, so they work exactly as they did in the bar.
+    """
+    pop = f'dock-{key}'
+    return (f'<button class="dock-menu" popovertarget="{pop}" aria-expanded="false" '
+            f'aria-label="{label}" title="{title}">{icon(icon_name)}<span>{label}</span>'
+            f'{icon("caret")}</button>'
+            f'<div class="dock-pop" id="{pop}" popover role="group" aria-label="{label}">'
+            + ''.join(items) + '</div>')
 
 
 def _deg(radians):
@@ -2137,6 +2193,7 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                 '<span><kbd>Space</kbd> grip</span>'
                 '<span><kbd>Shift</kbd> fast</span>'
                 '<span><kbd>H</kbd> home</span>'
+                '<span><kbd>K</kbd> hide or show this guide and the frames</span>'
                 '<span><kbd>G</kbd> back to <code>make drive</code> keys</span>'
                 '</div>')
     parts.append('</div>')
@@ -2158,35 +2215,43 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
         if code_ids:
             buttons.append(f'<button data-toggle="p-code" aria-pressed="false" aria-label="Code">'
                            f'{icon("code")}<span>Code</span></button>')
+        # The real hardware: the Lab page's panels for a real arm, a leader
+        # arm and a real camera. Most visits use none of them, so with more
+        # than one they share a menu at the end of the bar.
+        hardware = []
         if real_arm:
-            buttons.append(f'<button data-toggle="p-arm" aria-pressed="false" aria-label="Real arm" '
-                           f'title="Connect a real {esc(robot['name'])} over USB">{icon("arm")}<span>Arm</span></button>')
-            buttons.append(f'<button data-toggle="p-leader" aria-pressed="false" aria-label="Leader arm" '
-                           f'title="Connect a leader arm: the sim, and an armed follower, copy it">'
-                           f'{icon("leader")}<span>Leader</span></button>')
+            hardware.append(f'<button data-toggle="p-arm" aria-pressed="false" aria-label="Real arm" '
+                            f'title="Connect a real {esc(robot['name'])} over USB">{icon("arm")}'
+                            f'<span>Real arm</span></button>')
+            hardware.append(f'<button data-toggle="p-leader" aria-pressed="false" aria-label="Leader arm" '
+                            f'title="Connect a leader arm: the sim, and an armed follower, copy it">'
+                            f'{icon("leader")}<span>Leader arm</span></button>')
         if real_camera:
-            buttons.append('<button data-toggle="p-webcam" aria-pressed="false" aria-label="Real camera" '
-                           'title="A real camera\'s picture: your laptop\'s, a phone\'s or a webcam">'
-                           f'{icon("webcam")}<span>Real cam</span></button>')
+            hardware.append('<button data-toggle="p-webcam" aria-pressed="false" aria-label="Real camera" '
+                            'title="A real camera\'s picture: your laptop\'s, a phone\'s or a webcam">'
+                            f'{icon("webcam")}<span>Real camera</span></button>')
         tools = []
         if 'teleop' in have:
             tools.append(f'<button data-game aria-pressed="false" aria-label="Game mode" '
                          f'title="Game mode: hold keys to move (G)">{icon("game")}<span>Game</span></button>')
-            tools.append(f'<button data-keycard aria-pressed="true" hidden aria-label="Key guide on the floor" '
-                         f'title="Show or hide the key guide on the floor (K)">{icon("keys")}<span>Keys</span></button>')
-        if 'frames' in have:
-            tools.append(f'<button data-frames aria-pressed="false" aria-label="Frames" '
-                         f'title="Joint frames (F)">{icon("frames")}<span>Frames</span></button>')
+        # What the view shows: where the arm can reach, the top view, any
+        # fitted part, and putting the camera back, in the Show menu. (The
+        # key guide and the frames are the floor card's own eye, in game
+        # mode, and F.)
+        show = [f'<button data-reach aria-pressed="false" aria-label="Reach" '
+                f'title="Where the tool can reach, within the joints\' limits as they are now">'
+                f'{icon("reach")}<span>Reach</span></button>']
         if 'camera' in have:
-            tools.append(f'<button data-camera aria-pressed="{str(inline_mode).lower()}" aria-label="Camera view" '
-                         f'title="The overhead camera\'s picture">{icon("camera")}<span>Camera</span></button>')
+            show.append(f'<button data-camera aria-pressed="{str(inline_mode).lower()}" aria-label="Top view" '
+                        f'title="The overhead camera\'s picture">{icon("camera")}<span>Top view</span></button>')
         for name, part in fitted_shown(model, have).items():
-            tools.append(f'<button data-fitted="{esc(name)}" aria-pressed="true" '
-                         f'aria-label="{esc(part["title"])}" title="{esc(part["title"])}: '
-                         f'on the arm, or taken off">{icon(name)}<span>{esc(name.capitalize())}</span>'
-                         f'</button>')
-        tools.append(f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">'
-                     f'{icon("view")}<span>View</span></button>')
+            show.append(f'<button data-fitted="{esc(name)}" aria-pressed="true" '
+                        f'aria-label="{esc(name.capitalize())}" title="{esc(part["title"])}: '
+                        f'on the arm, or taken off">{icon(name)}<span>{esc(name.capitalize())}</span>'
+                        f'</button>')
+        view = (f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">'
+                f'{icon("view")}<span>Reset view</span>{key_hint("V")}</button>')
+        tools.append(dock_menu('show', 'Show', 'layers', 'What the 3D view shows', show + [view]))
         rec = []
         if 'record' in have:
             rec = [f'<button class="rec" data-record aria-pressed="false" aria-label="Record" '
@@ -2201,9 +2266,14 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                 f'<i class="sep"></i><button class="dock-fold" data-fold aria-expanded="true" '
                 f'aria-label="Hide the tool bar" title="Hide the tool bar">{icon("fold")}'
                 f'{icon("tools")}<span>Tools</span></button>')
+        if len(hardware) > 1:
+            hardware = [dock_menu('hardware', 'Hardware', 'chip',
+                                  'A real arm, a leader arm or a real camera', hardware)]
         parts.append('<nav class="lab-dock js-only" aria-label="Lab tools">' + ''.join(buttons)
                      + '<i class="sep"></i>' + ''.join(tools)
-                     + ('<i class="sep"></i>' + ''.join(rec) if rec else '') + fold + '</nav>')
+                     + ('<i class="sep"></i>' + ''.join(rec) if rec else '')
+                     + ('<i class="sep"></i>' + ''.join(hardware) if hardware else '')
+                     + fold + '</nav>')
 
     # Left: the task, the scene, or the list of lessons that have tasks.
     parts.append('<div class="lab-col left">')

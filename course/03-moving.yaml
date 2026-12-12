@@ -191,7 +191,7 @@ lessons:
         - do: Predict which way `y` goes, then swing `shoulder_pan` positive until the translation's `y` is below -0.1 m.
           hint: Positive `shoulder_pan` turns the arm to its right, which is negative y.
           check: {view: tf, tool: {y_below: -0.1}}
-        - do: Press `f` (or **Frames**) to draw each joint's own frame. In Foxglove these come from `/tf`, not from a framebuffer.
+        - do: Press `f` to draw each joint's own frame. In Foxglove these come from `/tf`, not from a framebuffer.
           check: {view: frames}
     steps:
       - do: With `make play` running, use the browser view first.

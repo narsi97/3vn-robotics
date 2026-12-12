@@ -66,13 +66,19 @@ if (!INLINE && window.matchMedia('(max-width: 899px)').matches) {
 }
 
 // No Web Serial on a narrow screen (a phone, or Safari or Firefox): the
-// Arm and Leader panels could only say so, and their buttons would push
-// the toolbar's last tools off the edge. On a computer they stay, to say
-// which browser to use.
+// Arm and Leader panels could only say so, so the Hardware menu leaves
+// them out. On a computer they stay, to say which browser to use.
 if (!INLINE && !('serial' in navigator) && window.matchMedia('(max-width: 899px)').matches) {
   for (const id of ['p-arm', 'p-leader']) {
     const b = document.querySelector(`[data-toggle="${id}"]`);
     if (b) b.hidden = true;
+  }
+}
+// A menu in the tool bar with nothing left in it goes too.
+for (const pop of document.querySelectorAll('.lab-dock .dock-pop')) {
+  if (![...pop.querySelectorAll('button')].some((b) => !b.hidden)) {
+    const opener = document.querySelector(`[popovertarget="${pop.id}"]`);
+    if (opener) opener.hidden = true;
   }
 }
 
@@ -318,6 +324,20 @@ async function main() {
   tool.add(toolAxes);
   frames.push(toolAxes);
   for (const f of frames) f.visible = false;
+  // Whether the frames are drawn. In game mode the eye on the floor card
+  // decides, along with the card itself; outside it, F does.
+  let framesOn = false;
+  let game = false;
+  let cardShown = true;
+  const framesShown = () => has('frames') && (game ? cardShown : framesOn);
+  function showFrames() {
+    for (const f of frames) f.visible = framesShown();
+    dirty = true;
+  }
+  // The reach volume (Show > Reach): whether it is drawn, and whether the
+  // limits have changed since it was last built.
+  let reachOn = false;
+  let reachStale = true;
   robot.add(links[model.root]);
 
   const ARM = model.arm.joints;
@@ -472,6 +492,9 @@ async function main() {
       if (lo !== null) J[n].lower = Math.min(Math.max(J[n].lower, lo), J[n].upper);
       if (hi !== null) J[n].upper = Math.max(Math.min(J[n].upper, hi), J[n].lower);
     }
+    // New limits, a new reach.
+    reachStale = true;
+    if (reachOn) buildReach();
   }
   // Whether this end of a joint's range is your limit.
   const mineAt = (n, end) => {
@@ -493,6 +516,158 @@ async function main() {
   }
   const limitNote = (n, end) => (mineAt(n, end) ? `${n} at your limit`
     : stopper(n, end) ? `${n} against the ${stopper(n, end)}` : `${n} at its limit`);
+
+  // ------------------------------------------------------- the reach
+  // Where the tool can go, drawn as glass round the arm: worked out from
+  // the joints' limits as they are now (the description's, a fitted
+  // part's, yours), so taking the clamp off widens it.
+  //
+  // The first arm joint turns the rest of the arm about an upright axis,
+  // so the volume is one side-on outline swept through that joint's range.
+  // The outline: with the first joint at zero, every other arm joint is
+  // stepped through its range and the tool's point kept, in the plane of
+  // the arm (s along the arm's forward, h up the first joint's axis), if
+  // it is above the bench. Seen from the second joint's axis, each
+  // direction's nearest and farthest points make the outline.
+  let reachMesh = null;
+  function reachOutline() {
+    const pan = J[ARM[0]];
+    const rest = ARM.slice(1);
+    const tool = links[model.arm.tool_frame];
+    const panAt = pan.motion.getWorldPosition(new THREE.Vector3());
+    const up = pan.axisV.clone().applyQuaternion(pan.motion.parent.getWorldQuaternion(new THREE.Quaternion())).normalize();
+    // The arm's forward at home, square to that axis.
+    const fwd = new THREE.Vector3(FORWARD.x, FORWARD.y, 0);
+    fwd.addScaledVector(up, -fwd.dot(up)).normalize();
+    pan.motion.quaternion.identity();
+    // Steps per joint: finer for the joints that move the tool most; a
+    // last joint that only turns the jaw (wrist roll) needs few.
+    const steps = rest.map((n, k) => (k === rest.length - 1 && rest.length > 2 ? 4 : 16));
+    const pts = [];
+    const p = new THREE.Vector3();
+    const walk = (k) => {
+      if (k === rest.length) {
+        tool.updateWorldMatrix(true, false);
+        tool.getWorldPosition(p);
+        if (p.z < 0) return;
+        p.sub(panAt);
+        pts.push([p.dot(fwd), p.dot(up)]);
+        return;
+      }
+      const j = J[rest[k]];
+      for (let i = 0; i < steps[k]; i++) {
+        const q = j.lower + ((j.upper - j.lower) * i) / (steps[k] - 1);
+        j.motion.quaternion.setFromAxisAngle(j.axisV, q);
+        walk(k + 1);
+      }
+    };
+    walk(0);
+    pose();   // the arm back where it was
+    if (pts.length < 3) return null;
+    // Round the second joint's origin, in the same plane.
+    const o = J[rest[0]].motion.getWorldPosition(new THREE.Vector3()).sub(panAt);
+    const oc = [o.dot(fwd), o.dot(up)];
+    const BINS = 120;
+    const near = new Array(BINS).fill(Infinity);
+    const far = new Array(BINS).fill(-Infinity);
+    const nearAt = [], farAt = [];
+    for (const [s, h] of pts) {
+      const a = Math.atan2(h - oc[1], s - oc[0]);
+      const b = Math.min(BINS - 1, Math.floor(((a + Math.PI) / (2 * Math.PI)) * BINS));
+      const d = Math.hypot(s - oc[0], h - oc[1]);
+      if (d < near[b]) { near[b] = d; nearAt[b] = [s, h]; }
+      if (d > far[b]) { far[b] = d; farAt[b] = [s, h]; }
+    }
+    // Start after the widest run of empty directions, so the outline goes
+    // round the reachable sector in one sweep.
+    let best = -1, bestLen = -1;
+    for (let b = 0; b < BINS; b++) {
+      if (far[b] > -Infinity) continue;
+      let len = 0;
+      while (len < BINS && far[(b + len) % BINS] === -Infinity) len++;
+      if (len > bestLen) { bestLen = len; best = b; }
+    }
+    const first = best < 0 ? 0 : (best + bestLen) % BINS;
+    const order = [];
+    for (let i = 0; i < BINS; i++) {
+      const b = (first + i) % BINS;
+      if (far[b] > -Infinity) order.push(b);
+    }
+    const outer = order.map((b) => farAt[b]);
+    // A hole round the joint only if the tool cannot come near it.
+    const inner = order.map((b) => nearAt[b]).reverse();
+    // (All the way round, the outline is the outer edge alone.)
+    const hole = near.every((d, b) => far[b] === -Infinity || d > 0.15 * REACH);
+    const ring = best < 0 ? outer : hole ? outer.concat(inner) : outer.concat([oc]);
+    return { ring, panAt, up, fwd };
+  }
+  function buildReach() {
+    if (reachMesh) {
+      scene.remove(reachMesh);
+      reachMesh.traverse((m) => { if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); });
+      reachMesh = null;
+    }
+    reachStale = false;
+    const shape = reachOutline();
+    if (!shape) return;
+    const { ring, panAt, up, fwd } = shape;
+    const pan = J[ARM[0]];
+    const lo = pan.lower, hi = pan.upper;
+    const whole = hi - lo >= 2 * Math.PI - 1e-3;
+    const M = Math.max(8, Math.ceil(((hi - lo) / (2 * Math.PI)) * 96));
+    const N = ring.length;
+    const pos = [];
+    const at = (theta, [s, h]) => {
+      const d = fwd.clone().applyAxisAngle(up, theta);
+      return panAt.clone().addScaledVector(d, s).addScaledVector(up, h);
+    };
+    for (let k = 0; k <= M; k++) {
+      const theta = lo + ((hi - lo) * k) / M;
+      for (const pt of ring) pos.push(...at(theta, pt).toArray());
+    }
+    const index = [];
+    for (let k = 0; k < M; k++) {
+      for (let i = 0; i < N; i++) {
+        const a = k * N + i, b = k * N + ((i + 1) % N), c = a + N, d = b + N;
+        index.push(a, b, d, a, d, c);
+      }
+    }
+    // The two flat ends, where the first joint stops.
+    if (!whole) {
+      const tris = THREE.ShapeUtils.triangulateShape(ring.map(([s, h]) => new THREE.Vector2(s, h)), []);
+      for (const [k, flip] of [[0, true], [M, false]]) {
+        for (const [a, b, c] of tris) {
+          if (flip) index.push(k * N + a, k * N + c, k * N + b);
+          else index.push(k * N + a, k * N + b, k * N + c);
+        }
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geometry.setIndex(index);
+    geometry.computeVertexNormals();
+    const colour = accentColour();
+    const glass = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
+      color: colour, transparent: true, opacity: 0.13, roughness: 0.15, metalness: 0,
+      side: THREE.DoubleSide, depthWrite: false }));
+    // Its rim, faintly, so the shape reads where the glass is edge-on.
+    const rim = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 35),
+      new THREE.LineBasicMaterial({ color: colour, transparent: true, opacity: 0.28, depthWrite: false }));
+    reachMesh = new THREE.Group();
+    reachMesh.add(glass, rim);
+    reachMesh.renderOrder = 3;
+    reachMesh.visible = reachOn;
+    scene.add(reachMesh);
+    dirty = true;
+  }
+  function setReach(on) {
+    reachOn = on;
+    if (on && (reachStale || !reachMesh)) buildReach();
+    if (reachMesh) reachMesh.visible = on;
+    for (const b of $$('[data-reach]')) b.setAttribute('aria-pressed', String(on));
+    dirty = true;
+  }
+  for (const b of $$('[data-reach]')) b.addEventListener('click', () => setReach(!reachOn));
 
   // ------------------------------------------------------- the controller
   // Two controllers, like the real stack: the arm's trajectory controller
@@ -738,7 +913,7 @@ async function main() {
     else if (drive && (k === '+' || k === '=')) { speed = Math.min(teleop.jog_steps.length - 1, speed + 1); showStep(); }
     else if ((drive || has('sliders')) && (k === 'h' || k === 'H')) goHome();
     else if (drive && DRIVE.has(k.toLowerCase())) noBase();
-    else if (has('frames') && (k === 'f' || k === 'F')) setFrames(!framesOn);
+    else if (has('frames') && (k === 'f' || k === 'F')) setFrames(!framesShown());
     else if (k === 'v' || k === 'V') resetView();
     else used = false;
     if (used) {
@@ -759,7 +934,7 @@ async function main() {
   // solve() in kinematics.py, is the "Solve the arm" lesson. Q/E tilt and
   // A/D roll the wrist.
   // It is velocity control, so letting go, or leaving the window, brakes.
-  let game = false;
+  // (game itself is declared with the frames, which it also decides.)
   const held = new Map();      // event.code -> [axis, direction]
   const toolV = { x: 0, y: 0, z: 0 };
   const wristV = [0, 0];
@@ -838,11 +1013,8 @@ async function main() {
     toolV.x = toolV.y = toolV.z = 0;
     wristV[0] = wristV[1] = 0;
     gizmo.visible = drop.visible = ring.visible = game;
-    floorCard.visible = game && cardShown;
-    if (cardButton) {
-      cardButton.hidden = !game;
-      cardButton.setAttribute('aria-pressed', String(cardShown));
-    }
+    floorCard.visible = game;
+    showFrames();
     if (game) placeGizmo();
     // Home is the arm at full stretch, where the tool cannot go straight
     // up or out: start from the profile's `ready` pose, inside the
@@ -857,18 +1029,41 @@ async function main() {
              : 'make drive keys');
   }
   if (gameButton) gameButton.addEventListener('click', () => { setGame(!game); canvas.focus(); });
-  // Hide or show the key guide: its button, or K.
-  const cardButton = $('[data-keycard]');
+  // Open or fold the key guide, and with it the frames: the eye at its top
+  // right, or K. Folded, only its top strip is left, with the eye to open
+  // it again, so it can always be found.
   function setCard(on) {
     cardShown = on;
-    floorCard.visible = game && cardShown;
-    if (cardButton) cardButton.setAttribute('aria-pressed', String(cardShown));
+    markKeys();
+    showFrames();
     saveCard();
-    dirty = true;
+    say(on ? 'key guide and frames shown' : 'key guide and frames hidden');
   }
-  if (cardButton) cardButton.addEventListener('click', () => { setCard(!cardShown); canvas.focus(); });
-  // Drag it across the bench: grab it with the pointer and it slides on the
-  // floor, turning to face the camera as it goes so it stays readable.
+  // Frames on or off: outside game mode they are F's alone; in it, the
+  // eye's, so F there opens or folds the card too.
+  function setFrames(on) {
+    if (game) { setCard(on); return; }
+    framesOn = on;
+    showFrames();
+  }
+  // Where on the card a ray hit it: the eye, the rest of the card, or
+  // nowhere (the empty floor under a folded card). In the card's canvas
+  // pixels, as drawCard() lays it out.
+  const CARD_STRIP = 124;
+  // Folded, the card is only a block at its top right: a joystick, the
+  // grip and the eye. This is where that block starts.
+  const CARD_MINI = 716;
+  const CARD_EYE = { x: 900, y: 22, w: 100, h: 82 };
+  function cardSpot(hit) {
+    if (!hit || hit.object !== floorCard || !hit.uv) return null;
+    const x = hit.uv.x * card.width;
+    const y = (1 - hit.uv.y) * card.height;
+    if (x >= CARD_EYE.x && x <= CARD_EYE.x + CARD_EYE.w && y >= CARD_EYE.y && y <= CARD_EYE.y + CARD_EYE.h) return 'eye';
+    if (!cardShown && (y > CARD_STRIP || x < CARD_MINI)) return null;
+    return 'card';
+  }
+  // Drag it across the bench by its grip, or anywhere on it: it slides on
+  // the floor, turning to face the camera as it goes so it stays readable.
   // Grabbing it does not turn the view; anywhere else still does.
   const ray = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
@@ -887,13 +1082,18 @@ async function main() {
   host.addEventListener('pointerdown', (e) => {
     if (!floorCard.visible || e.button !== 0) return;
     hitAt(e);
-    const hit = ray.intersectObjects([robot, floorCard], true)[0];
-    if (!hit || hit.object !== floorCard) return;
+    // The arm's solid parts hide the card; its frames, thin lines the
+    // ray counts from well off, do not.
+    const hit = ray.intersectObjects([robot, floorCard], true)
+      .find((h) => h.object === floorCard || (h.object.isMesh && h.object.visible));
+    const spot = cardSpot(hit);
+    if (!spot) return;
     // Ours, not the orbit's: stop it reaching the canvas's listeners.
     e.stopPropagation();
     e.preventDefault();
     activate();
     canvas.focus();
+    if (spot === 'eye') { setCard(!cardShown); return; }
     const at = ray.ray.intersectPlane(benchPlane, new THREE.Vector3()) || hit.point;
     dragging = { id: e.pointerId, dx: floorCard.position.x - at.x, dy: floorCard.position.y - at.y };
     canvas.setPointerCapture(e.pointerId);
@@ -911,7 +1111,8 @@ async function main() {
       }
       return;
     }
-    canvas.style.cursor = floorCard.visible && ray.intersectObject(floorCard).length ? 'grab' : '';
+    const spot = floorCard.visible ? cardSpot(ray.intersectObject(floorCard)[0]) : null;
+    canvas.style.cursor = spot === 'eye' ? 'pointer' : spot ? 'grab' : '';
   });
   const endDrag = (e) => {
     if (!dragging || e.pointerId !== dragging.id) return;
@@ -991,7 +1192,7 @@ async function main() {
   }
   // Where the reader put it, and whether they hid it, kept for next time.
   const CARD_KEY = `3vn-lab:keycard:${model.profile}`;
-  let cardShown = true;
+  // (cardShown is declared with the frames: the eye shows both.)
   try {
     const saved = JSON.parse(localStorage.getItem(CARD_KEY) || 'null');
     if (saved) {
@@ -1027,7 +1228,9 @@ async function main() {
     g.fillStyle = v('--panel') || '#131b2d';
     g.globalAlpha = 0.86;
     g.beginPath();
-    g.roundRect(8, 8, card.width - 16, card.height - 16, 36);
+    // Folded, only the block at the top right is left.
+    if (cardShown) g.roundRect(8, 8, card.width - 16, card.height - 16, 36);
+    else g.roundRect(CARD_MINI, 8, card.width - 8 - CARD_MINI, CARD_STRIP - 16, 32);
     g.fill();
     g.globalAlpha = 1;
     g.lineWidth = 4;
@@ -1037,10 +1240,69 @@ async function main() {
     g.font = `700 34px ${mono}`;
     g.textAlign = 'left';
     g.textBaseline = 'middle';
-    g.fillText('GAME MODE · move the gripper', 44, 60);
+    if (cardShown) {
+      g.fillText('GAME MODE · move the gripper', 44, 60);
+      g.fillStyle = v('--dim') || '#9ba6bc';
+      g.font = `500 24px ${mono}`;
+      g.fillText('hold to move · let go to stop', 44, 100);
+    } else {
+      // A joystick, to say what the block is: a base, a stick, a ball.
+      const jx = 772;
+      g.strokeStyle = g.fillStyle;
+      g.lineWidth = 5;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.ellipse(jx, 88, 30, 10, 0, 0, 2 * Math.PI);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(jx, 84);
+      g.lineTo(jx + 8, 50);
+      g.stroke();
+      g.beginPath();
+      g.arc(jx + 9, 40, 13, 0, 2 * Math.PI);
+      g.fill();
+      g.lineCap = 'butt';
+    }
+    // Top right: the grip, six dots to drag it by, and the eye, open while
+    // the keys and the frames show, struck through while they are hidden.
     g.fillStyle = v('--dim') || '#9ba6bc';
-    g.font = `500 24px ${mono}`;
-    g.fillText('hold to move · let go to stop', 44, 100);
+    for (const dx of [0, 16]) for (const dy of [-16, 0, 16]) {
+      g.beginPath();
+      g.arc(846 + dx, 63 + dy, 5.5, 0, 2 * Math.PI);
+      g.fill();
+    }
+    {
+      const { x, y, w, h } = CARD_EYE;
+      const cx = x + w / 2, cy = y + h / 2;
+      g.fillStyle = v('--sunken') || '#0a101c';
+      g.strokeStyle = v('--line') || '#26324b';
+      g.lineWidth = 3;
+      g.beginPath();
+      g.roundRect(x, y, w, h, 14);
+      g.fill();
+      g.stroke();
+      g.strokeStyle = cardShown ? (v('--accent') || '#8ab4ff') : (v('--dim') || '#9ba6bc');
+      g.lineWidth = 5;
+      g.beginPath();
+      g.moveTo(cx - 32, cy);
+      g.quadraticCurveTo(cx, cy - 32, cx + 32, cy);
+      g.quadraticCurveTo(cx, cy + 32, cx - 32, cy);
+      g.stroke();
+      g.beginPath();
+      g.arc(cx, cy, 9, 0, 2 * Math.PI);
+      g.stroke();
+      if (!cardShown) {
+        g.beginPath();
+        g.moveTo(cx - 26, cy + 22);
+        g.lineTo(cx + 26, cy - 22);
+        g.stroke();
+      }
+    }
+    if (!cardShown) {
+      cardTex.needsUpdate = true;
+      dirty = true;
+      return;
+    }
     const key = (x, y, w, label, code, colour) => {
       const lit = on.has(code);
       g.fillStyle = lit ? (colour || v('--accent')) : (v('--sunken') || '#0a101c');
@@ -1089,7 +1351,7 @@ async function main() {
     note(562, 436, 'fast');
     key(660, 400, 70, 'H', 'KeyH');
     note(742, 436, 'home');
-    note(64, 508, 'G  back to make drive · K hide this · drag to move it');
+    note(64, 508, 'G  back to make drive · K or the eye: hide · drag to move');
     cardTex.needsUpdate = true;
     dirty = true;
   }
@@ -1393,6 +1655,7 @@ async function main() {
       }
     }
     for (const b of $$(`[data-toggle="${id}"]`)) b.setAttribute('aria-pressed', String(!panel.hidden));
+    markMenus();
     if (id === 'p-inspect' && !panel.hidden) inspect(true);
     if (id === 'p-code' && !panel.hidden) {
       renderCode();
@@ -1401,6 +1664,44 @@ async function main() {
   }
   for (const b of $$('[data-toggle]')) b.addEventListener('click', () => toggle(b.dataset.toggle));
   for (const b of $$('[data-close]')) b.addEventListener('click', () => toggle(b.dataset.close, false));
+
+  // The tool bar's menus (Show, Hardware). Each is a popover its button
+  // opens; here it is placed above that button, or below it when there is
+  // no room above, and kept inside the window. A switch in it leaves it
+  // open, to flip another; opening a panel or resetting the view closes it.
+  for (const pop of $$('.lab-dock .dock-pop')) {
+    const opener = $(`[popovertarget="${pop.id}"]`);
+    if (!opener || typeof pop.showPopover !== 'function') continue;
+    const place = () => {
+      const r = opener.getBoundingClientRect();
+      const w = pop.offsetWidth, h = pop.offsetHeight;
+      const left = clamp(r.left + r.width / 2 - w / 2, 8, window.innerWidth - w - 8);
+      const top = r.top - h - 8 >= 8 ? r.top - h - 8 : r.bottom + 8;
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+    };
+    pop.addEventListener('toggle', (e) => {
+      const open = e.newState === 'open';
+      opener.setAttribute('aria-expanded', String(open));
+      if (open) place();
+    });
+    pop.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (b && (b.dataset.toggle || 'reset' in b.dataset)) pop.hidePopover();
+    });
+    // The page or the window moving would leave it behind: close it.
+    const shut = () => { if (pop.matches(':popover-open')) pop.hidePopover(); };
+    window.addEventListener('resize', shut);
+    window.addEventListener('scroll', shut, { passive: true });
+  }
+  // A menu with an open panel behind it is marked, so the panel can be
+  // found again from the bar.
+  function markMenus() {
+    for (const pop of $$('.lab-dock .dock-pop')) {
+      const opener = $(`[popovertarget="${pop.id}"]`);
+      if (opener) opener.classList.toggle('on', !!pop.querySelector('[data-toggle][aria-pressed="true"]'));
+    }
+  }
 
   // ------------------------------------------------------------ the layout
   // The panels start in two columns at the sides. A column's inner edge
@@ -1797,15 +2098,6 @@ async function main() {
     toggle(new URLSearchParams(location.search).get('task') ? 'p-joints' : 'p-tasks', false);
   }
 
-  let framesOn = false;
-  const framesButton = $('[data-frames]');
-  function setFrames(on) {
-    framesOn = on;
-    for (const f of frames) f.visible = on;
-    if (framesButton) framesButton.setAttribute('aria-pressed', String(on));
-    dirty = true;
-  }
-  if (framesButton) framesButton.addEventListener('click', () => setFrames(!framesOn));
   $('[data-reset]').addEventListener('click', resetView);
   // A fitted part on or off (its button in the tool bar). Taken off, its
   // joints have their whole range back. Put back with a joint turned past
@@ -2501,7 +2793,6 @@ async function main() {
   }
 
   let overhead = null;
-  let overheadHelper = null;
   let cameraOn = false;
   let cameraLabel = null;
   const cameraButton = $('[data-camera]');
@@ -2544,13 +2835,8 @@ async function main() {
       overhead.lookAt(over);
     }
     overhead.updateMatrixWorld(true);
-    overheadHelper = new THREE.CameraHelper(overhead);
-    // Its frustum, quietly: where it looks, not a second thing to look at.
-    const quiet = accentColour();
-    overheadHelper.setColors(quiet, quiet, quiet, quiet, quiet);
-    overheadHelper.material.transparent = true;
-    overheadHelper.material.opacity = 0.35;
-    scene.add(overheadHelper);
+    // (Its frustum is not drawn: lines from the ceiling read as the
+    // arm's reach, which Show > Reach draws instead.)
     cameraLabel = document.createElement('div');
     cameraLabel.className = 'cam-label';
     cameraLabel.setAttribute('aria-hidden', 'true');
@@ -3602,7 +3888,7 @@ async function main() {
       if (!Number.isFinite(c)) return;
       if (!cal.joints[n]) cal.joints[n] = { zero_count: model.servos[n].zero_count, direction: null };
       watching = { name: n, from: c };
-      if (framesButton && !framesOn) setFrames(true);
+      if (has('frames') && !framesShown()) setFrames(true);
       selected = Math.max(0, ARM.indexOf(n));
       highlight();
       show(`Move ${n} by hand a little the way its ring's arrow points.`);
@@ -3864,7 +4150,7 @@ async function main() {
       const c = counts[model.servos[n].id];
       if (!Number.isFinite(c)) return;
       watching = { name: n, from: c };
-      if (framesButton && !framesOn) setFrames(true);
+      if (has('frames') && !framesShown()) setFrames(true);
       selected = Math.max(0, ARM.indexOf(n));
       highlight();
       tell(`Move the leader's ${n} by hand a little the way its ring's arrow points.`);
@@ -4049,7 +4335,7 @@ async function main() {
     }
     if (check.contact && !touching.size) return false;
     if ('step' in check && speed + 1 !== check.step) return false;
-    if (check.view === 'frames' && !framesOn) return false;
+    if (check.view === 'frames' && !framesShown()) return false;
     if (check.view && check.view !== 'frames' &&
         (!inspectOpen() || pane !== check.view)) return false;
     if (check.did && !events.has(check.did)) return false;
@@ -4187,17 +4473,18 @@ async function main() {
     if (dirty) {
       renderer.render(scene, camera);
       if (cameraOn) {
-        // The camera's own picture, in its corner, with its frustum
-        // hidden so it does not see its own outline.
+        // The camera's own picture, in its corner: the scene as the
+        // camera sees it, without the reach glass, which is only drawn.
         const box = insetBox();
         renderer.setScissorTest(true);
         renderer.setScissor(box.x, box.y, box.w, box.h);
         renderer.setViewport(box.x, box.y, box.w, box.h);
         renderer.setClearColor(scene.fog ? scene.fog.color : 0x000000, 1);
         renderer.clear();
-        overheadHelper.visible = false;
+        const glassOn = reachMesh && reachMesh.visible;
+        if (glassOn) reachMesh.visible = false;
         renderer.render(scene, overhead);
-        overheadHelper.visible = true;
+        if (glassOn) reachMesh.visible = true;
         renderer.setClearColor(0x000000, 0);
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, host.clientWidth, host.clientHeight);

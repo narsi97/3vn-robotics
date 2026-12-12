@@ -1079,7 +1079,7 @@ lessons:
         Read a few of those inputs off the model. The page checks no checksum;
         it only shows what the description says.
       tasks:
-        - do: Turn on **Frames** (`f`). Every axis and ring is a joint origin taken from the description.
+        - do: Press `f` to turn on the frames. Every axis and ring is a joint origin taken from the description.
           check: {view: frames}
         - do: Drive `elbow_flex` to its upper limit and read it, 1.69 rad, 97°, the description's number.
           check: {joint: elbow_flex, at: upper}

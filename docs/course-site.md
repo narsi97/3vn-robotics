@@ -325,8 +325,8 @@ was printed from are not in this repository, only a link to them.
 
 A lesson fits a part with `lab: fits: [clamp]`, and like a part bolted
 on it stays: every lesson after it, and the stage's finished scene,
-have it too. The Lab page has it on, with a button in the tool bar to
-take it off; a lesson's tasks run there with the parts that lesson's
+have it too. The Lab page has it on, with a switch in the tool bar's
+Show menu to take it off; a lesson's tasks run there with the parts that lesson's
 own scene has. While a part is on, the joints it stops have its stops
 as their limits, and the joints panel writes them under each joint's
 own range.
@@ -428,9 +428,12 @@ What is in it:
   cannot go straight up or out. The course's own solver, `solve()` in
   `kinematics.py`, is the *Solve the arm* lesson; this is a small local one.
   Its key guide is a keyboard drawn **on the bench floor**, keys lighting
-  as they are held: drag it anywhere on the bench (it turns to face the
-  camera), hide it with `K` or the Keys button, and it stays where it
-  was left, per robot, in the browser's storage.
+  as they are held: drag it anywhere on the bench by the grip at its top
+  right (it turns to face the camera). The eye beside the grip, or `K`,
+  folds it to its top strip and hides the joint frames with it; again
+  brings both back. Outside game mode `f` shows the frames. The card
+  stays where it was left, folded or not, per robot, in the browser's
+  storage.
 - **An inspector** that prints what the real tools would:
   `ros2 topic echo /joint_states`, `tf2_echo base_link
   gripper_frame_link`, and the 26-byte SYNC WRITE that
@@ -439,6 +442,11 @@ What is in it:
 - **Frames, a joint ring and the bench.** Each joint's own axes; a ring
   round the selected joint's axis with an arrow the way positive turns;
   any link driven into the bench turns red.
+- **Reach** (Show > Reach): where the tool can go, as glass round the
+  arm. It is the side-on outline the other arm joints sweep within their
+  limits, swept again through the base joint's range, so it follows the
+  limits as they are now: taking the clamp off, or setting your own
+  limits, reshapes it.
 - **Record and replay** of the arm's setpoints: the germ of a dataset.
 
 The lab names no joint, limit or pose of its own. Change the profile or
