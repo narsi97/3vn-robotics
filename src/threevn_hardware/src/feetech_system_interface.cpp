@@ -237,8 +237,9 @@ hardware_interface::CallbackReturn FeetechSystemInterface::on_init(
       entry.max_rad = number(
         joint.parameters, "max_rad", std::numeric_limits<double>::infinity());
       entry.torque_limit = static_cast<int>(number(joint.parameters, "torque_limit", 1000));
+      entry.p_gain = static_cast<int>(number(joint.parameters, "p_gain", 0));
     } catch (const std::exception &) {
-      fail("joint '" + joint.name + "': min_rad, max_rad and torque_limit must be numbers");
+      fail("joint '" + joint.name + "': min_rad, max_rad, torque_limit and p_gain must be numbers");
       return hardware_interface::CallbackReturn::ERROR;
     }
     entry.stall_ok = lookup(joint.parameters, "stall_ok", "false") == "true";
@@ -248,6 +249,10 @@ hardware_interface::CallbackReturn FeetechSystemInterface::on_init(
     }
     if (entry.torque_limit < 1 || entry.torque_limit > 1000) {
       fail("joint '" + joint.name + "': torque_limit is of 1000, and above 0");
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    if (entry.p_gain < 0 || entry.p_gain > 64) {
+      fail("joint '" + joint.name + "': p_gain is 1-64, or 0 to leave the servo's own");
       return hardware_interface::CallbackReturn::ERROR;
     }
     if (id < 0 || id > 253) {
@@ -450,6 +455,17 @@ bool FeetechSystemInterface::readServoSetup()
       return false;
     }
 
+    char gain[48] = "";
+    if (joint.p_gain > 0) {
+      int was = 0;
+      if (!writeGain(joint, was)) {
+        return false;
+      }
+      std::snprintf(
+        gain, sizeof(gain), "; P %d%s", joint.p_gain,
+        was == joint.p_gain ? "" : (" (was " + std::to_string(was) + ")").c_str());
+    }
+
     const double a = feetech::toRadians(joint.servo_min, joint.calibration);
     const double b = feetech::toRadians(joint.servo_max, joint.calibration);
     char setup[64] = "";
@@ -458,9 +474,61 @@ bool FeetechSystemInterface::readServoSetup()
         setup, sizeof(setup), "; this setup %+.2f..%+.2f rad", joint.min_rad, joint.max_rad);
     }
     RCLCPP_INFO(
-      logger(), "%s (id %u): servo goal limits %d..%d counts (%+.2f..%+.2f rad)%s",
+      logger(), "%s (id %u): servo goal limits %d..%d counts (%+.2f..%+.2f rad)%s%s",
       joint.name.c_str(), joint.id, joint.servo_min, joint.servo_max, std::min(a, b),
-      std::max(a, b), setup);
+      std::max(a, b), setup, gain);
+  }
+  return true;
+}
+
+bool FeetechSystemInterface::readByte(uint8_t id, uint8_t address, int & value)
+{
+  std::map<uint8_t, feetech::Status> reply;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    if (transact(feetech::encodeRead(id, address, 1), {id}, reply) &&
+      reply[id].params.size() == 1)
+    {
+      value = reply[id].params[0];
+      return true;
+    }
+  }
+  return false;
+}
+
+bool FeetechSystemInterface::writeGain(const Joint & joint, int & was)
+{
+  // Only with the EEPROM lock shut: then the gain lasts until power-off
+  // and the servo's stored one comes back, so nothing here changes the
+  // servo for good. An open lock is someone's unfinished EEPROM write.
+  int lock = -1;
+  if (!readByte(joint.id, feetech::reg::kLock, lock) ||
+    !readByte(joint.id, feetech::reg::kPositionP, was))
+  {
+    fail("servo " + std::to_string(joint.id) + " (" + joint.name +
+      ") did not answer a read of its gain and EEPROM lock");
+    return false;
+  }
+  if (lock != 1) {
+    fail("servo " + std::to_string(joint.id) + " (" + joint.name + ") has its EEPROM lock " +
+      "open (register 55 = " + std::to_string(lock) + "): a gain written now would stay " +
+      "after power-off. Power the servo off and on, then start again.");
+    return false;
+  }
+  int now = was;
+  for (int attempt = 0; attempt < 3 && now != joint.p_gain; ++attempt) {
+    std::map<uint8_t, feetech::Status> reply;
+    transact(
+      feetech::encodeWrite(
+        joint.id, feetech::reg::kPositionP, {static_cast<uint8_t>(joint.p_gain)}),
+      {joint.id}, reply);
+    if (!readByte(joint.id, feetech::reg::kPositionP, now)) {
+      now = -1;
+    }
+  }
+  if (now != joint.p_gain) {
+    fail("servo " + std::to_string(joint.id) + " (" + joint.name + ") did not take P " +
+      std::to_string(joint.p_gain) + " (reads " + std::to_string(now) + ")");
+    return false;
   }
   return true;
 }

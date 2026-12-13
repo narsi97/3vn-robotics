@@ -86,6 +86,11 @@ constexpr uint8_t kId = 5;                   // 1 byte, EEPROM
 // 33 read 0 on all six, 48 read 1000 and took 500 on the jaw.
 constexpr uint8_t kMinPositionLimit = 9;     // 2 bytes, EEPROM: every goal is clamped to it
 constexpr uint8_t kMaxPositionLimit = 11;    // 2 bytes, EEPROM
+// The position loop's P gain, and the EEPROM lock. Read on the real
+// servos 2026-12-12 (scripts/gain_test.py): P 16, the value LeRobot's
+// so_follower configure() writes (the factory's is 32), lock 1. With the
+// lock shut, a gain written lasts until power-off: RAM only.
+constexpr uint8_t kPositionP = 21;           // 1 byte, EEPROM area
 constexpr uint8_t kMode = 33;                // 1 byte: 0 is position mode
 constexpr uint8_t kTorqueEnable = 40;        // 1 byte: 0 limp, 1 holding
 constexpr uint8_t kGoalPosition = 42;        // 2 bytes, counts
@@ -96,6 +101,8 @@ constexpr uint8_t kPresentSpeed = 58;        // 2 bytes, sign in bit 15
 constexpr uint8_t kPresentLoad = 60;         // 2 bytes, 0.1 %, sign in bit 10
 constexpr uint8_t kPresentVoltage = 62;      // 1 byte, 0.1 V
 constexpr uint8_t kPresentTemperature = 63;  // 1 byte, degrees C
+// 1 shut: a write to an EEPROM-area register then lasts until power-off.
+constexpr uint8_t kLock = 55;                // 1 byte
 }  // namespace reg
 
 /// The error byte of a status packet: the servo's own fault flags.

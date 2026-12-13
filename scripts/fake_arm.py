@@ -30,6 +30,10 @@ limits. This one is THIS arm, as the first sessions measured it
   * writing a goal powers a limp servo, as the STS3215 does
   * the lift and elbow sag a little below their goal under gravity, and
     the lift and the wrist stop where the real ones rest on their stops
+  * each servo's position gains are LeRobot's (P 16, D 32, I 0), the
+    EEPROM lock is shut, and a gain written with it shut lasts until
+    power-off (RAM only); the sag scales with 16 / P, so a higher P
+    holds closer to the goal
   * a reply goes missing now and then (--drop), the supply can dip
     (--dip), a servo can carry the 5 V supply's voltage flag (--flag)
 
@@ -58,6 +62,10 @@ BROADCAST = 0xFE
 REG_ID, REG_MIN, REG_MAX, REG_MODE = 5, 9, 11, 33
 REG_TORQUE, REG_GOAL, REG_SPEED, REG_TORQUE_LIMIT = 40, 42, 46, 48
 REG_POSITION, REG_PRESENT_SPEED, REG_LOAD, REG_VOLTS, REG_TEMP = 56, 58, 60, 62, 63
+# Position gains (EEPROM area) and the EEPROM lock. As the real servos
+# read on 2026-12-12: LeRobot's so_follower configure() values.
+REG_P, REG_D, REG_I, REG_LOCK = 21, 22, 23, 55
+GAINS = {REG_P: 16, REG_D: 32, REG_I: 0}
 
 COUNTS = 4096
 RAD_PER_COUNT = 2 * math.pi / COUNTS
@@ -72,9 +80,10 @@ LIMITS = {1: (761, 3472), 2: (862, 3246), 3: (915, 3159), 4: (881, 3162),
           5: (0, 4095), 6: (1912, 3204)}
 NAMES = {1: 'shoulder_pan', 2: 'shoulder_lift', 3: 'elbow_flex', 4: 'wrist_flex',
          5: 'wrist_roll', 6: 'gripper'}
-# Counts below its goal that gravity holds a joint at, by joint. Its sign
-# is the way the arm folds. provenance: estimated, a few degrees, which is
-# what the Mac's bus code allowed for (`sag` in its tests).
+# Counts below its goal that gravity holds a joint at, by joint, at P 16.
+# Its sign is the way the arm folds. provenance: estimated, a few
+# degrees, which is what the Mac's bus code allowed for (`sag` in its
+# tests). Scaled by 16 / P: a stiffer servo is held off its goal less.
 SAG = {2: -12, 3: 10}
 # Physical stops, counts: where the arm's own parts stop a joint, torque
 # or not. Folded, the lift and the wrist rest on theirs, which is why the
@@ -103,6 +112,9 @@ class Servo:
         self.word(REG_MAX, limits[1])
         self.word(REG_GOAL, 2048)        # stale: not where the shaft is
         self.word(REG_TORQUE_LIMIT, 1000)
+        for address, value in GAINS.items():
+            self.table[address] = value
+        self.table[REG_LOCK] = 1
         self.table[REG_VOLTS] = 50
         self.table[REG_TEMP] = 27
         self.error = 0
@@ -181,7 +193,8 @@ class FakeArm:
             if not s.torque:
                 s.speed = s.load = 0.0
                 continue
-            target = s.goal() + SAG.get(s.sid, 0)
+            p = s.table[REG_P] or 1
+            target = s.goal() + SAG.get(s.sid, 0) * 16 / p
             move = max(-self.VMAX * h, min(self.VMAX * h, (target - s.pos) * alpha))
             low, high = STOPS.get(s.sid, (None, None))
             new = s.pos + move
@@ -271,6 +284,12 @@ class FakeArm:
 
     def _store(self, s, address, data):
         was = s.torque
+        if address in GAINS and len(data) == 1:
+            s.table[address] = data[0]
+            kept = 'EEPROM: it stays after power-off' if not s.table[REG_LOCK] else \
+                'RAM only, gone at power-off'
+            self.log(f'  servo {s.sid} {NAMES[s.sid]:13s} register {address} = {data[0]} ({kept})')
+            return
         if address < 40:
             self.log(f'  !! EEPROM write to servo {s.sid}, register {address}: the real arm\'s '
                      'limits and id are not this program\'s to change')

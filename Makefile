@@ -515,6 +515,7 @@ arm-test: camera-host
 	$(HOST_PY) -I scripts/test_trials.py
 	$(HOST_PY) -I scripts/test_arm_range.py
 	$(HOST_PY) -I scripts/test_pick_place.py
+	$(HOST_PY) -I scripts/test_gain_test.py
 
 # Where each joint of the real arm really stops: a slow, low-torque sweep of
 # each joint, planned through the kinematics first. Prompts for go, so Terminal.
@@ -528,6 +529,18 @@ arm-range-terminal:
 	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/arm_range.py %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(PORT)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
+
+# Does the servos' P gain decide where the shoulder and elbow stop? The
+# raise the ROS runs froze on, held and measured at each P (default 16, the
+# LeRobot value the servos hold, then the factory 32), written to RAM only
+# (refused if a servo's EEPROM lock is open) and put back on every way out.
+# Moves the arm: from a folded rest, power on, a hand near the switch.
+#   make gain-test
+#   make gain-test ARGS="--p 16,24,32 --joints shoulder_lift,elbow_flex"
+.PHONY: gain-test
+gain-test:
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	$(HOST_PY) -I scripts/gain_test.py $(PORT) $(ARGS)
 
 # An open robot model (LeRobot's ACT or SmolVLA) on the real SO-101, from
 # the Mac (scripts/policy_arm.py). LeRobot lives in its own .venv-policy

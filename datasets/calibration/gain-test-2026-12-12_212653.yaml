@@ -1,0 +1,95 @@
+date: '2026-12-12'
+provenance: measured
+what: 'scripts/gain_test.py: each joint''s settled error (reading minus goal, degrees)
+  and mean load (share of full) after holding each pose 3 s, per P on shoulder_lift,
+  elbow_flex. RAISED is where the ROS runs of 2026-12-12 froze.'
+poses:
+  start:
+    shoulder_pan: 0.0
+    shoulder_lift: -0.6
+    elbow_flex: 0.8
+    wrist_flex: 0.5
+    wrist_roll: 0.0
+  raised:
+    shoulder_pan: 0.0
+    shoulder_lift: -0.8
+    elbow_flex: 0.55
+    wrist_flex: 0.5
+    wrist_roll: 0.0
+gains_found:
+  shoulder_pan:
+    p: 16
+    d: 32
+    i: 0
+    lock: 1
+  shoulder_lift:
+    p: 16
+    d: 32
+    i: 0
+    lock: 1
+  elbow_flex:
+    p: 16
+    d: 32
+    i: 0
+    lock: 1
+  wrist_flex:
+    p: 16
+    d: 32
+    i: 0
+    lock: 1
+  wrist_roll:
+    p: 16
+    d: 32
+    i: 0
+    lock: 1
+  gripper:
+    p: 16
+    d: 32
+    i: 0
+    lock: 1
+supply_low_v: 4.4
+results:
+- p: 16
+  at: raised
+  joints:
+    shoulder_lift:
+      error_deg: 3.12
+      spread_deg: 0.0
+      load: 0.156
+    elbow_flex:
+      error_deg: 4.96
+      spread_deg: 0.0
+      load: 0.236
+- p: 16
+  at: start
+  joints:
+    shoulder_lift:
+      error_deg: 0.36
+      spread_deg: 0.0
+      load: 0.028
+    elbow_flex:
+      error_deg: 0.66
+      spread_deg: 0.0
+      load: 0.04
+- p: 32
+  at: raised
+  joints:
+    shoulder_lift:
+      error_deg: 1.45
+      spread_deg: 0.0
+      load: 0.144
+    elbow_flex:
+      error_deg: 2.41
+      spread_deg: 0.0
+      load: 0.224
+- p: 32
+  at: start
+  joints:
+    shoulder_lift:
+      error_deg: 0.36
+      spread_deg: 0.0
+      load: 0.04
+    elbow_flex:
+      error_deg: 0.48
+      spread_deg: 0.0
+      load: 0.048

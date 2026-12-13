@@ -651,7 +651,7 @@ def _ros2_control(root, cfg, target, plugin):
             # and how that servo's counts map onto this joint's radians.
             spec = cfg['joints'][name]
             _param(joint, 'id', spec['id'])
-            for key in ('zero_count', 'direction', 'torque_limit'):
+            for key in ('zero_count', 'direction', 'torque_limit', 'p_gain'):
                 if key in spec:
                     _param(joint, key, spec[key])
             if name in setup:

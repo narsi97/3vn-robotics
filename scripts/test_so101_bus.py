@@ -170,6 +170,33 @@ class Writes(unittest.TestCase):
             r.arm.set_torque_limit('elbow_flex', 350)
         self.assertIn('did not take a torque limit of 350', str(ctx.exception))
 
+    def test_arming_writes_the_profiles_gain_and_leaves_the_others(self):
+        # The servos hold LeRobot's P 16; the profile asks 32 for the lift
+        # and the elbow, written with the EEPROM lock shut, before torque.
+        r = rig(self)
+        r.arm.arm_on()
+        self.assertEqual({i: s.p for i, s in r.bus.servos.items()},
+                         {1: 16, 2: 32, 3: 32, 4: 16, 5: 16, 6: 16})
+        gain = [t for t, _, address, _ in r.bus.writes if address == sb.REG_P]
+        self.assertTrue(gain)
+        self.assertLess(max(gain), min(t for t, _ in r.bus.torques))
+        self.assertTrue(any('P 16 -> 32' in line for line in r.said))
+
+    def test_a_gain_already_set_is_not_written_again(self):
+        r = rig(self)
+        r.bus.servos[2].p = r.bus.servos[3].p = 32
+        r.arm.arm_on()
+        self.assertFalse([w for w in r.bus.writes if w[2] == sb.REG_P])
+
+    def test_an_open_eeprom_lock_refuses_before_any_torque(self):
+        r = rig(self)
+        r.bus.servos[3].lock = 0
+        with self.assertRaises(RuntimeError) as ctx:
+            r.arm.arm_on()
+        self.assertIn('EEPROM lock open', str(ctx.exception))
+        self.assertEqual(r.bus.servos[3].p, 16)
+        self.assertFalse(any(any(v.values()) for _, v in r.bus.torques))
+
     def test_goals_are_one_sync_write_for_all_six(self):
         r = rig(self)
         q = r.arm.positions()
