@@ -27,6 +27,7 @@ the model do the task, slowly, from the Mac.
     make policy-train ARGS="--cameras front"   the same demonstrations, the front camera only
     make policy-terminal CMD=watch         the model runs, the arm stays limp: what it would do
     make policy-terminal CMD=run           the model drives the arm, slowly, after you type go
+    make policy-terminal CMD=run ARGS=--ensemble   the same, ACT's plans blended every frame: smoother
 
 The camera modes run in Terminal.app, as pick_place's do: on macOS only an
 app the user gave camera permission can open the camera.
@@ -682,13 +683,22 @@ def mode_train(args):
 
 # ------------------------------------------------------------ the model
 
+ENSEMBLE = 0.01             # ACT's temporal ensembling weight, the ACT paper's
+
+
 class Model:
     """
     A LeRobot checkpoint: reset(), then act(state in degrees, {camera: RGB
     frame}, task) -> degrees. `cameras` are the ones it reads.
+
+    `ensemble` (ACT only): predict a new plan every frame and blend the
+    overlapping ones (temporal ensembling, weight exp(-ensemble * age)),
+    instead of playing each 100-frame plan to its end. Smoother: the first
+    stacking model, run plan by plan, shook where one plan met the next
+    (2026-12-13). Costs a prediction a frame (about 20 ms on the M1).
     """
 
-    def __init__(self, path, device):
+    def __init__(self, path, device, ensemble=None):
         import torch  # noqa: PLC0415
         from lerobot.common.control_utils import predict_action  # noqa: PLC0415
         from lerobot.configs.policies import PreTrainedConfig  # noqa: PLC0415
@@ -703,6 +713,11 @@ class Model:
             raise RuntimeError(f'{self.path} does not read the joints and a camera: '
                                'it was not trained on this setup')
         self.type = cfg.type
+        if ensemble is not None:
+            if cfg.type != 'act':
+                raise RuntimeError(f'--ensemble is for ACT models; this one is {cfg.type}')
+            cfg.temporal_ensemble_coeff = ensemble
+            cfg.n_action_steps = 1          # LeRobot's rule for ensembling
         self.policy = get_policy_class(cfg.type).from_pretrained(self.path, config=cfg)
         self.policy.to(device).eval()
         self.pre, self.post = make_pre_post_processors(
@@ -845,8 +860,9 @@ def load_model(args):
                  'or give --model.')
     say(f'  model {path}')
     args.device = args.device or best_device()
-    model = Model(path, args.device)
-    say(f'  a {model.type} policy, on {args.device}, reading the {" and ".join(model.cameras)} camera(s)')
+    model = Model(path, args.device, ensemble=args.ensemble)
+    say(f'  a {model.type} policy, on {args.device}, reading the {" and ".join(model.cameras)} camera(s)'
+        + (f'; plans blended every frame (ensemble {args.ensemble})' if args.ensemble is not None else ''))
     if not args.task:
         args.task = dataset_task(args.name) or ''
     if args.task:
@@ -934,6 +950,8 @@ def main(argv=None):
     p.add_argument('--device', choices=('cuda', 'mps', 'cpu'),
                    help="default: this machine's best (cuda, then mps, then cpu)")
     p.add_argument('--speed', type=float, default=SPEED, help='rad/s cap in run')
+    p.add_argument('--ensemble', type=float, nargs='?', const=ENSEMBLE, default=None,
+                   help=f'watch/run, ACT: blend a new plan every frame (weight, default {ENSEMBLE}): smoother')
     p.add_argument('--floor-mm', type=float, default=FLOOR_MM)
     args = p.parse_args(argv)
     if args.seconds is None:
