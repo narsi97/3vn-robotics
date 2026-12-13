@@ -9,7 +9,9 @@ summary: >-
   Covers the Feetech servo bus behind the hardware seam: protocol testing
   without hardware, decided failure behaviour, layered joint limits,
   calibration, the first hardware upgrade (a table clamp, measured and
-  matched in the simulator), pull-based deployment and rollback, readiness, metrics
+  matched in the simulator), the first ROS run on the real arm and why
+  its controller's success was no proof, pull-based deployment and
+  rollback, readiness, metrics
   and network exposure. Ends with a first-power-on runbook rehearsed
   against a simulated bus.
 
@@ -19,6 +21,7 @@ outcomes:
   - Measure each joint's zero count and direction on an assembled arm, and record them in the profile as measured.
   - Fit a table clamp, measure the range it leaves the base with a powered range test, and make the simulator stop the base where the real arm stops.
   - Identify every layer that enforces a joint limit, the failure each one survives, and why none of them is a safety system.
+  - Check a controller's reported success against a recording, find what made the arm fall behind its plan, and make a lagging arm fail its goal.
   - Roll a robot back by pulling an immutable image, distinguish liveness from readiness, and export metrics from a robot behind a home router.
   - Enumerate every port the robot stack opens, who can reach it, and how each one handles a request it cannot authenticate.
 prerequisites:
@@ -772,6 +775,140 @@ lessons:
         - do: Take the clamp off (untick **Clamp** under **Show**) and turn the base past −105°. The description allows it; the clamped arm does not.
           hint: In the tool bar, **Show** opens a menu, and **Clamp** is in it. The base's row under **Joints** strikes the clamp's range through while it is off.
           check: {joint: shoulder_pan, below: -1.84}
+  - id: done-is-not-proof
+    title: When the controller says done
+    tags: [hardware, robops, testing]
+    builds_on: [decide-how-it-fails, the-table-clamp]
+    minutes: 40
+    objective: >-
+      Show that a trajectory controller's "goal reached" proves nothing
+      about where the arm is, find what made the real arm fall behind, and
+      make a lagging arm fail its goal instead of reporting success.
+    body: |
+      **The first run through ROS.** On 2026-12-12 the course's ROS 2 stack
+      drove the real SO-101 for the first time: `make robot` through the
+      serial relay, then `make same-move BACKEND=real`, the scripted move
+      already recorded in the mock, in Gazebo and on the fake arm. The arm
+      stiffened where it lay, rose, made the move and came back down. The
+      controller reported **Goal successfully reached** for every leg.
+
+      **What the recording said.** `make same-move-compare` against the mock
+      recording told another story:
+
+      | joint | worst error, real arm |
+      |---|---:|
+      | shoulder_lift | 56° |
+      | elbow_flex | 50° |
+      | wrist_flex | 36° |
+
+      At the start of the recorded move the lift was at −1.65 rad when the
+      plan said −0.60: the arm had not finished arriving when the move began.
+      During one approach the lift never left its rest at all. Every goal
+      still "succeeded".
+
+      **Ruling out the bus.** The obvious suspect was the serial relay and
+      Docker's network on the Mac. One sync read of all six servos, 300
+      times on each path:
+
+      | path | median | 99th percentile |
+      |---|---:|---:|
+      | the Mac, straight to the port | 1.4 ms | 2.1 ms |
+      | the container, through the relay | 2.4 ms | 9.5 ms |
+
+      The controller loop has 20 ms per cycle at 50 Hz, so the bus was not
+      it. The log was: in one cycle the controller manager's own update took
+      4.4 s, and once the whole loop took 5.6 s (280 missed cycles). That is
+      the process not running at all. The laptop had 8 GB of memory, 5 to 6 GB
+      of it swapped out, a load average near 10, and a Kubernetes cluster
+      nobody was using. The host paused the controller; the trajectory's clock
+      kept running.
+
+      **Why nothing noticed.** Two checks existed, and neither could see it:
+
+      - The hardware interface holds the arm if a joint falls more than
+        `track_limit` (0.25 rad) behind **the goal it sent**. But it also
+        limits how fast a goal may move, so during a stall the goal waits
+        next to the arm. Arm and goal agree; both are behind the plan.
+      - The trajectory controller compares the arm with **the plan**, but
+        only against tolerances it is given, and `so101_controllers.yaml`
+        gave it none. With no tolerance, any position is within tolerance.
+
+      **The fix is a number per joint.** `trajectory: 0.25` is how far the
+      measured joint may be from where the plan says it should be at any
+      moment, the same distance the hardware's own guard uses. `goal: 0.15`
+      is how far from the last point once `goal_time` has passed. On the
+      fake arm, freezing the controller for 3 s in the middle of an approach
+      now ends in `Aborted due to path tolerance violation`, nothing is
+      recorded, and the controller holds the arm where it is. The same move
+      on the real arm, with the laptop still swapping, then passed within
+      tolerance: worst error 7.2°, longest stall 333 ms.
+
+      **The rule.** A controller's success is a claim about the plan. It
+      says something about the arm only if you told it how far the arm may
+      be from the plan. Check it against a recording before you believe it.
+    concepts:
+      - term: Path tolerance
+        meaning: How far a joint may be from where the trajectory says it should be, at any moment of the move; past it, the controller aborts the goal and holds the arm.
+      - term: Goal tolerance
+        meaning: How far a joint may end from the trajectory's last point once the goal time has passed; past it, the goal fails even if the arm has stopped.
+      - term: Controller overrun
+        meaning: A control cycle that took longer than its period. Short ones are noise; one of seconds means the process was not running, and the plan moved on without the arm.
+      - term: Host stall
+        meaning: The computer pausing the control process, from swapping, load or a suspended VM. The servos keep their last goals; nothing is read or sent until it resumes.
+    read:
+      - so101.md
+    lab:
+      brief: >-
+        The simulation always arrives: its arm is where its goals say. The
+        bus view shows what was sent, which is all a controller with no
+        tolerances checks. On the real arm, what was sent and where the arm
+        is are two readings, and this lesson is about the gap between them.
+      tasks:
+        - do: Open **Inspect**, then **servo bus**, and send the arm to `ready`. Read the six goals.
+          check: {view: bus, pose: ready}
+        - do: Open **/joint_states** and send the arm to `rest`. Here the positions match the goals exactly; on the real arm, the 2026-12-12 recordings show the lift 56° from its plan while every goal reported success.
+          check: {view: states, pose: rest}
+    steps:
+      - do: 'Read the two real-arm recordings against the mock: the first run, before the tolerances, and the rerun with them.'
+        run: "make same-move-compare A=mock-2026-12-11_213707.csv B=real-2026-12-12_230103.csv\nmake same-move-compare A=mock-2026-12-11_213707.csv B=real-2026-12-12_233020.csv\n"
+        expect: 'Two tables. The first says the arms were up to 56.0° apart; the second, 7.2°. Both recordings carry `# result: 0 Goal successfully reached!` in their header: success both times, on very different arms.'
+      - do: Read the tolerances the controller now has, and the reason written beside them.
+        run: "sed -n '/Per joint, in rad/,/wrist_roll:/p' src/threevn_bringup/config/so101_controllers.yaml"
+      - do: 'Start the fake arm on the Mac, the relay to the device it prints, and the stack against it: three terminals.'
+        run: "make fake-arm\nmake serial-relay PORT=/dev/ttys003 ARGS=\"--baud 115200\"\nmake robot TRANSPORT=tcp ENDPOINT=host.docker.internal:6560\n"
+        expect: 'The fake prints its device (use that one in the relay line), and the stack ends with `Configured and activated arm_controller`.'
+      - do: In a fourth terminal, run the move once as it is.
+        run: make same-move BACKEND=fake-arm
+        expect: 'Two approach legs, `the move: 12 s, recording`, two legs back, and `back where it started`.'
+      - do: 'Run it again, and while the first approach is under way, freeze the controller for three seconds from a shell in the container: what a swapping host does to it.'
+        run: "make same-move BACKEND=fake-arm\nmake shell\nP=$(pgrep -f ros2_control_node | head -1); kill -STOP $P; sleep 3; kill -CONT $P\n"
+        expect: '`the approach failed (-4: Aborted due to path tolerance violation); nothing recorded`, then that the controller is holding the arm where it stopped. In the stack''s terminal, `State tolerances failed for joint` with the position error, and `Aborted due to state tolerance violation`.'
+      - do: Stop the stack with Ctrl-C in its terminal, then the relay and the fake arm.
+    checkpoint: >-
+      You have seen a controller report success on an arm 56° from its plan,
+      you can say why neither the hardware's guard nor the controller caught
+      it, and a frozen controller on the fake arm now fails its goal instead.
+    pitfalls:
+      - symptom: Every goal reports success, and the recording shows the arm far from the plan.
+        cause: The trajectory controller has no path or goal tolerances, so any position counts as within them.
+        fix: Give each joint `trajectory` and `goal` tolerances under `constraints` in the controller file, from measured tracking, not from a simulator.
+      - symptom: '`Overrun detected!` warnings in the stack, a few tens of milliseconds each.'
+        cause: A cycle that ran a little long. Through the relay a read takes 2 to 10 ms, so these are the host's scheduling, and harmless alone.
+        fix: 'Watch for the large ones: a loop of hundreds of milliseconds or seconds means the process was paused. Free the host''s memory (close what you do not need, stop unused containers) before a session with the real arm.'
+      - symptom: The move now aborts on the real arm part way.
+        cause: The tolerances doing their job, during a stall long enough to leave the arm 0.25 rad behind.
+        fix: The controller is holding the arm in the air. Support it, stop the stack with Ctrl-C so it goes limp, then find what paused the host before running again.
+    quiz:
+      - q: The hardware interface already holds the arm when a joint falls 0.25 rad behind. Why did that not stop the first real run?
+        a: It compares the arm with the goal it sent, and it limits how fast that goal moves. During a stall the goal stays next to the arm, so the two agree while both fall behind the plan. Only a comparison with the plan sees the gap.
+      - q: Why is 0.15 rad, not 0.01, the goal tolerance, when Gazebo and the mock stay under 0.01?
+        a: Tolerances are set from the real arm. Its largest settled error in the recordings was 0.11 rad, under gravity; a tolerance tighter than the arm can hold would fail every good move. A simulator's tracking says nothing about the servos.
+      - q: Before measuring, the relay and Docker's network were the obvious suspects. What ruled them out, and what was it instead?
+        a: 'Timing one read of all six servos: 1.4 ms direct and 2.4 ms through the relay, far inside the 20 ms cycle. The log showed a single update of 4.4 s, the process not running at all: an 8 GB host swapping.'
+    exercise:
+      task: 'On the fake arm, set every `trajectory` tolerance to 0.02 rad, rebuild, and run the move without freezing anything. Say what happens and why, then say how you would choose the number for a joint you have never measured.'
+      hint: 'The fake arm sags under gravity on the lift and the elbow, as the real one does, and a goal moving at 0.3 rad/s is always a little ahead of a servo following it.'
+
   - id: roll-back-with-a-pull
     title: Image deployment and pull-based rollback
     tags: [robops, devops, security]
