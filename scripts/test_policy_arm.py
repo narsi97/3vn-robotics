@@ -150,16 +150,51 @@ class Units(unittest.TestCase):
         self.assertEqual(frames[2][pa.IMAGE], 'img2')
 
 
+def moving_hand(rig, stops):
+    """enter_pressed for mode_record: the person moves the limp arm a little each frame."""
+    def hand():
+        rig.bus.hand({1: rig.bus.positions()[1] + 2})
+        return next(stops)
+    return hand
+
+
 class Recording(unittest.TestCase):
 
     def test_an_episode_keeps_the_rate_and_stops_on_enter(self):
         clock = tpp.Clock()
         presses = iter([False] * 59 + [True])
-        rows, report = pa.record_episode(lambda: np.zeros(6), lambda: 'f', lambda: next(presses),
+        k = [0]
+
+        def state():                    # the hand swings the base 59 deg
+            k[0] += 1
+            return np.array([k[0], 0, 0, 0, 0, 0], dtype=np.float32)
+        rows, report = pa.record_episode(state, lambda: 'f', lambda: next(presses),
                                          fps=30, seconds=10, clock=clock)
         self.assertEqual(report['frames'], 60)
         self.assertAlmostEqual(report['rate'], 30, delta=0.01)
         self.assertIsNone(pa.episode_problem(report, 30))
+
+    def test_an_empty_episode_is_thrown_away_on_enter(self):
+        starts, keeps = iter(['', 'q']), iter([''])
+        rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
+                                 (r'Enter throws it away', lambda _p: next(keeps))])
+        ds = FakeDataset()
+        stops = iter([False] * 39 + [True])
+        with mock.patch.object(pa, 'open_dataset', lambda *a: ds), \
+                mock.patch.object(pa, 'enter_pressed', lambda: next(stops)):
+            pa.mode_record(rig.arm, rig.args())
+        self.assertEqual(ds.episodes, [], 'Enter kept an episode where the arm never moved')
+        self.assertIn('no joint moved', rig.text())
+
+    def test_an_episode_where_the_arm_never_moved_is_empty(self):
+        # 2026-12-12: three stacking demos were kept with no motion at all
+        # (Enter pressed twice at the start, then Enter again to keep).
+        clock = tpp.Clock()
+        presses = iter([False] * 103 + [True])
+        _, report = pa.record_episode(lambda: np.full(6, 12.0), lambda: 'f', lambda: next(presses),
+                                      fps=30, seconds=10, clock=clock)
+        self.assertEqual(report['moved'], 0.0)
+        self.assertIn('no joint moved', pa.episode_problem(report, 30))
 
     def test_an_episode_stops_by_itself_at_its_length(self):
         clock = tpp.Clock()
@@ -175,14 +210,14 @@ class Recording(unittest.TestCase):
             k[0] += 1
             if k[0] == 20:
                 clock.advance(0.2)          # the bus stalled
-            return np.zeros(6)
+            return np.full(6, float(k[0]))
         _, report = pa.record_episode(state, lambda: 'f', lambda: False, fps=30, seconds=2, clock=clock)
         self.assertIn('gap', pa.episode_problem(report, 30))
 
     def test_record_leaves_the_arm_limp_and_writes_the_dataset(self):
         starts, keeps = iter(['', '', 'q']), iter(['', 'r'])
         rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
-                                 (r'Enter keeps it', lambda _p: next(keeps))])
+                                 (r'keeps it', lambda _p: next(keeps))])
         ds = FakeDataset()
         stops = iter([False] * 44 + [True] + [False] * 29 + [True])
         moved = []
@@ -359,7 +394,7 @@ class WristCamera(unittest.TestCase):
     def test_record_with_a_wrist_camera(self):
         starts, keeps = iter(['', 'q']), iter([''])
         rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
-                                 (r'Enter keeps it', lambda _p: next(keeps))])
+                                 (r'keeps it', lambda _p: next(keeps))])
         ds, opened = FakeDataset(), []
         stops = iter([False] * 39 + [True])
 
@@ -367,7 +402,7 @@ class WristCamera(unittest.TestCase):
             opened.append(list(cameras))
             return ds
         with mock.patch.object(pa, 'open_dataset', open_dataset), \
-                mock.patch.object(pa, 'enter_pressed', lambda: next(stops)):
+                mock.patch.object(pa, 'enter_pressed', moving_hand(rig, stops)):
             pa.mode_record(rig.arm, rig.args(wrist_camera=2))
         self.assertEqual(opened, [['front', 'wrist']])
         ep = ds.episodes[0]
@@ -382,11 +417,11 @@ class WristCamera(unittest.TestCase):
     def test_a_camera_that_stops_giving_pictures_is_reported(self):
         starts, keeps = iter(['', 'q']), iter(['r'])
         rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
-                                 (r'Enter keeps it', lambda _p: next(keeps))])
+                                 (r'keeps it', lambda _p: next(keeps))])
         rig.cameras[2] = FakeCamera(shade=2, stalled=True)
         stops = iter([False] * 39 + [True])
         with mock.patch.object(pa, 'open_dataset', lambda *a: FakeDataset()), \
-                mock.patch.object(pa, 'enter_pressed', lambda: next(stops)):
+                mock.patch.object(pa, 'enter_pressed', moving_hand(rig, stops)):
             pa.mode_record(rig.arm, rig.args(wrist_camera=2))
         self.assertIn('WARN  the wrist camera gave 0.0 pictures a second', rig.text())
 

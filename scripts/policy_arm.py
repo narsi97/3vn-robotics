@@ -108,6 +108,7 @@ SPEED = 0.25                 # rad/s: the run's default cap, half of pick_place'
 FLOOR_MM = 3.0               # the jaw tip is never sent below this over the table
 SLOW_FRAME = 2.5             # a gap of this many frame periods in an episode is a stutter
 LOW_RATE = 0.9               # an episode below this share of FPS is offered for a redo
+STILL_DEG = 5.0              # an episode where no joint moves this far is empty (Enter pressed twice)
 REPORT_EVERY = 0.5           # s between lines in watch and run
 
 _log = None
@@ -409,9 +410,11 @@ def record_episode(read_state, read_frame, stop, fps=FPS, seconds=EPISODE_SECOND
             t0 -= delay          # late: the schedule moves, frames are never bunched up
     span = times[-1] - times[0] if len(times) > 1 else 0.0
     gaps = np.diff(times) if len(times) > 1 else np.zeros(1)
+    states = np.asarray([r[0] for r in rows], dtype=np.float64)
     report = {'frames': len(rows), 'seconds': span,
               'rate': (len(rows) - 1) / span if span > 0 else 0.0,
-              'longest_gap': float(gaps.max())}
+              'longest_gap': float(gaps.max()),
+              'moved': float(np.ptp(states, axis=0).max()) if states.size else 0.0}
     return rows, report
 
 
@@ -436,6 +439,9 @@ def episode_problem(report, fps=FPS):
     """Why an episode is worth redoing, or None."""
     if report['frames'] < fps:
         return f'only {report["frames"]} frames: under a second'
+    if report.get('moved', STILL_DEG) < STILL_DEG:
+        return (f'no joint moved more than {report["moved"]:.1f} deg: an empty episode '
+                '(Enter pressed twice at the start?)')
     if report['rate'] < LOW_RATE * fps:
         return f'recorded at {report["rate"]:.1f} a second, not {fps}'
     if report['longest_gap'] > SLOW_FRAME / fps:
@@ -501,8 +507,13 @@ def mode_record(arm, args):
                 + ', '.join(f'{c} {r:.0f}' for c, r in report['cameras'].items()))
             problem = episode_problem(report, args.fps)
             if problem:
+                # An empty or broken episode teaches the model to stand still:
+                # here Enter, the key pressed out of habit, throws it away.
                 say(f'  WARN  {problem}: worth doing again')
-            answer = pp.ask('Enter keeps it, r throws it away, q throws it away and finishes:')
+                answer = pp.ask('Enter throws it away, k keeps it anyway, q throws it away and finishes:')
+                answer = 'q' if answer == 'q' else ('' if answer == 'k' else 'r')
+            else:
+                answer = pp.ask('Enter keeps it, r throws it away, q throws it away and finishes:')
             if answer in ('r', 'q'):
                 say('  thrown away')
                 if answer == 'q':
