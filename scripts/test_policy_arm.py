@@ -299,6 +299,22 @@ class Running(unittest.TestCase):
         self.assertEqual(rig.bus.goals, [])
         self.assertEqual(model.calls, 0)
 
+    def test_a_slow_first_prediction_does_not_stop_the_run(self):
+        # 2026-12-13: on the M1 the model's first prediction took 0.7 to 1.1 s
+        # (the GPU warming up), over the loop's LATE_STOP; later ones, 20 ms.
+        rig = Rig(self, answers=[(r'Type go', 'go')])
+        model = FakeModel(pa.to_deg(rig.arm.positions(), NAMES))
+        fast = model.act
+
+        def act(*a):
+            if model.calls == 0:
+                rig.clock.advance(sb.LATE_STOP + 0.3)   # the fake clock: as if it took that long
+            return fast(*a)
+        model.act = act
+        with mock.patch.object(pa, 'Model', lambda path, device: model):
+            pa.mode_run(rig.arm, rig.args(model=str(rig.root), seconds=1.0))
+        self.assertGreater(len(rig.bus.goals), 20, 'the run stopped before it started')
+
     def test_run_refuses_a_speed_over_the_cap(self):
         rig = Rig(self)
         with self.assertRaises(SystemExit):

@@ -791,6 +791,11 @@ def drive(arm, model, camera, args, live):
     names = joint_names(arm)
     limits = joint_limits(arm, arm.profile, read_user_limits())
     driver = Driver(arm, limits, args.speed, args.floor_mm / 1000, args.fps, live)
+    # The first prediction warms the GPU up (0.7 to 1.1 s on the M1 with MPS,
+    # about 20 ms after, measured 2026-12-13): made here, before the timed
+    # loop, so a run does not start a second behind and stop itself.
+    model.reset()
+    model.act(to_deg(arm.positions(), names), camera.get(), args.task)
     model.reset()
     task = args.task
     t0 = time.monotonic()
