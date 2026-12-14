@@ -2285,9 +2285,15 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
         rec = []
         if 'record' in have:
             rec = [f'<button class="rec" data-record aria-pressed="false" aria-label="Record" '
-                   f'title="Record the arm\'s targets">{icon("rec")}<span>Record</span></button>',
+                   f'title="Record: the sim\'s motion, and an episode when the real arm is armed (✕)">{icon("rec")}<span>Record</span></button>',
                    f'<button data-replay disabled aria-label="Replay" title="Replay the recording">'
                    f'{icon("play")}<span>Replay</span></button>']
+            # On the Lab page with a real arm: where episodes go, and the
+            # cameras. The same recorder: Record above starts it either way.
+            if real_arm:
+                rec.append('<button data-toggle="p-record" aria-pressed="false" aria-label="Dataset" '
+                           'title="Where the real arm\'s episodes go, the task and the cameras">'
+                           f'{icon("tasks")}<span>Dataset</span></button>')
         # aria-label on each: on a phone the words are hidden and the
         # icon alone is left, which has no name of its own.
         # On the Lab page the tool bar folds away to one button, so it
@@ -2439,6 +2445,11 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                      '<button class="x" data-close="p-arm" aria-label="Close">&times;</button>'
                      '</header><div class="body" id="arm-body"><p class="sub">Connect a real '
                      f'{esc(robot['name'])} over USB, in Chrome or Edge on a computer.</p></div></section>')
+        parts.append('<section class="panel" id="p-record" aria-labelledby="h-record" hidden>'
+                     f'<header><{hx} id="h-record">Record</{hx}>'
+                     '<button class="x" data-close="p-record" aria-label="Close">&times;</button>'
+                     '</header><div class="body" id="record-body"><p class="sub">Record keeps the '
+                     'sim\'s motion; with a real arm armed, it saves training episodes.</p></div></section>')
         parts.append('<section class="panel" id="p-leader" aria-labelledby="h-leader" hidden>'
                      f'<header><{hx} id="h-leader">Leader arm</{hx}>'
                      '<button class="x" data-close="p-leader" aria-label="Close">&times;</button>'

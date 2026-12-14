@@ -1559,8 +1559,8 @@ async function main() {
   //     moves straight along X, Y and Z.
   // In both, R2 closes the jaw and L2 opens it, as far as they are
   // pressed; Square held is Shift (faster); Circle holds the real arm, as
-  // Esc does; Cross starts and stops a recorded episode (the Arm panel's
-  // step 4); Options sends the arm to its start pose.
+  // Esc does; Cross starts and stops the recorder (an episode too,
+  // when the real arm is armed); Options sends the arm to its start pose.
   // Velocity control, as the keys are: let go and it stops. A browser
   // shows a controller to the page only after one of its buttons is
   // pressed with the page in front.
@@ -1674,7 +1674,7 @@ async function main() {
     ['Triangle', 'switch to tip mode', 'switch to excavator mode'],
     ['Square, held', 'faster', 'faster'],
     ['Circle', 'hold the real arm (as Esc)', 'the same'],
-    ['Cross', 'start / stop an episode (Real arm, step 4)', 'the same'],
+    ['Cross', 'start / stop recording (an episode when armed)', 'the same'],
     ['Options', 'back to the start pose', 'the same'],
   ];
   function paintPadPanel(force) {
@@ -3341,33 +3341,54 @@ async function main() {
                   : { x: Math.round((w - iw) / 2), y: h - ih - 64, w: iw, h: ih };
   }
 
-  // Record and replay: the arm's setpoints, sampled as they happen. The
-  // germ of a dataset, which Tier 6 records from the real arm.
+  // Record and replay: one recorder. It always keeps the arm's setpoints,
+  // sampled as they happen, for Replay and the Inspector's Dataset view.
+  // With the real arm armed, the Record panel's side (realRec, filled by
+  // the Arm code) also saves a training episode: cameras, servo counts.
+  // The tool bar's Record, the panel's button and Cross all toggle it.
   let recording = null;
   let recorded = null;
   const recButton = $('[data-record]');
   const playButton = $('[data-replay]');
-  if (recButton) recButton.addEventListener('click', () => {
-    if (recording) {
-      // The state at the moment Record stops, so a recording always ends
-      // where the arm is, however few frames the motion took.
-      recording.push({ t: (performance.now() - recording.t0) / 1000, q: ALL.map((n) => J[n].q) });
-      recorded = recording.length > 1 && recording.some((r) => r.q.some((v, k) => v !== recording[0].q[k]))
-        ? recording : null;
-      const seconds = recorded ? recorded[recorded.length - 1].t : 0;
-      recording = null;
-      recButton.setAttribute('aria-pressed', 'false');
-      playButton.disabled = !recorded;
-      if (recorded) events.set('record', performance.now());
-      say(recorded ? `recorded ${seconds.toFixed(1)} s, ${recorded.length} samples` : 'nothing recorded');
-    } else {
-      // And where it starts: the first sample is the arm as Record is pressed.
-      recording = [{ t: 0, q: ALL.map((n) => J[n].q) }];
-      recording.t0 = performance.now();
-      recButton.setAttribute('aria-pressed', 'true');
-      say('recording: move the arm, then press Record again');
+  const realRec = { armed: () => false, running: () => false, start: null, stop: null, paint: () => {} };
+  function recPaint() {
+    for (const b of $$('[data-record]')) b.setAttribute('aria-pressed', String(!!recording));
+    if (playButton) playButton.disabled = !recorded || !!recording;
+    realRec.paint();
+  }
+  function recBegin() {
+    if (recording) return;
+    if (realRec.armed() && realRec.start) {
+      const why = realRec.start();
+      if (why) { recPaint(); return; }
     }
-  });
+    // The first sample is the arm as Record is pressed.
+    recording = [{ t: 0, q: ALL.map((n) => J[n].q) }];
+    recording.t0 = performance.now();
+    if (!realRec.running()) say('recording: move the arm, then press Record again');
+    recPaint();
+  }
+  // failed: why a real episode is thrown away; the sim's motion is kept.
+  function recEnd(failed) {
+    if (!recording) return;
+    // The state at the moment Record stops, so a recording always ends
+    // where the arm is, however few frames the motion took.
+    recording.push({ t: (performance.now() - recording.t0) / 1000, q: ALL.map((n) => J[n].q) });
+    const done = recording;
+    recording = null;
+    recorded = done.length > 1 && done.some((r) => r.q.some((v, k) => v !== done[0].q[k])) ? done : recorded;
+    if (recorded === done) events.set('record', performance.now());
+    if (realRec.running()) {
+      realRec.stop(failed);  // says what became of the episode
+    } else {
+      const seconds = recorded === done ? done[done.length - 1].t : 0;
+      say(recorded === done ? `recorded ${seconds.toFixed(1)} s, ${done.length} samples` : 'nothing recorded');
+    }
+    recPaint();
+  }
+  function recToggle() { if (recording) recEnd(); else recBegin(); }
+  padHooks.record = recToggle;
+  if (recButton) recButton.addEventListener('click', recToggle);
   if (playButton) playButton.addEventListener('click', () => {
     if (!recorded) return;
     // Drive to where the recording starts, at the speed limit, rather
@@ -4022,27 +4043,7 @@ async function main() {
           `<button class="chip" id="arm-p-profile" disabled>P ${profileP.join('/')} (the profile's)</button></div>` +
           '<p class="sub" id="arm-gain"></p>'
         : '') +
-      '<p class="arm-step">4 · Record episodes for training</p>' +
-      '<p class="sub">Armed, drive the arm with a controller (or the keys). Each episode saves what the cameras ' +
-      'saw, where every joint was and where it was told to go, 30 times a second, into the folder you choose: ' +
-      'choose <code>datasets/policy/incoming</code>. Then <code>make policy-import NAME=…</code> makes the ' +
-      'training dataset. Put the pieces somewhere new each time, and keep your hands out of the picture. ' +
-      'Cross on the controller starts and stops an episode; Circle holds the arm.</p>' +
-      ('showDirectoryPicker' in window ? '' : '<p class="sub">This browser cannot write to a folder: it needs Chrome or Edge.</p>') +
-      '<div class="arm-buttons"><button class="chip" id="rec-folder">Choose folder…</button>' +
-      '<span class="sub" id="rec-where"></span></div>' +
-      '<div class="arm-buttons rec-fields"><label class="sub">Dataset <input id="rec-name" value="teleop" ' +
-      'spellcheck="false" autocomplete="off" maxlength="48"></label>' +
-      '<label class="sub">Task <input id="rec-task" placeholder="move the blocks from the left to the right" ' +
-      'autocomplete="off" maxlength="120"></label></div>' +
-      '<div class="arm-buttons rec-fields"><label class="sub">Front <select id="rec-front"></select></label>' +
-      '<label class="sub">Wrist <select id="rec-wrist"><option value="">none</option></select></label>' +
-      '<button class="chip" id="rec-cams">Start cameras</button></div>' +
-      '<div class="rec-views"><video id="rec-front-view" muted playsinline hidden></video>' +
-      '<video id="rec-wrist-view" muted playsinline hidden></video></div>' +
-      '<div class="arm-buttons"><button class="chip" id="rec-go" disabled>Record episode (✕)</button>' +
-      '<button class="chip" id="rec-drop" disabled>Throw the last away</button></div>' +
-      '<p class="sub" id="rec-state" role="status"></p>';
+      '<p class="sub">Recording episodes is in the Record panel (the tool bar\'s Dataset).</p>';
     const live = document.createElement('div');
     live.className = 'arm-live';
     live.hidden = true;
@@ -4266,6 +4267,30 @@ async function main() {
     // a 320 x 240 picture from each camera, stretched from 640 x 480 as
     // policy_arm.py's are. Written when the episode stops, episode.json
     // last, so a folder without it is a half-written one.
+    const recBody = $('#record-body');
+    if (recBody) recBody.innerHTML =
+            '<p class="sub">One recorder for the sim and the real arm: Record in the tool bar, the button below and ✕ on the controller all start and stop it. Unarmed, it keeps the sim\'s motion in this page (Replay; the Inspector\'s Dataset view). Armed, drive the arm with a controller (or the keys). Each episode saves what the cameras ' +
+      'saw, where every joint was and where it was told to go, 30 times a second, into the folder you choose: ' +
+      'choose <code>datasets/policy/incoming</code>. Then <code>make policy-import NAME=…</code> makes the ' +
+      'training dataset. Put the pieces somewhere new each time, and keep your hands out of the picture. ' +
+      'Circle on the controller holds the arm.</p>' +
+      ('showDirectoryPicker' in window ? '' : '<p class="sub">This browser cannot write to a folder: it needs Chrome or Edge.</p>') +
+      '<div class="arm-buttons"><button class="chip" id="rec-folder">Choose folder…</button>' +
+      '<span class="sub" id="rec-where"></span></div>' +
+      '<div class="arm-buttons rec-fields"><label class="sub">Dataset <input id="rec-name" value="teleop" ' +
+      'spellcheck="false" autocomplete="off" maxlength="48"></label>' +
+      '<label class="sub">Task <input id="rec-task" placeholder="move the blocks from the left to the right" ' +
+      'autocomplete="off" maxlength="120"></label></div>' +
+      '<div class="arm-buttons rec-fields"><label class="sub">Front <select id="rec-front"></select></label>' +
+      '<label class="sub">Wrist <select id="rec-wrist"><option value="">none</option></select></label>' +
+      '<button class="chip" id="rec-cams">Start cameras</button></div>' +
+      '<div class="rec-views"><video id="rec-front-view" muted playsinline hidden></video>' +
+      '<video id="rec-wrist-view" muted playsinline hidden></video></div>' +
+      '<div class="arm-buttons"><button class="chip" id="rec-go" disabled>Record (✕)</button>' +
+      '<button class="chip" id="rec-drop" disabled>Throw the last away</button></div>' +
+      '<p class="sub" id="rec-state" role="status"></p>';
+    const rel = (id) => recBody.querySelector(`#${id}`);
+    function recShow(text) { rel('rec-state').textContent = text; say(text.toLowerCase()); }
     const REC = { fps: 30, width: 320, height: 240, seconds: 180, movedDeg: 5 };
     let recDir = null;
     const recCams = {};              // camera -> {stream, video, canvas}
@@ -4274,22 +4299,23 @@ async function main() {
     let recLast = null;              // {parent, name}: the last episode written
     let recKept = 0;
     let lastGoals = null;            // counts sent this cycle, by servo id
-    const recName = () => el('rec-name').value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
-    const recTask = () => el('rec-task').value.trim();
+    const recName = () => rel('rec-name').value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+    const recTask = () => rel('rec-task').value.trim();
     const stampNow = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
     function paintRec() {
-      const go = el('rec-go');
-      go.textContent = rec ? 'Stop episode (✕)' : recSaving ? 'Saving…' : 'Record episode (✕)';
-      go.disabled = recSaving || (!rec && !(armed && recDir && recCams.front));
-      go.title = rec ? '' : !recDir ? 'Choose a folder first' : !recCams.front ? 'Start the cameras first' : !armed ? 'Arm first' : '';
-      el('rec-drop').disabled = !recLast || !!rec || recSaving;
-      el('rec-where').textContent = recDir ? `writing to ${recDir.name}/${recName() || '…'}` : '';
+      const go = rel('rec-go');
+      go.textContent = recording ? 'Stop (✕)' : recSaving ? 'Saving…' : armed ? 'Record an episode (✕)' : 'Record the sim (✕)';
+      go.disabled = recSaving || (!recording && armed && !(recDir && recCams.front));
+      go.title = recording ? '' : !armed ? 'Unarmed: the sim\'s motion, kept in this page'
+        : !recDir ? 'Choose a folder first' : !recCams.front ? 'Start the cameras first' : '';
+      rel('rec-drop').disabled = !recLast || !!rec || recSaving;
+      rel('rec-where').textContent = recDir ? `writing to ${recDir.name}/${recName() || '…'}` : '';
       if (rec) {
         const t = (performance.now() - rec.start) / 1000;
-        el('rec-state').textContent = `Recording episode: ${t.toFixed(1)} s, ${rec.rows.length} samples. ` +
+        rel('rec-state').textContent = `Recording episode: ${t.toFixed(1)} s, ${rec.rows.length} samples. ` +
           'Cross or Stop ends it; Circle or Esc holds the arm and throws it away.';
-      } else {
-        el('rec-state').textContent = recKept ? `${recKept} episode(s) saved this session.` : '';
+      } else if (!recSaving && !rel('rec-state').textContent) {
+        rel('rec-state').textContent = recKept ? `${recKept} episode(s) saved this session.` : '';
       }
     }
     async function writeFile(dir, name, data) {
@@ -4311,7 +4337,7 @@ async function main() {
     async function startCams() {
       for (const c of Object.values(recCams)) for (const t of c.stream.getTracks()) t.stop();
       for (const k of Object.keys(recCams)) delete recCams[k];
-      const want = { front: el('rec-front').value, wrist: el('rec-wrist').value };
+      const want = { front: rel('rec-front').value, wrist: rel('rec-wrist').value };
       try {
         for (const cam of ['front', 'wrist']) {
           if (cam === 'wrist' && (!want.wrist || want.wrist === want.front)) continue;
@@ -4328,22 +4354,24 @@ async function main() {
           canvas.height = REC.height;
           recCams[cam] = { stream, video, canvas, ctx: canvas.getContext('2d') };
         }
-        el('rec-wrist-view').hidden = !recCams.wrist;
+        rel('rec-wrist-view').hidden = !recCams.wrist;
         await listCams();
         const label = (cam) => recCams[cam].stream.getVideoTracks()[0].label || cam;
-        show(`Cameras on: front ${label('front')}` + (recCams.wrist ? `, wrist ${label('wrist')}` : ', no wrist camera') +
+        recShow(`Cameras on: front ${label('front')}` + (recCams.wrist ? `, wrist ${label('wrist')}` : ', no wrist camera') +
              '. A dataset keeps the cameras it starts with.');
       } catch (e) {
-        show(`The cameras did not start: ${e.message || e}.`);
+        recShow(`The cameras did not start: ${e.message || e}.`);
       }
       paint();
     }
-    async function recStart() {
-      if (rec || recSaving) return;
+    // Called by the shared recorder when it starts with the arm armed: a
+    // reason not to record, or null and the real episode is running.
+    function recStart() {
+      if (rec || recSaving) return 'still saving the last episode';
       const why = !recDir ? 'choose a folder first' : !recCams.front ? 'start the cameras first'
         : !armed ? 'arm first: an episode is the arm driven' : !recName() ? 'name the dataset'
           : !recTask() ? 'say what the episodes do, in Task' : null;
-      if (why) { show(`Not recording: ${why}.`); rumble(0.5, 0, 200); paint(); return; }
+      if (why) { recShow(`Not recording: ${why}.`); rumble(0.5, 0, 200); paint(); return why; }
       // start: when the episode began, for its times; t0: the schedule,
       // which moves on when a sample is late.
       rec = { start: performance.now(), t0: performance.now(), k: 0, rows: [], gaps: 0, timer: null,
@@ -4352,11 +4380,12 @@ async function main() {
       rumble(0.2, 0.6, 120);
       say('recording an episode');
       recTick();
+      return null;
     }
     function recTick() {
       const r = rec;
       if (!r) return;
-      if (!armed) { recStop('the arm stopped following'); return; }
+      if (!armed) { recEnd('the arm stopped following'); return; }
       const now = performance.now();
       const t = (now - r.start) / 1000;
       const state = ids.map((id) => lastCounts[id]);
@@ -4372,7 +4401,7 @@ async function main() {
         r.gaps += 1;
       }
       r.k += 1;
-      if (t >= REC.seconds) { recStop(); return; }
+      if (t >= REC.seconds) { recEnd(); return; }
       // On a schedule, as the terminal recorder keeps one: late, the
       // schedule moves rather than bunching samples up.
       let next = r.t0 + (r.k * 1000) / REC.fps;
@@ -4394,9 +4423,9 @@ async function main() {
       const drop = failed ? failed
         : rows.length < REC.fps ? 'under a second of it'
           : moved < REC.movedDeg ? `no joint moved ${REC.movedDeg}° (an empty episode teaches the model to stand still)` : null;
-      if (drop) { show(`Episode thrown away: ${drop}.`); rumble(0.5, 0, 200); paint(); return; }
+      if (drop) { recShow(`Episode thrown away: ${drop}.`); rumble(0.5, 0, 200); paint(); return; }
       recSaving = true;
-      show(`Saving ${rows.length} samples…`);
+      recShow(`Saving ${rows.length} samples…`);
       paint();
       try {
         const name = recName();
@@ -4427,44 +4456,49 @@ async function main() {
         recLast = { parent, name: epName };
         recKept += 1;
         rumble(0.3, 0.3, 120);
-        show(`Episode saved: ${rows.length} samples in ${seconds.toFixed(1)} s, ${name}/${epName}` +
+        recShow(`Episode saved: ${rows.length} samples in ${seconds.toFixed(1)} s, ${name}/${epName}` +
              (rate < REC.fps * 0.9 ? ` (only ${rate.toFixed(0)} a second: worth throwing away)` : '') +
              `. ${recKept} this session.`);
       } catch (e) {
-        show(`The episode was not saved: ${e.message || e}.`);
+        recShow(`The episode was not saved: ${e.message || e}.`);
       } finally {
         recSaving = false;
         paint();
       }
     }
-    el('rec-folder').addEventListener('click', async () => {
-      if (!('showDirectoryPicker' in window)) { show('This browser cannot write to a folder: use Chrome or Edge.'); return; }
+    rel('rec-folder').addEventListener('click', async () => {
+      if (!('showDirectoryPicker' in window)) { recShow('This browser cannot write to a folder: use Chrome or Edge.'); return; }
       try {
         recDir = await window.showDirectoryPicker({ id: '3vn-teleop', mode: 'readwrite' });
-        show(`Episodes go to ${recDir.name}/${recName() || '…'}.`);
+        recShow(`Episodes go to ${recDir.name}/${recName() || '…'}.`);
       } catch (e) {
-        if (!(e && e.name === 'AbortError')) show(`No folder: ${e.message || e}.`);
+        if (!(e && e.name === 'AbortError')) recShow(`No folder: ${e.message || e}.`);
       }
       paint();
     });
-    el('rec-cams').addEventListener('click', startCams);
-    el('rec-name').addEventListener('input', paint);
-    el('rec-go').addEventListener('click', () => (rec ? recStop() : recStart()));
-    el('rec-drop').addEventListener('click', async () => {
+    rel('rec-cams').addEventListener('click', startCams);
+    rel('rec-name').addEventListener('input', paint);
+    rel('rec-task').addEventListener('input', paint);
+    rel('rec-go').addEventListener('click', recToggle);
+    rel('rec-drop').addEventListener('click', async () => {
       if (!recLast || rec || recSaving) return;
       try {
         await recLast.parent.removeEntry(recLast.name, { recursive: true });
-        show(`Thrown away: ${recLast.name}.`);
+        recShow(`Thrown away: ${recLast.name}.`);
         recKept -= 1;
         recLast = null;
       } catch (e) {
-        show(`Not thrown away: ${e.message || e}.`);
+        recShow(`Not thrown away: ${e.message || e}.`);
       }
       paint();
     });
     if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) listCams().catch(() => {});
     padHooks.hold = (why) => hold(why);
-    padHooks.record = () => (rec ? recStop() : recStart());
+    realRec.start = recStart;
+    realRec.stop = recStop;
+    realRec.running = () => !!rec;
+    realRec.armed = () => armed;
+    realRec.paint = () => paint();
     padHooks.speed = () => (armed ? SLOW : Infinity);
 
     // Stop following, and hold where the arm is now: torque stays on.
@@ -4475,7 +4509,7 @@ async function main() {
       sent = null;
       lastGoals = null;
       const dropped = rec ? ' The episode being recorded was thrown away.' : '';
-      if (rec) recStop(`the arm was held (${why})`);
+      if (rec) recEnd(`the arm was held (${why})`);
       try {
         const counts = await bus.positions(ids);
         const goals = {};
