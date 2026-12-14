@@ -84,7 +84,8 @@ The deploy pulls before stopping the running container, so a slow or
 failed download never leaves a robot down, and waits on `/readyz` rather
 than `/healthz` — liveness only says the process answers.
 
-**It has never run against hardware, because no arm exists.** It fails at
+**It has never deployed to a robot.** The SO-101 is driven from a
+laptop over USB, so there is no robot host for it to SSH into yet. It fails at
 the SSH step with an explanation, which is correct: a deploy pipeline
 that reports success against nothing is worse than one that admits it
 cannot proceed.

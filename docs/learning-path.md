@@ -104,7 +104,7 @@ Two consequences worth internalising early:
 | 2 Simulation | `make sim`, `make scenario NAME=all` | yes |
 | 3 Control | `make mock` vs `make sim` — same commands, two backends | yes |
 | 4 Testing | `make test`, `make test-ros`, `make test-sim` | yes |
-| 5 Firmware | Protocol, framing and `Esp32SystemInterface` are written and unit-tested against a fake transport | **software only** |
+| 5 Firmware (3VN Arm 1) | Protocol, framing and `Esp32SystemInterface` are written and unit-tested against a fake transport. The SO-101 needs none of it | **software only** |
 | 6 Docker | `make runtime`, `make runtime-verify` | yes |
 | 7 CI/CD | Fork it; the workflows run on your own Actions minutes | yes |
 | 8 Deployment | Everything but pushing to a VPS you own | mostly |
@@ -116,10 +116,10 @@ Two consequences worth internalising early:
 | 14 ML | `make train` — a real model on data you generated | yes |
 | 15 MLOps | `make registry-*`, `make serve` | yes |
 
-Phase 5 is the only genuine gap, and it is narrower than it sounds: the
-firmware, the wire protocol and the hardware interface all exist and are
-tested. What you cannot do is watch a real servo fail to reach a
-commanded angle.
+The gap is real hardware, and it is narrower than it sounds. The
+SO-101's `feetech` target is rehearsed with nothing plugged in (see
+[so101.md](so101.md#rehearsing-the-swap-with-nothing-plugged-in)). What
+you cannot do is watch a real servo fail to reach a commanded angle.
 
 ## What simulation will not teach you
 
@@ -131,13 +131,16 @@ every one of these has already cost this project something real:
   too light. Tipping margins had been computed for fifteen phases against
   a robot nobody had designed. Simulation will happily run a lie.
 - **Backlash, friction and flex.** Gazebo joints are perfect. A printed
-  PLA arm on hobby servos is not, and the gap shows up as an end effector
+  PLA arm on hobby servos is not (on the SO-101, the shoulder and elbow
+  stop short on the raise until their servo gains are raised; see
+  [so101.md](so101.md#the-servos-gains)), and the gap shows up as an end effector
   that is tens of millimetres from where the URDF says it is.
 - **Press fits and tolerances.** No geometric check tells you whether a
   bushing presses into its bore. You print one and try it.
 - **Power.** Nothing here browns out, stalls or overheats.
-- **Skid-steer scrub**, partially. It is modelled, but the coefficient
-  depends on your actual wheels and your actual floor.
+- **Wheel slip**, partially. The 3VN Arm 1's skid-steer scrub is
+  modelled, but the coefficient depends on your actual wheels and floor.
+  The XLeRobot's omni wheels will have their own.
 
 The correct way to hold this: **simulation tells you whether your
 software is right. It does not tell you whether your robot is right.**
@@ -149,8 +152,9 @@ trusted before any of the above is known.
 1. `make play` and `make drive`. Break things. Drive into the bench.
 2. `make test` — read three tests, not thirty. Start with
    `test_ros2_control_targets.py`: it is the architecture, asserted.
-3. Change a number in `config/threevn_arm_v1.yaml` — a joint limit, a
-   link length. Run `make test`. Watch which tests fail and why.
+3. Change a number in a robot profile — a joint limit or a named pose
+   in `so101_follower.yaml`, or a link length in the 3VN Arm 1's
+   `threevn_arm_v1.yaml`. Run `make test`. Watch which tests fail and why.
 4. `make mock`, then `make sim`, and send the *same* action goal to both.
    That is the decoupling claim, demonstrated rather than asserted.
 5. `make scenario NAME=pick_and_place` with `make play` running.
@@ -164,13 +168,13 @@ trusted before any of the above is known.
 Nothing above is thrown away. You change one argument:
 
 ```bash
-make robot            # target=esp32 instead of target=gz
+make robot            # target=feetech instead of target=gz
 ```
 
-Today that fails with a pluginlib "class not found" until the firmware is
-flashed, which is the honest state of the project. Every scenario, every
-test and every line of `RobotClient` stays exactly as it is — because
-none of them ever knew which target they were talking to.
+That drives a real SO-101 through ROS, and has (2026-12-12). Every
+scenario, every test and every line of `RobotClient` stays exactly as it
+is — because none of them ever knew which target they were talking to.
 
-See [bom-hardware.md](bom-hardware.md) for what to buy and
-[cad.md](cad.md) for what to print.
+See [so101.md](so101.md) for the arm, its first real run and what it
+has not done yet. The XLeRobot, in Season 2, grows from the same arm:
+[xlerobot.md](xlerobot.md).

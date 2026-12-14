@@ -167,5 +167,6 @@ decision living in three places produced the same bug three times — see
   model-versus-geometry gap are exactly the numbers that belong on the
   OpenTelemetry stack, and connecting them is a small job that is not
   done.
-- **Nothing has been deployed to real hardware**, because no robot has
-  been built.
+- **No model has moved real hardware.** The SO-101 exists and runs
+  through ROS, but no model from this registry has driven it; see
+  [so101.md](so101.md#what-does-not-work-yet).

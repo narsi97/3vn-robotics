@@ -55,7 +55,7 @@ conditions:
 
 Stale effort or temperature never counts against the robot: a robot
 whose state has stopped is already not ready for that reason. A joint
-with no effort reading, like every joint of the 3VN arm, shows no load
+with no effort reading, like every joint of the 3VN Arm 1, shows no load
 and is never judged; the check is missing, not passed.
 
 This matters because the trajectory controller can report `SUCCEEDED`
@@ -124,7 +124,9 @@ Unknown fields are shown in amber on the dashboard and logged as a warning
 at startup. A robot that cannot say which commit it is running is a robot
 nobody can debug, and the time to notice is before an incident.
 
-`firmware_version` stays `unknown` until Phase 5, which is accurate.
+`firmware_version` stays `unknown`, which is accurate: the SO-101 has
+no firmware of this project's (its servos run Feetech's), and the 3VN
+Arm 1's ESP32 has never been flashed.
 
 ## House-style deviation
 

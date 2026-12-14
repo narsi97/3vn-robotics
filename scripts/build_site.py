@@ -118,6 +118,7 @@ CURRICULUM = [
     ('Start here', [
         ('getting-started.md', 'Getting started'),
         ('so101.md', 'The SO-101'),
+        ('xlerobot.md', 'The XLeRobot (Season 2, planned)'),
         ('for-small-businesses.md', 'Is an open arm right for your task?'),
         ('learning-path.md', 'Learning it without a robot'),
         ('viewing.md', 'Three ways to watch'),

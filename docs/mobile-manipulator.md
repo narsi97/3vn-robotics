@@ -1,5 +1,12 @@
 # Mobile manipulator
 
+> **3VN Arm 1 only — kept, not taught.** That arm on its skid-steer base, in simulation. The course is taught
+> on the [SO-101](so101.md), and Season 2 grows it into an
+> [XLeRobot](xlerobot.md); neither uses what is on this page. The
+> 3VN Arm 1 is the arm this project was first built on. It was never
+> fabricated, but it is still in the tree and still tested
+> (`PROFILE=threevn_arm_v1`); see `course/archive/README.md`.
+
 ```bash
 make mm-sim                # headless
 make mm-sim GUI=1          # Gazebo GUI at http://localhost:8106/vnc.html

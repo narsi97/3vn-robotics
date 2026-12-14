@@ -128,8 +128,8 @@ with `-m slow`. Explicit beats clever here.
 ## Scenarios are tests and demos
 
 The six scenarios in `threevn_control` are written against `RobotClient`
-alone, so they run unchanged against `mock`, against Gazebo and, from
-Phase 5, against the physical arm.
+alone, so they run unchanged against `mock`, against Gazebo and
+against the physical SO-101 (`make robot`).
 
 ```bash
 make sim &                      # or: make mock &

@@ -1,7 +1,13 @@
 # Safety
 
 > **This is an educational hobby robot, not industrial equipment.**
-> MG996R servos have enough torque to hurt, and metal gears do not slip.
+> The SO-101's STS3215 servos have enough torque to pinch hard, and
+> metal gears do not slip.
+
+The robot in use is the SO-101 (and, in Season 2, the
+[XLeRobot](xlerobot.md), built from the same servo). Where a layer below
+applies only to the 3VN Arm 1, the arm the project was first built on,
+it says so.
 
 ## A measured finding: nothing below the seam enforces joint limits
 
@@ -67,11 +73,12 @@ It is **not a safety system**:
 
 | Layer | Status | Notes |
 |---|---|---|
-| Physical hard stops | **not designed yet** | The most trustworthy limit is one the mechanism cannot exceed. Should be part of the CAD. |
-| Servo travel | inherent | An MG996R cannot exceed ~180° of its own range. |
-| Firmware clamp | **done** | `firmware/esp32/include/joint_limits.hpp`. Limits are COMPILED IN, not sent over the wire - a limit the host can set is a limit the host can get wrong. Tested natively by `test_firmware_logic.cpp`, and a test asserts the duplicated values have not drifted from the profile. |
+| Physical hard stops | SO-101: the printed parts; 3VN Arm 1: **not designed** | The most trustworthy limit is one the mechanism cannot exceed. |
+| Servo position limits | **done** (SO-101) | Each STS3215 stores its own min and max angle in EEPROM and refuses to go past them, whatever the host sends. Measured and widened on the real arm 2026-12-09 (`servo_limits.py`); see [so101.md](so101.md). |
+| Host-side caps | **done** (SO-101) | `so101_bus.py` caps speed at 0.5 rad/s and refuses targets outside the stored limits; the course lab's Arm panel holds on Esc, blur or lag. |
+| Firmware clamp | **done** (3VN Arm 1 only) | `firmware/esp32/include/joint_limits.hpp`. Limits are COMPILED IN, not sent over the wire - a limit the host can set is a limit the host can get wrong. Tested natively by `test_firmware_logic.cpp`, and a test asserts the duplicated values have not drifted from the profile. |
 | `RobotClient` validation | **done** | Rejects out-of-limit goals before sending. |
-| `ros2_control` limits | **done** | `enforce_command_limits: true` on controller_manager. `ResourceManager` clamps every command below the hardware seam, so it holds for mock, Gazebo and the ESP32 alike. Asserted by `test_ros_integration.py`. |
+| `ros2_control` limits | **done** | `enforce_command_limits: true` on controller_manager. `ResourceManager` clamps every command below the hardware seam, so it holds for mock, Gazebo, the SO-101's Feetech bus and the ESP32 alike. Asserted by `test_ros_integration.py`. |
 | Physics (simulation only) | inherent | Useful in Gazebo, meaningless on hardware. |
 
 ## Practical rules
@@ -79,17 +86,21 @@ It is **not a safety system**:
 - **Cut power at the supply, not in software**, when something goes wrong.
   Have the plug or switch within reach before you power on.
 - Keep fingers clear of the gripper and the elbow while powered.
-- Power servos from a separate 5 V supply with a common ground — never
-  from the ESP32's USB rail. Four MG996R servos can draw several amps
-  under stall and will brown out the controller, which reads as random
-  firmware crashes.
+- Power the servos from the servo board's own supply, never from USB.
+  Servos draw amps under stall. (3VN Arm 1: a separate 5 V supply with a
+  common ground, never the ESP32's USB rail, or the controller browns
+  out and it reads as random firmware crashes.)
 - Use a current-limited bench supply for first power-on if you have one.
 - Do not leave the arm powered and unattended.
-- Expect the first motion after any firmware change to be wrong.
+- Expect the first motion after any change to limits, gains or
+  firmware to be wrong. Start from the folded rest, slowly.
 
 ## Emergency stop
 
-**Partly implemented.** The firmware has a latching stop:
+**SO-101: the power switch is the stop.** Nothing in software replaces
+it. Keep it within reach before you power on.
+
+**3VN Arm 1: partly implemented.** Its firmware has a latching stop:
 
 - `kFlagEmergencyStop` cuts torque immediately.
 - It **stays latched** when the stop command stops arriving. An e-stop
@@ -109,7 +120,9 @@ on.**
 
 ## What a lost heartbeat does, and why
 
-250 ms of silence from the host (12 missed frames at 50 Hz) trips the
+This section is the 3VN Arm 1's firmware. On the SO-101 the same rule
+holds at the host: a stale command or a lost link stops the motion and
+holds position. 250 ms of silence from the host (12 missed frames at 50 Hz) trips the
 firmware's timeout. It then **holds position** rather than releasing.
 
 Releasing would drop the arm under gravity. On a desk that means the

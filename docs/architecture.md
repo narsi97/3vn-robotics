@@ -17,9 +17,10 @@ physical robot.
           ┌───────────────────┼───────────────────┐
           │                   │                   │
    mock_components     gz_ros2_control      threevn_hardware
-   GenericSystem       GazeboSimSystem      Esp32SystemInterface
-          │                   │                   │
-     no sim, no HW      Gazebo Harmonic      real servos (Phase 5)
+   GenericSystem       GazeboSimSystem      FeetechSystemInterface
+          │                   │             (Esp32SystemInterface
+          │                   │              for the 3VN Arm 1)
+     no sim, no HW      Gazebo Harmonic      real servos
 ```
 
 Selecting between them is a **launch argument**:
@@ -27,15 +28,22 @@ Selecting between them is a **launch argument**:
 ```bash
 make mock     # target:=mock
 make sim      # target:=gz
-make robot    # target:=esp32
+make robot    # target:=feetech for the SO-101 (the default PROFILE),
+              # target:=esp32 for PROFILE=threevn_arm_v1
 ```
+
+The SO-101's STS3215 servos are bus servos with their own controllers, so
+`FeetechSystemInterface` talks to them directly over the servo board's
+USB serial. The 3VN Arm 1 used hobby PWM servos, which need a
+microcontroller in between: that is the only reason the ESP32 and its
+[firmware](firmware.md) exist.
 
 Everything above the plugin — kinematics, controllers, topics, actions,
 tests, the future dashboard — is byte-identical in all three cases.
 
 ## Why `ros2_control` and not a bridge node
 
-The obvious alternative is a node that talks serial to the ESP32 and
+The obvious alternative is a node that talks serial to the servos and
 republishes ROS topics. That is the "proprietary RPC layer" the project
 specification forbids, and it fails the decoupling requirement: the
 application would be talking to *that node's* interface, which differs
@@ -116,8 +124,10 @@ See [ADR-0005](decisions/0005-yaml-single-source.md).
 
 ## What this leaves room for
 
-- **Phase 5, ESP32.** A new package implementing one plugin class. Nothing
-  above the seam changes.
+- **New hardware is one plugin class.** The ESP32 (Phase 5, for the 3VN
+  Arm 1) and then the SO-101's Feetech bus each arrived that way, and
+  nothing above the seam changed. The XLeRobot (Season 2,
+  [xlerobot.md](xlerobot.md)) reuses the Feetech one.
 - **Phase 11, mobile manipulator.** `base_footprint` and `mount_plate_link`
   already exist, so attaching a base is one joint.
 - **Phase 12, perception.** `camera_optical_frame` already carries the
@@ -133,7 +143,7 @@ See [ADR-0005](decisions/0005-yaml-single-source.md).
    +------------------------------+      +---------------------+
    | ros2_control @ 50 Hz         |      | fleet view (Go)     |
    | threevn_bringup              |      | ~5 MB RSS           |
-   | threevn_hardware --> ESP32   |      | unlisted path       |
+   | threevn_hardware --> servos  |      | unlisted path       |
    | dashboard :8107              |      +---------------------+
    +--------------+---------------+                 ^
                   |                                 |

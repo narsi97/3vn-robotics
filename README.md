@@ -86,9 +86,9 @@ physical robot.
                   ros2_control
                           │
          ┌────────────────┼────────────────┐
-      mock               gz              esp32
-   (no sim,           Gazebo          real servos
-   no hardware)      Harmonic         (Phase 5)
+      mock               gz         feetech / esp32
+   (no sim,           Gazebo       real servos: SO-101
+   no hardware)      Harmonic      or archived 3VN arm
 ```
 
 That split is a **launch argument**, not a code fork:
@@ -96,7 +96,7 @@ That split is a **launch argument**, not a code fork:
 ```bash
 make mock     # no simulator, no hardware
 make sim      # Gazebo Harmonic
-make robot    # physical arm (Phase 5)
+make robot    # physical arm (SO-101 on Feetech servos)
 ```
 
 All three run the same launch files, the same controllers and the same
@@ -175,9 +175,10 @@ numbers, no code change. See
 [ADR-0005](docs/decisions/0005-yaml-single-source.md).
 
 Every mass carries a `provenance:` field — `measured`, `datasheet` or
-`estimated`. Today they are all `estimated`, because no physical arm
-exists yet. A test enforces the field, so that stays visible in the data
-rather than hidden in a comment.
+`estimated`. The archived 3VN arm's are all `estimated`, because it was
+never built. The SO-101 profile already has some values `measured` on
+the real arm. A test enforces the field, so what is guessed stays visible in
+the data rather than hidden in a comment.
 
 ---
 
