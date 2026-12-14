@@ -1,5 +1,12 @@
 # Bill of materials — hardware
 
+> **3VN Arm 1 only — kept, not taught.** What that arm would cost to buy and print. The course is taught
+> on the [SO-101](so101.md), and Season 2 grows it into an
+> [XLeRobot](xlerobot.md); neither uses what is on this page. The
+> 3VN Arm 1 is the arm this project was first built on. One set of its
+> parts was printed but never assembled; it is still in the tree and still tested
+> (`PROFILE=threevn_arm_v1`); see `course/archive/README.md`.
+
 > **Printed, not yet built.** The parts are parametric CAD generated
 > from the robot profile (`make cad`, see [cad.md](cad.md)), so the
 > filament figure below is measured from that geometry rather than

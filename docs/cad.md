@@ -1,5 +1,12 @@
 # Parametric CAD
 
+> **3VN Arm 1 only — kept, not taught.** The parametric CAD generated from that arm's profile. The course is taught
+> on the [SO-101](so101.md), and Season 2 grows it into an
+> [XLeRobot](xlerobot.md); neither uses what is on this page. The
+> 3VN Arm 1 is the arm this project was first built on. It was never
+> fabricated, but it is still in the tree and still tested
+> (`PROFILE=threevn_arm_v1`); see `course/archive/README.md`.
+
 ```bash
 make cad          # generate STL + STEP for both mechanisms
 make cad-test     # geometry and printability checks

@@ -1,7 +1,14 @@
 # Hardware
 
-> No physical arm exists yet, and every value in `config/*.yaml` is
-> still `provenance: estimated`. But the software side of Phase 5 is
+> **3VN Arm 1 only — kept, not taught.** Its joints, hobby PWM servos and ESP32 controller. The course is taught
+> on the [SO-101](so101.md), and Season 2 grows it into an
+> [XLeRobot](xlerobot.md); neither uses what is on this page. The
+> 3VN Arm 1 is the arm this project was first built on. It was never
+> fabricated, but it is still in the tree and still tested
+> (`PROFILE=threevn_arm_v1`); see `course/archive/README.md`.
+
+> This arm has not been built, and every value in `threevn_arm_v1.yaml`
+> is still `provenance: estimated`. The software side of Phase 5 is
 > done: the firmware, the protocol and the hardware interface all exist
 > and are tested without a device. See [firmware.md](firmware.md).
 

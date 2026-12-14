@@ -11,7 +11,7 @@ One system that evolves. Not twelve disconnected tutorials.
 | 2 | Gazebo simulation + scenarios | **done** |
 | 3 | ROS 2 control runtime, dashboard | **done** |
 | 4 | Full automated test layers | **done** |
-| 5 | ESP32 firmware + `Esp32SystemInterface` | **done** (software) |
+| 5 | ESP32 firmware + `Esp32SystemInterface` (3VN Arm 1) | **done** (software) |
 | 6 | Docker runtime images | **done** |
 | 7 | CI/CD pipelines | **done** |
 | 8 | VPS deployment | **done** |
@@ -22,6 +22,8 @@ One system that evolves. Not twelve disconnected tutorials.
 | 13 | Data pipeline | **done** (simulation) |
 | 14 | Machine learning | **done** (simulation) |
 | 15 | MLOps | **done** (simulation) |
+| 16 | SO-101: the taught robot, on real hardware | **in progress**: moves through ROS on the real arm; see [so101.md](so101.md#what-does-not-work-yet) |
+| 17 | XLeRobot, grown from the SO-101 (Season 2) | planned; see [xlerobot.md](xlerobot.md) |
 
 ## Packages that do not exist yet
 
@@ -93,13 +95,20 @@ The alternatives, for the record:
   EEZYbot design, but harder CAD and it changes the URDF (the linkage is a
   closed kinematic chain, which URDF cannot express directly).
 
-## Phase 5 is done in software, not on hardware
+## Real hardware: the SO-101, not the 3VN Arm 1
+
+The project was first built on its own arm, the 3VN Arm 1, which was
+never fabricated. The course is now taught on the SO-101, and that arm
+exists: it has been calibrated, range-mapped and driven through ROS
+(`make robot`, 2026-12-12). What it has and has not done is kept in
+[so101.md](so101.md#what-does-not-work-yet), not here.
+
+### Phase 5 (3VN Arm 1): done in software, not on hardware
 
 The firmware, the protocol and the hardware interface exist and are
-tested — 53 C++ tests, none of which need a device. `make robot` now
-loads the plugin and fails only because no ESP32 is attached.
-
-What remains needs physical parts:
+tested — 53 C++ tests, none of which need a device. `make robot
+PROFILE=threevn_arm_v1` loads the plugin and fails only because no ESP32
+is attached. What would remain, if that arm were ever built:
 
 - **No arm has been built.** Every dimension is still
   `provenance: estimated`.
@@ -157,14 +166,16 @@ and 7 are both CI/CD and will probably merge; Phase 5 may split.
 
 ## Tracked debt
 
-**Every physical value is `provenance: estimated`.** Link lengths, masses
-and joint limits in `config/*.yaml` are engineering guesses. After the
-first arm is fabricated, measure each link with calipers and a scale,
-update the YAML, and change `provenance` to `measured`. The plausibility
+**The 3VN Arm 1's physical values are all `provenance: estimated`.**
+Link lengths, masses and joint limits in `threevn_arm_v1.yaml` are
+engineering guesses, and stay so unless that arm is built. The SO-101's
+kinematics come from its upstream URDF, and its profile already carries
+`measured` values from the real arm; the rest still say where they came
+from. The plausibility
 tests (total mass 0.2–3.0 kg) will catch an order-of-magnitude error but
 not a 20% one.
 
-**Joint limits are now servo-derived, masses are not.** `effort` and
+**3VN Arm 1: joint limits are servo-derived, masses are not.** `effort` and
 `velocity` come from the MG996R and SG90 datasheets at 4.8 V, and
 `test_servo_limits.py` fails if any joint is configured beyond what its
 servo can deliver. Link *masses* remain `provenance: estimated` and still

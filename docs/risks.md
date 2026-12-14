@@ -14,7 +14,7 @@ What is known to be fragile, and what is done about it.
 | **Stale YAML after adding a file** — `--symlink-install` only links files present at build time | Documented; `make test` depends on `build`; tests read YAML from the same share dir xacro used | mitigated |
 | **Gripper mimic joint** is not enforced in Gazebo | `mock_components` and `robot_state_publisher` honour URDF `<mimic>`; gz-sim's DART engine does not, and says so at spawn. Fallback: two independently driven fingers on one controller | **confirmed** (2026-11-18) — in physics the right finger is passive and only the left one pushes; see manipulation.md |
 | **A joint parked on its hard stop** in Gazebo is held by the stop, not driven by its servo | The 3VN gripper's travel and command range sit 1 mm inside its stops; fast, ROS and Gazebo tests hold it there | **mitigated** for the 3VN gripper (2026-11-18); the SO-101 jaw keeps its raw limits as its command range, see so101.md |
-| **Every physical value is a guess** | `provenance: estimated` required by test; plausibility bounds (total mass 0.2–3.0 kg); re-measure tracked in roadmap | **open by design** |
+| **Physical values may be guesses** | `provenance` required by test; plausibility bounds (total mass 0.2–3.0 kg). The 3VN Arm 1's are all `estimated`; the SO-101's are partly `measured` on the real arm | **open by design** (3VN Arm 1); closing (SO-101) |
 | **Scope creep across 15 phases** | Deferred-package list in roadmap.md; only 3 packages exist | mitigated |
 | **CSP blocks the Phase 3 dashboard WebSocket** | Flagged in deployment.md with two concrete options | **open, Phase 3** |
 | **`ros2 topic pub` stamps `sec=0`** so TF ignores it — looks like broken TF | Documented in ros2.md | mitigated |
@@ -22,11 +22,12 @@ What is known to be fragile, and what is done about it.
 
 ## The honest one
 
-**Nothing here has touched a physical robot.** Every joint limit, link
-length and mass is an engineer's estimate. The tests prove the
-description is *internally consistent* and *physically plausible* — not
-that it matches any object in the world.
-
-That gap closes in Phase 5 and not before, and the `provenance` field
-exists so it stays visible in the data rather than fading into an
-assumption.
+**The SO-101 has touched the world; little else has.** The real arm has
+been calibrated, range-mapped and driven through ROS, but has not yet
+picked anything, run a learned policy or been deployed to. The 3VN Arm 1
+was never built: every one of its limits, lengths and masses is an
+engineer's estimate. The XLeRobot is a plan. The tests prove each
+description is *internally consistent* and *physically plausible* — only
+measurement on hardware says it matches an object in the world, and the
+`provenance` field keeps which is which visible in the data. What the
+SO-101 has not done yet: [so101.md](so101.md#what-does-not-work-yet).
