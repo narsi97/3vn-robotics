@@ -23,6 +23,8 @@ the model do the task, slowly, from the Mac.
                                            show it: you move the limp arm, ~50 times
     make policy-terminal CMD=record TASK='...' WRIST_CAMERA=1
                                            the same, with a second camera on the wrist
+    make policy-import NAME=teleop-blocks  episodes the browser lab recorded (a controller driving
+                                           the arm) into datasets/policy/<NAME>
     make policy-train                      train ACT on the Mac's GPU (MPS)
     make policy-train ARGS="--cameras front"   the same demonstrations, the front camera only
     make policy-terminal CMD=watch         the model runs, the arm stays limp: what it would do
@@ -72,7 +74,9 @@ with the calibration in use, the profile's measured stops of fitted parts
 """
 
 import argparse
+import csv
 import datetime
+import json
 import math
 import os
 import pathlib
@@ -95,6 +99,11 @@ DATASETS = ROOT / 'datasets/policy'
 USER_LIMITS = DATASETS / 'limits.yaml'
 RUNS = DATASETS / 'runs'
 LOG_PATH = DATASETS / 'session.log'
+# Where the browser lab's Arm panel writes its episodes (the person picks
+# the folder; the panel says to pick this one), one folder a dataset name.
+INCOMING = DATASETS / 'incoming'
+TELEOP_FORMAT = '3vn-teleop/1'
+IMPORTED = 'imported'          # written into an episode folder once it is in a dataset
 
 FPS = 30
 WIDTH, HEIGHT = 320, 240     # what is stored and what the model sees: small enough to train on a Mac
@@ -434,6 +443,112 @@ def episode_frames(rows, task):
             frame[image_key(cam)] = image
         frames.append(frame)
     return frames
+
+
+# ------------------------------------------------------------ the browser's episodes
+
+def teleop_episodes(folder):
+    """The browser's whole, not yet imported episodes in `folder`, oldest first.
+
+    episode.json is written last, so a folder without it was never finished."""
+    folder = pathlib.Path(folder)
+    return sorted(p for p in folder.glob('episode-*')
+                  if (p / 'episode.json').is_file() and not (p / IMPORTED).exists())
+
+
+def read_teleop_meta(path, names, cal):
+    """An episode's episode.json, checked against this profile."""
+    path = pathlib.Path(path)
+    meta = json.loads((path / 'episode.json').read_text())
+    if meta.get('format') != TELEOP_FORMAT:
+        raise ValueError(f'{path.name}: format {meta.get("format")!r}, not {TELEOP_FORMAT}')
+    if list(meta.get('joints') or []) != list(names):
+        raise ValueError(f'{path.name}: joints {meta.get("joints")}, not this profile\'s {list(names)}')
+    ids = [cal[n]['id'] for n in names]
+    if list(meta.get('ids') or []) != ids:
+        raise ValueError(f'{path.name}: servo ids {meta.get("ids")}, not this profile\'s {ids}')
+    cams = list(meta.get('cameras') or [])
+    if not cams or cams[0] != 'front' or any(c not in CAMERAS for c in cams):
+        raise ValueError(f'{path.name}: cameras {cams}: front, and perhaps wrist')
+    return meta
+
+
+def teleop_frames(path, meta, names, cal, task, width=WIDTH, height=HEIGHT):
+    """
+    Dataset frames from a browser episode, one at a time. The state is where
+    each servo was, the action where the page told it to go, both in servo
+    counts on disk and turned here into the profile's degrees, through the
+    profile's calibration: the same numbers the terminal recorder and a run
+    use. Unlike a hand-guided episode, the action is a real command.
+    """
+    from PIL import Image  # noqa: PLC0415  (LeRobot brings Pillow)
+    path = pathlib.Path(path)
+    with (path / 'samples.csv').open(newline='') as f:
+        rows = list(csv.reader(f))
+    want = ['t'] + [f'{n}.state' for n in names] + [f'{n}.goal' for n in names]
+    if rows[0] != want:
+        raise ValueError(f'{path.name}: samples.csv columns {rows[0]}, not {want}')
+    rows = rows[1:]
+    if len(rows) != meta.get('samples'):
+        raise ValueError(f'{path.name}: {len(rows)} samples, episode.json says {meta.get("samples")}')
+    for cam in meta['cameras']:
+        have = len(list((path / cam).glob('*.jpg')))
+        if have != len(rows):
+            raise ValueError(f'{path.name}: {have} {cam} pictures for {len(rows)} samples')
+    times = [float(r[0]) for r in rows]
+    if any(b < a for a, b in zip(times, times[1:])):
+        raise ValueError(f'{path.name}: its times go backwards (a page from before 2026-12-14): record it again')
+    k = len(names)
+    deg = lambda counts: np.array([math.degrees(bus.rad_of(cal[n], int(c)))  # noqa: E731
+                                   for n, c in zip(names, counts)], dtype=np.float32)
+    for i, row in enumerate(rows):
+        frame = {STATE: deg(row[1:1 + k]), ACTION: deg(row[1 + k:1 + 2 * k]), 'task': task}
+        for cam in meta['cameras']:
+            image = Image.open(path / cam / f'{i:06d}.jpg').convert('RGB')
+            if image.size != (width, height):
+                image = image.resize((width, height))
+            frame[image_key(cam)] = np.asarray(image)
+        yield frame
+
+
+def mode_import(args):
+    """The browser lab's recorded episodes into datasets/policy/<name>."""
+    profile = bus.load_profile()
+    names = list(profile['arm']['joints']) + [profile['gripper']['joint']]
+    cal = profile['joints']
+    source = pathlib.Path(args.source) if args.source else INCOMING / args.name
+    episodes = teleop_episodes(source)
+    if not episodes:
+        say(f'  nothing to import in {source}: no finished episode that is not in a dataset yet')
+        return 0
+    metas = [read_teleop_meta(p, names, cal) for p in episodes]
+    cams = metas[0]['cameras']
+    for p, meta in zip(episodes, metas):
+        if meta['cameras'] != cams:
+            raise SystemExit(f'{p.name} has the {" and ".join(meta["cameras"])} camera(s), the first episode '
+                             f'{" and ".join(cams)}: one dataset keeps one set of cameras')
+        if meta.get('fps') != args.fps:
+            raise SystemExit(f'{p.name} was recorded at {meta.get("fps")} a second, not {args.fps}')
+        if not (meta.get('task') or args.task):
+            raise SystemExit(f'{p.name} says no task: give one with TASK=...')
+    ds = open_dataset(args.name, names, args.fps, cams)
+    done = 0
+    try:
+        have = ds.meta.total_episodes
+        say(f'  {len(episodes)} episode(s) from {source} into {DATASETS / args.name} '
+            f'({have} there already); cameras: {", ".join(cams)}')
+        for p, meta in zip(episodes, metas):
+            for frame in teleop_frames(p, meta, names, cal, meta.get('task') or args.task):
+                ds.add_frame(frame)
+            ds.save_episode()
+            (p / IMPORTED).write_text(f'{args.name} {stamp()}\n')
+            done += 1
+            say(f'  {p.name}: {meta["samples"]} frames, {meta["seconds"]:.1f} s, "{meta.get("task") or args.task}"')
+    finally:
+        ds.finalize()
+    say(f'\n  {done} episode(s) imported, {have + done} in {args.name}. Train it with '
+        f'make policy-train ARGS="--name {args.name}"')
+    return 0
 
 
 def episode_problem(report, fps=FPS):
@@ -923,7 +1038,7 @@ def mode_check(arm, args):
 
 
 MODES = {'check': mode_check, 'record': mode_record, 'watch': mode_watch, 'run': mode_run,
-         'train': None}
+         'train': None, 'import': None}
 
 
 def main(argv=None):
@@ -953,6 +1068,8 @@ def main(argv=None):
     p.add_argument('--ensemble', type=float, nargs='?', const=ENSEMBLE, default=None,
                    help=f'watch/run, ACT: blend a new plan every frame (weight, default {ENSEMBLE}): smoother')
     p.add_argument('--floor-mm', type=float, default=FLOOR_MM)
+    p.add_argument('--from', dest='source', default=None,
+                   help='import: the folder of browser episodes (default: datasets/policy/incoming/<name>)')
     args = p.parse_args(argv)
     if args.seconds is None:
         args.seconds = EPISODE_SECONDS if args.mode == 'record' else 20.0
@@ -965,6 +1082,8 @@ def main(argv=None):
     say(f'\n===== {stamp()}  policy_arm {args.mode}')
     if args.mode == 'train':
         return mode_train(args)
+    if args.mode == 'import':
+        return mode_import(args)
 
     port = args.port or bus.find_port()
     arm = pp.Arm(port)

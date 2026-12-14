@@ -17,6 +17,7 @@ checkpoint with policy_arm's Model. About a minute on an M1.
 Nothing here opens a serial port or a camera, or writes to datasets/.
 """
 
+import json
 import math
 import os
 import pathlib
@@ -497,6 +498,120 @@ class WristCamera(unittest.TestCase):
             self.assertEqual(pa.latest_model('cube').parent.parent.parent.name, 'cube-act-1')
             self.assertEqual(pa.latest_model('cube-front').parent.parent.parent.name, 'cube-front-act-2')
             self.assertEqual(pa.latest_model().parent.parent.parent.name, 'cube-front-act-2')
+
+
+class BrowserEpisodes(unittest.TestCase):
+    """The browser lab's Arm panel writes episodes to a folder; import makes them a dataset."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        profile = sb.load_profile()
+        self.names = list(profile['arm']['joints']) + [profile['gripper']['joint']]
+        self.cal = profile['joints']
+        for name, value in (('DATASETS', self.tmp), ('INCOMING', self.tmp / 'incoming'), ('_log', None)):
+            patcher = mock.patch.object(pa, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.ds = FakeDataset()
+        self.opened = []
+        patcher = mock.patch.object(pa, 'open_dataset',
+                                    lambda name, names, fps, cams: self.opened.append((name, list(cams))) or self.ds)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def episode(self, name='ep', samples=5, cameras=('front',), size=(640, 480), finished=True, **meta):
+        """An episode folder as the page writes it: counts, pictures, episode.json last."""
+        from PIL import Image
+        path = self.tmp / 'incoming/teleop' / f'episode-{name}'
+        path.mkdir(parents=True)
+        zero = [self.cal[n]['zero_count'] for n in self.names]
+        rows = [['t'] + [f'{n}.state' for n in self.names] + [f'{n}.goal' for n in self.names]]
+        for i in range(samples):
+            state = [z + 10 * i for z in zero]
+            goal = [z + 10 * i + 5 for z in zero]
+            rows.append([f'{i / 30:.4f}'] + [str(c) for c in state + goal])
+        (path / 'samples.csv').write_text('\n'.join(','.join(r) for r in rows) + '\n')
+        for cam in cameras:
+            (path / cam).mkdir()
+            for i in range(samples):
+                Image.new('RGB', size, (i, 0, 0)).save(path / cam / f'{i:06d}.jpg')
+        if finished:
+            body = dict(format=pa.TELEOP_FORMAT, profile='so101_follower', task='move the blocks', fps=30,
+                        width=320, height=240, joints=self.names, ids=[self.cal[n]['id'] for n in self.names],
+                        cameras=list(cameras), samples=samples, seconds=(samples - 1) / 30)
+            body.update(meta)
+            (path / 'episode.json').write_text(json.dumps(body))
+        return path
+
+    def run_import(self, **kw):
+        args = types.SimpleNamespace(name='teleop', source=None, task='', fps=pa.FPS)
+        args.__dict__.update(kw)
+        return pa.mode_import(args)
+
+    def test_counts_become_the_profile_s_degrees_and_the_goal_is_the_action(self):
+        path = self.episode()
+        self.run_import()
+        self.assertEqual(self.opened, [('teleop', ['front'])])
+        self.assertEqual(len(self.ds.episodes), 1)
+        frames = self.ds.episodes[0]
+        self.assertEqual(len(frames), 5)
+        step = math.degrees(10 * sb.RAD_PER_COUNT)
+        for k, n in enumerate(self.names):
+            d = self.cal[n]['direction']
+            self.assertAlmostEqual(float(frames[0][pa.STATE][k]), 0.0, places=4)
+            self.assertAlmostEqual(float(frames[2][pa.STATE][k]), d * 2 * step, places=3)
+            self.assertAlmostEqual(float(frames[2][pa.ACTION][k]), d * 2.5 * step, places=3)
+        image = frames[3][pa.image_key('front')]
+        self.assertEqual(image.shape, (pa.HEIGHT, pa.WIDTH, 3), 'pictures are made 320 x 240')
+        self.assertEqual(frames[0]['task'], 'move the blocks')
+        self.assertTrue((path / pa.IMPORTED).exists() and self.ds.finalized)
+
+    def test_an_episode_is_imported_once(self):
+        self.episode()
+        self.run_import()
+        self.run_import()
+        self.assertEqual(len(self.ds.episodes), 1)
+
+    def test_a_half_written_episode_waits(self):
+        self.episode(name='a')
+        self.episode(name='b', finished=False)
+        self.run_import()
+        self.assertEqual(len(self.ds.episodes), 1)
+
+    def test_both_cameras_go_in(self):
+        self.episode(cameras=('front', 'wrist'))
+        self.run_import()
+        self.assertEqual(self.opened, [('teleop', ['front', 'wrist'])])
+        self.assertIn(pa.image_key('wrist'), self.ds.episodes[0][0])
+
+    def test_episodes_with_different_cameras_are_refused_before_anything_is_written(self):
+        self.episode(name='a')
+        self.episode(name='b', cameras=('front', 'wrist'))
+        with self.assertRaises(SystemExit):
+            self.run_import()
+        self.assertEqual(self.opened, [])
+
+    def test_another_robot_s_episode_is_refused(self):
+        self.episode(joints=['a', 'b'])
+        with self.assertRaises(ValueError):
+            self.run_import()
+        self.assertEqual(self.opened, [])
+
+    def test_times_that_go_backwards_are_refused(self):
+        path = self.episode()
+        rows = (path / 'samples.csv').read_text().splitlines()
+        rows[3] = '0.0001' + rows[3][rows[3].index(','):]
+        (path / 'samples.csv').write_text('\n'.join(rows) + '\n')
+        with self.assertRaises(ValueError):
+            self.run_import()
+
+    def test_a_missing_picture_is_refused(self):
+        path = self.episode()
+        (path / 'front/000004.jpg').unlink()
+        with self.assertRaises(ValueError):
+            self.run_import()
+        self.assertFalse((path / pa.IMPORTED).exists())
 
 
 class Training(unittest.TestCase):

@@ -1632,6 +1632,12 @@ span.jname { cursor: default; }
 .webcam { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000;
   border-radius: 8px; margin: 8px 0 4px; }
 #cam-pick { max-width: 100%; min-width: 0; flex: 1 1 140px; }
+.rec-fields label { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
+.rec-fields input { width: 15em; max-width: 100%; }
+.rec-fields select { max-width: 14em; }
+.rec-views { display: flex; gap: 8px; flex-wrap: wrap; }
+.rec-views video { width: 160px; aspect-ratio: 4 / 3; object-fit: fill; border-radius: 8px; background: #000; }
+.rec-views video[hidden] { display: none; }
 .arm-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
 .arm-table th, .arm-table td { text-align: left; padding: 3px 3px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
 .arm-table td.warn { color: var(--warn); font-weight: 700; }

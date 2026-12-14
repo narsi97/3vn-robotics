@@ -1007,6 +1007,7 @@ async function main() {
 
   function setGame(on) {
     game = on && has('teleop');
+    if (!game) for (const k of Object.keys(padWant)) padWant[k] = 0;
     if (game && policy) takeBack();
     held.clear();
     boost = false;
@@ -1408,6 +1409,186 @@ async function main() {
   const DIRECT = (LAB.direct_joints || (ARM.length >= 5 ? ARM.slice(-2) : ARM.length === 4 ? ARM.slice(-1) : []))
     .filter((n) => ARM.includes(n));
   const SOLVE = ARM.filter((n) => !DIRECT.includes(n));
+  // ------------------------------------------------------------ a gamepad
+  // A PlayStation controller, or any the browser maps as "standard", read
+  // every frame. Two ways to drive; Triangle switches:
+  //   excavator: each stick axis turns one joint, as an excavator's levers
+  //     do. Left stick: swing the base, and the elbow (the stick) out and
+  //     in. Right stick: the shoulder (the boom) up and down, and curl the
+  //     wrist (the bucket). L1 / R1 roll the wrist.
+  //   tip: game mode, the sticks for the arrows and W / S: the jaw's tip
+  //     moves straight along X, Y and Z.
+  // In both, R2 closes the jaw and L2 opens it, as far as they are
+  // pressed; Square held is Shift (faster); Circle holds the real arm, as
+  // Esc does; Cross starts and stops a recorded episode (the Arm panel's
+  // step 4); Options sends the arm to its start pose.
+  // Velocity control, as the keys are: let go and it stops. A browser
+  // shows a controller to the page only after one of its buttons is
+  // pressed with the page in front.
+  const PAD = { dead: 0.12, jaw: 1.2 };   // stick dead zone; rad/s of the jaw at a full trigger
+  const BTN = { cross: 0, circle: 1, square: 2, triangle: 3, l1: 4, r1: 5, l2: 6, r2: 7, options: 9 };
+  let padIndex = null;
+  let padNow = null;
+  // Tip mode is game mode itself, so the two can never disagree: the Game
+  // button, G and Triangle all switch it.
+  const padMode = () => (game ? 'tip' : 'excavator');
+  let padPrev = [];
+  let padBoost = false;
+  let padMoving = false;
+  let padSigns = null;
+  const padAt = {};            // joint -> the end it is pressing on
+  const padWant = { x: 0, y: 0, z: 0, w0: 0, w1: 0 };
+  // The Arm panel fills these: hold the real arm, start or stop an
+  // episode, and the speed the real arm can follow at (none unarmed).
+  const padHooks = { hold: null, record: null, speed: () => Infinity };
+  const padSpeed = () => padHooks.speed();
+  // Tip speed is set in metres, so it is scaled down by how much slower
+  // than the sim the real arm follows.
+  const padCap = () => Math.min(1, padSpeed() / 1.0);
+  // Past the dead zone, squared: fine control near the middle, full speed
+  // at the edge.
+  const stick = (v) => (Math.abs(v) < PAD.dead ? 0
+    : Math.sign(v) * ((Math.abs(v) - PAD.dead) / (1 - PAD.dead)) ** 2);
+  const btn = (p, i) => (p.buttons[i] ? p.buttons[i].value : 0);
+  function rumble(strong, weak, ms) {
+    const a = padNow && padNow.vibrationActuator;
+    if (a && a.playEffect) a.playEffect('dual-rumble', { duration: ms, strongMagnitude: strong, weakMagnitude: weak }).catch(() => {});
+  }
+  // Which way each lever turns its joint, measured on the sim at the start
+  // pose: right swings the tip right, the boom up raises it, the stick
+  // forward reaches out. So the levers feel the same on an arm whose
+  // joints turn the other way.
+  function excavatorSigns() {
+    const keep = ALL.map((n) => J[n].q);
+    const start = model.poses[LAB.start_pose || 'ready'];
+    if (start) start.forEach((v, k) => { J[ARM[k]].q = v; });
+    pose();
+    const p0 = toolWorld();
+    const out = new THREE.Vector3(p0.x, p0.y, 0).normalize();
+    const nudge = (n) => {
+      const q = J[n].q;
+      J[n].q = q + 1e-3;
+      pose();
+      const d = toolWorld().sub(p0);
+      J[n].q = q;
+      return d;
+    };
+    const signs = {};
+    if (ARM[0]) signs[ARM[0]] = nudge(ARM[0]).y > 0 ? -1 : 1;
+    if (ARM[1]) signs[ARM[1]] = nudge(ARM[1]).z > 0 ? 1 : -1;
+    if (ARM[2]) signs[ARM[2]] = nudge(ARM[2]).dot(out) > 0 ? 1 : -1;
+    ALL.forEach((n, k) => { J[n].q = keep[k]; });
+    pose();
+    return signs;
+  }
+  function padLimit(n, end) {
+    if (padAt[n] === end) return;
+    padAt[n] = end;
+    rumble(0.6, 0.3, 140);
+    gameNote = `${n} at its ${end} limit`;
+    say(gameNote);
+  }
+  // Turn `n` at `rate` (a share of its speed, signed) for dt; true if it moved.
+  function padTurn(n, rate, dt) {
+    if (!rate) { delete padAt[n]; return false; }
+    const j = J[n];
+    const want = j.q + rate * Math.min(j.velocity, padSpeed()) * dt;
+    const next = clamp(want, j.lower, j.upper);
+    if (next !== want) padLimit(n, want > j.upper ? 'upper' : 'lower');
+    else delete padAt[n];
+    if (next === j.q) return false;
+    j.q = next;
+    target[n] = next;
+    return true;
+  }
+  function padJaw(p, dt) {
+    const close = btn(p, BTN.r2) - btn(p, BTN.l2);
+    if (Math.abs(close) < 0.05) return false;
+    const { open, closed } = model.gripper;
+    const j = J[GRIP];
+    const want = j.q + Math.sign(closed - open) * close * Math.min(PAD.jaw, padSpeed()) * dt;
+    const next = clamp(want, Math.max(j.lower, Math.min(open, closed)), Math.min(j.upper, Math.max(open, closed)));
+    if (next === j.q) return false;
+    j.q = next;
+    gripTarget = next;
+    ctl.gripper = null;
+    return true;
+  }
+  function padSwitch() {
+    for (const k of Object.keys(padWant)) padWant[k] = 0;
+    if (!game && SOLVE.length < 2) return;
+    setGame(!game);
+    rumble(0.2, 0.5, 80);
+    say(padMode() === 'tip' ? 'controller: tip mode, the sticks move the jaw\'s tip along X, Y and Z'
+                          : 'controller: excavator mode, each stick axis turns one joint');
+  }
+  function stepPad(dt) {
+    if (!has('teleop') || padIndex === null || !navigator.getGamepads) return;
+    const p = navigator.getGamepads()[padIndex];
+    if (!p || !p.connected) return;
+    padNow = p;
+    const pressed = p.buttons.map((b) => b.pressed);
+    const was = padPrev;
+    const edge = (i) => pressed[i] && !was[i];
+    padPrev = pressed;
+    if (edge(BTN.circle) && padHooks.hold) { padHooks.hold('Circle on the controller'); rumble(1, 1, 250); }
+    if (edge(BTN.cross) && padHooks.record) padHooks.record();
+    if (edge(BTN.triangle)) padSwitch();
+    if (edge(BTN.options)) goPose(LAB.start_pose || 'ready');
+    padBoost = pressed[BTN.square];
+    const lx = stick(p.axes[0] || 0), ly = -stick(p.axes[1] || 0);
+    const rx = stick(p.axes[2] || 0), ry = -stick(p.axes[3] || 0);
+    const roll = btn(p, BTN.r1) - btn(p, BTN.l1);
+    const share = padBoost ? 1 : 0.5;
+    let moved = padJaw(p, dt);
+    if (padMode() === 'tip') {
+      // Forward and left on the left stick, up on the right; the wrist on
+      // the right stick across and the bumpers. gameStep does the rest.
+      padWant.x = ly; padWant.y = -lx; padWant.z = ry; padWant.w0 = rx; padWant.w1 = roll;
+      moved = moved || !!(ly || lx || ry || rx || roll);
+    } else {
+      if (!padSigns) padSigns = excavatorSigns();
+      const levers = [[ARM[0], lx * (padSigns[ARM[0]] || 1)], [ARM[2], ly * (padSigns[ARM[2]] || 1)],
+                      [ARM[1], ry * (padSigns[ARM[1]] || 1)], [ARM[3], rx], [ARM[4], roll]];
+      for (const [n, rate] of levers) if (n && padTurn(n, rate * share, dt)) moved = true;
+    }
+    if (moved && !padMoving) {
+      // As a key does: the controller takes the arm from whatever had it.
+      dbgDrop();
+      if (policy) takeBack();
+      player = null;
+      cue = null;
+      message = '';
+    }
+    padMoving = moved;
+    if (moved && padMode() === 'excavator') {
+      if (ctl.arm) for (const n of ARM) target[n] = J[n].q;
+      ctl.arm = null;
+      events.set('jog', performance.now());
+      pose();
+    }
+  }
+  window.addEventListener('gamepadconnected', (e) => {
+    if (padIndex !== null) return;
+    padIndex = e.gamepad.index;
+    padPrev = e.gamepad.buttons.map((b) => b.pressed);
+    // A controller starts as an excavator: the Lab page's free play starts
+    // in game mode for the keys.
+    if (game) setGame(false);
+    const name = e.gamepad.id.replace(/\s*\(.*$/, '') || 'a controller';
+    say(`${name} connected: excavator mode, Triangle switches to moving the tip` +
+        (e.gamepad.mapping === 'standard' ? '' : '. Not a standard layout: its sticks and buttons may be elsewhere'));
+  });
+  window.addEventListener('gamepaddisconnected', (e) => {
+    if (e.gamepad.index !== padIndex) return;
+    padIndex = null;
+    padNow = null;
+    padMoving = false;
+    for (const k of Object.keys(padWant)) padWant[k] = 0;
+    if (padHooks.hold) padHooks.hold('the controller disconnected');
+    say('the controller disconnected: the arm stops where it is');
+  });
+
   function stepGame(dt) {
     if (!game || SOLVE.length < 2) return;
     const n = Math.min(20, Math.ceil(dt * 60));
@@ -1420,8 +1601,14 @@ async function main() {
       if (axis[0] === 'w') wristWant[Number(axis[1])] += dir;
       else want[axis] += dir;
     }
-    const speed = (boost ? 0.18 : 0.08) * SCALE;
-    for (const a of ['x', 'y', 'z']) toolV[a] = approach(toolV[a], Math.sign(want[a]) * speed, dt, 0.7, 1.8);
+    // A controller's sticks add to the keys, and say how far: half a stick
+    // is half the speed.
+    for (const a of ['x', 'y', 'z']) want[a] += padWant[a];
+    wristWant[0] += padWant.w0;
+    wristWant[1] += padWant.w1;
+    const fast = boost || padBoost;
+    const speed = (fast ? 0.18 : 0.08) * SCALE * padCap();
+    for (const a of ['x', 'y', 'z']) toolV[a] = approach(toolV[a], clamp(want[a], -1, 1) * speed, dt, 0.7, 1.8);
     let moved = false;
     if (toolV.x || toolV.y || toolV.z) {
       // The Jacobian of the tool's position in every joint of the solve:
@@ -1467,7 +1654,8 @@ async function main() {
     for (let w = 0; w < DIRECT.length && w < 2; w += 1) {
       const name = DIRECT[w];
       const j = J[name];
-      wristV[w] = approach(wristV[w], Math.sign(wristWant[w]) * j.velocity * (boost ? 1 : 0.45), dt, 6, 14);
+      wristV[w] = approach(wristV[w], clamp(wristWant[w], -1, 1) *
+                           Math.min(j.velocity * (fast ? 1 : 0.45), padSpeed()), dt, 6, 14);
       if (!wristV[w]) continue;
       const next = clamp(j.q + wristV[w] * dt, j.lower, j.upper);
       if (next !== j.q + wristV[w] * dt) {
@@ -3619,7 +3807,28 @@ async function main() {
           `<button class="chip" id="arm-p-low" disabled>P ${LEROBOT_P} (LeRobot's)</button>` +
           `<button class="chip" id="arm-p-profile" disabled>P ${profileP.join('/')} (the profile's)</button></div>` +
           '<p class="sub" id="arm-gain"></p>'
-        : '');
+        : '') +
+      '<p class="arm-step">4 · Record episodes for training</p>' +
+      '<p class="sub">Armed, drive the arm with a controller (or the keys). Each episode saves what the cameras ' +
+      'saw, where every joint was and where it was told to go, 30 times a second, into the folder you choose: ' +
+      'choose <code>datasets/policy/incoming</code>. Then <code>make policy-import NAME=…</code> makes the ' +
+      'training dataset. Put the pieces somewhere new each time, and keep your hands out of the picture. ' +
+      'Cross on the controller starts and stops an episode; Circle holds the arm.</p>' +
+      ('showDirectoryPicker' in window ? '' : '<p class="sub">This browser cannot write to a folder: it needs Chrome or Edge.</p>') +
+      '<div class="arm-buttons"><button class="chip" id="rec-folder">Choose folder…</button>' +
+      '<span class="sub" id="rec-where"></span></div>' +
+      '<div class="arm-buttons rec-fields"><label class="sub">Dataset <input id="rec-name" value="teleop" ' +
+      'spellcheck="false" autocomplete="off" maxlength="48"></label>' +
+      '<label class="sub">Task <input id="rec-task" placeholder="move the blocks from the left to the right" ' +
+      'autocomplete="off" maxlength="120"></label></div>' +
+      '<div class="arm-buttons rec-fields"><label class="sub">Front <select id="rec-front"></select></label>' +
+      '<label class="sub">Wrist <select id="rec-wrist"><option value="">none</option></select></label>' +
+      '<button class="chip" id="rec-cams">Start cameras</button></div>' +
+      '<div class="rec-views"><video id="rec-front-view" muted playsinline hidden></video>' +
+      '<video id="rec-wrist-view" muted playsinline hidden></video></div>' +
+      '<div class="arm-buttons"><button class="chip" id="rec-go" disabled>Record episode (✕)</button>' +
+      '<button class="chip" id="rec-drop" disabled>Throw the last away</button></div>' +
+      '<p class="sub" id="rec-state" role="status"></p>';
     const live = document.createElement('div');
     live.className = 'arm-live';
     live.hidden = true;
@@ -3672,6 +3881,7 @@ async function main() {
       el('arm-arm').disabled = !mayArm();
       el('arm-why').textContent = armed || mayArm() ? '' : `Arm is locked: ${armLock()}.`;
       el('arm-hold').disabled = !armed;
+      paintRec();
       if (gainJoints.length) {
         const off = !connected || arming || gainBusy || !R;
         el('arm-p-low').disabled = off;
@@ -3835,18 +4045,228 @@ async function main() {
       el('arm-p-profile').addEventListener('click', () => chooseP(false));
     }
 
+    // ---------------- step 4: episodes for training
+    // Sampled 30 times a second while armed: each servo's present position
+    // and the goal this page last sent it, in servo counts (import turns
+    // them into the profile's degrees, as the terminal recorder does), and
+    // a 320 x 240 picture from each camera, stretched from 640 x 480 as
+    // policy_arm.py's are. Written when the episode stops, episode.json
+    // last, so a folder without it is a half-written one.
+    const REC = { fps: 30, width: 320, height: 240, seconds: 60, movedDeg: 5 };
+    let recDir = null;
+    const recCams = {};              // camera -> {stream, video, canvas}
+    let rec = null;                  // the episode being recorded
+    let recSaving = false;
+    let recLast = null;              // {parent, name}: the last episode written
+    let recKept = 0;
+    let lastGoals = null;            // counts sent this cycle, by servo id
+    const recName = () => el('rec-name').value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+    const recTask = () => el('rec-task').value.trim();
+    const stampNow = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    function paintRec() {
+      const go = el('rec-go');
+      go.textContent = rec ? 'Stop episode (✕)' : recSaving ? 'Saving…' : 'Record episode (✕)';
+      go.disabled = recSaving || (!rec && !(armed && recDir && recCams.front));
+      go.title = rec ? '' : !recDir ? 'Choose a folder first' : !recCams.front ? 'Start the cameras first' : !armed ? 'Arm first' : '';
+      el('rec-drop').disabled = !recLast || !!rec || recSaving;
+      el('rec-where').textContent = recDir ? `writing to ${recDir.name}/${recName() || '…'}` : '';
+      if (rec) {
+        const t = (performance.now() - rec.start) / 1000;
+        el('rec-state').textContent = `Recording episode: ${t.toFixed(1)} s, ${rec.rows.length} samples. ` +
+          'Cross or Stop ends it; Circle or Esc holds the arm and throws it away.';
+      } else {
+        el('rec-state').textContent = recKept ? `${recKept} episode(s) saved this session.` : '';
+      }
+    }
+    async function writeFile(dir, name, data) {
+      const handle = await dir.getFileHandle(name, { create: true });
+      const out = await handle.createWritable();
+      await out.write(data);
+      await out.close();
+    }
+    async function listCams() {
+      const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      for (const [id, none] of [['rec-front', false], ['rec-wrist', true]]) {
+        const pick = el(id);
+        const was = pick.value;
+        pick.innerHTML = (none ? '<option value="">none</option>' : '') + all.map((d, k) =>
+          `<option value="${escHTML(d.deviceId)}">${escHTML(d.label || `camera ${k + 1}`)}</option>`).join('');
+        if ([...pick.options].some((o) => o.value === was)) pick.value = was;
+      }
+    }
+    async function startCams() {
+      for (const c of Object.values(recCams)) for (const t of c.stream.getTracks()) t.stop();
+      for (const k of Object.keys(recCams)) delete recCams[k];
+      const want = { front: el('rec-front').value, wrist: el('rec-wrist').value };
+      try {
+        for (const cam of ['front', 'wrist']) {
+          if (cam === 'wrist' && (!want.wrist || want.wrist === want.front)) continue;
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { ...(want[cam] ? { deviceId: { exact: want[cam] } } : {}), width: { ideal: 640 }, height: { ideal: 480 } },
+          });
+          const video = el(`rec-${cam}-view`);
+          video.srcObject = stream;
+          video.hidden = false;
+          await video.play().catch(() => {});
+          const canvas = document.createElement('canvas');
+          canvas.width = REC.width;
+          canvas.height = REC.height;
+          recCams[cam] = { stream, video, canvas, ctx: canvas.getContext('2d') };
+        }
+        el('rec-wrist-view').hidden = !recCams.wrist;
+        await listCams();
+        const label = (cam) => recCams[cam].stream.getVideoTracks()[0].label || cam;
+        show(`Cameras on: front ${label('front')}` + (recCams.wrist ? `, wrist ${label('wrist')}` : ', no wrist camera') +
+             '. A dataset keeps the cameras it starts with.');
+      } catch (e) {
+        show(`The cameras did not start: ${e.message || e}.`);
+      }
+      paint();
+    }
+    async function recStart() {
+      if (rec || recSaving) return;
+      const why = !recDir ? 'choose a folder first' : !recCams.front ? 'start the cameras first'
+        : !armed ? 'arm first: an episode is the arm driven' : !recName() ? 'name the dataset'
+          : !recTask() ? 'say what the episodes do, in Task' : null;
+      if (why) { show(`Not recording: ${why}.`); rumble(0.5, 0, 200); paint(); return; }
+      // start: when the episode began, for its times; t0: the schedule,
+      // which moves on when a sample is late.
+      rec = { start: performance.now(), t0: performance.now(), k: 0, rows: [], gaps: 0, timer: null,
+              cams: Object.keys(recCams), frames: Object.fromEntries(Object.keys(recCams).map((c) => [c, []])),
+              by: padIndex !== null ? 'controller' : 'keys' };
+      rumble(0.2, 0.6, 120);
+      say('recording an episode');
+      recTick();
+    }
+    function recTick() {
+      const r = rec;
+      if (!r) return;
+      if (!armed) { recStop('the arm stopped following'); return; }
+      const now = performance.now();
+      const t = (now - r.start) / 1000;
+      const state = ids.map((id) => lastCounts[id]);
+      const goal = ids.map((id) => (lastGoals ? lastGoals[id] : undefined));
+      if (state.every(Number.isFinite) && goal.every(Number.isFinite)) {
+        r.rows.push([t, ...state, ...goal]);
+        for (const cam of r.cams) {
+          const c = recCams[cam];
+          c.ctx.drawImage(c.video, 0, 0, REC.width, REC.height);
+          r.frames[cam].push(new Promise((done) => c.canvas.toBlob(done, 'image/jpeg', 0.9)));
+        }
+      } else {
+        r.gaps += 1;
+      }
+      r.k += 1;
+      if (t >= REC.seconds) { recStop(); return; }
+      // On a schedule, as the terminal recorder keeps one: late, the
+      // schedule moves rather than bunching samples up.
+      let next = r.t0 + (r.k * 1000) / REC.fps;
+      if (next < now) { r.t0 += now - next; next = now; }
+      r.timer = setTimeout(recTick, next - now);
+    }
+    async function recStop(failed) {
+      const r = rec;
+      if (!r) return;
+      rec = null;
+      clearTimeout(r.timer);
+      const rows = r.rows;
+      const seconds = rows.length > 1 ? rows[rows.length - 1][0] - rows[0][0] : 0;
+      const degOf = (c) => (c * 360) / model.counts_per_turn;
+      const moved = Math.max(0, ...named.map((n, k) => {
+        const col = rows.map((row) => row[1 + k]);
+        return col.length ? degOf(Math.max(...col) - Math.min(...col)) : 0;
+      }));
+      const drop = failed ? failed
+        : rows.length < REC.fps ? 'under a second of it'
+          : moved < REC.movedDeg ? `no joint moved ${REC.movedDeg}° (an empty episode teaches the model to stand still)` : null;
+      if (drop) { show(`Episode thrown away: ${drop}.`); rumble(0.5, 0, 200); paint(); return; }
+      recSaving = true;
+      show(`Saving ${rows.length} samples…`);
+      paint();
+      try {
+        const name = recName();
+        const parent = await recDir.getDirectoryHandle(name, { create: true });
+        const epName = `episode-${stampNow()}`;
+        const ep = await parent.getDirectoryHandle(epName, { create: true });
+        for (const cam of r.cams) {
+          const blobs = await Promise.all(r.frames[cam]);
+          const dir = await ep.getDirectoryHandle(cam, { create: true });
+          for (let i = 0; i < blobs.length; i += 16) {
+            await Promise.all(blobs.slice(i, i + 16).map((b, k) =>
+              writeFile(dir, `${String(i + k).padStart(6, '0')}.jpg`, b)));
+          }
+        }
+        const head = ['t', ...named.map((n) => `${n}.state`), ...named.map((n) => `${n}.goal`)].join(',');
+        await writeFile(ep, 'samples.csv', [head, ...rows.map((row) =>
+          [row[0].toFixed(4), ...row.slice(1)].join(','))].join('\n') + '\n');
+        const rate = seconds > 0 ? (rows.length - 1) / seconds : 0;
+        await writeFile(ep, 'episode.json', JSON.stringify({
+          format: '3vn-teleop/1', profile: model.profile, task: recTask(), fps: REC.fps,
+          width: REC.width, height: REC.height, joints: named, ids, cameras: r.cams,
+          samples: rows.length, seconds: Number(seconds.toFixed(3)), gaps: r.gaps,
+          recorded: new Date().toISOString(), driven_by: r.by,
+          columns: 't in seconds, then each joint\'s present position and the goal this page sent it, in servo counts',
+          p_gain: Object.fromEntries(named.map((n) => [n, Number.isInteger(gains[n]) ? gains[n] : null])),
+        }, null, 2) + '\n');
+        recLast = { parent, name: epName };
+        recKept += 1;
+        rumble(0.3, 0.3, 120);
+        show(`Episode saved: ${rows.length} samples in ${seconds.toFixed(1)} s, ${name}/${epName}` +
+             (rate < REC.fps * 0.9 ? ` (only ${rate.toFixed(0)} a second: worth throwing away)` : '') +
+             `. ${recKept} this session.`);
+      } catch (e) {
+        show(`The episode was not saved: ${e.message || e}.`);
+      } finally {
+        recSaving = false;
+        paint();
+      }
+    }
+    el('rec-folder').addEventListener('click', async () => {
+      if (!('showDirectoryPicker' in window)) { show('This browser cannot write to a folder: use Chrome or Edge.'); return; }
+      try {
+        recDir = await window.showDirectoryPicker({ id: '3vn-teleop', mode: 'readwrite' });
+        show(`Episodes go to ${recDir.name}/${recName() || '…'}.`);
+      } catch (e) {
+        if (!(e && e.name === 'AbortError')) show(`No folder: ${e.message || e}.`);
+      }
+      paint();
+    });
+    el('rec-cams').addEventListener('click', startCams);
+    el('rec-name').addEventListener('input', paint);
+    el('rec-go').addEventListener('click', () => (rec ? recStop() : recStart()));
+    el('rec-drop').addEventListener('click', async () => {
+      if (!recLast || rec || recSaving) return;
+      try {
+        await recLast.parent.removeEntry(recLast.name, { recursive: true });
+        show(`Thrown away: ${recLast.name}.`);
+        recKept -= 1;
+        recLast = null;
+      } catch (e) {
+        show(`Not thrown away: ${e.message || e}.`);
+      }
+      paint();
+    });
+    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) listCams().catch(() => {});
+    padHooks.hold = (why) => hold(why);
+    padHooks.record = () => (rec ? recStop() : recStart());
+    padHooks.speed = () => (armed ? SLOW : Infinity);
+
     // Stop following, and hold where the arm is now: torque stays on.
     async function hold(why) {
       if (arming) holdAsked = why;
       if (!armed) return;
       armed = false;
       sent = null;
+      lastGoals = null;
+      const dropped = rec ? ' The episode being recorded was thrown away.' : '';
+      if (rec) recStop(`the arm was held (${why})`);
       try {
         const counts = await bus.positions(ids);
         const goals = {};
         for (const id of ids) if (Number.isFinite(counts[id])) goals[id] = counts[id];
         await bus.goals(goals);
-        show(`Holding: ${why}. Torque is on; the arm keeps this pose.`);
+        show(`Holding: ${why}. Torque is on; the arm keeps this pose.${dropped}`);
       } catch (e) {
         show(`${why}, and the bus did not answer the hold. The servos keep their last goal: ` +
              'use the power switch.');
@@ -3927,6 +4347,7 @@ async function main() {
             delete behindSince[n];
           }
         }
+        lastGoals = goals;
         await bus.goals(goals);
       } else if (!silent.length && !leaderLive) {
         mirror();
@@ -4529,6 +4950,7 @@ async function main() {
     last = now;
     for (const n of ALL) before[n] = J[n].q;
     stepControllers(now);
+    stepPad(dt);
     stepGame(dt);
     let moving = false;
     for (const n of ALL) {

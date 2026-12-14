@@ -551,7 +551,7 @@ gain-test:
 # WRIST_CAMERA=<number> adds the wrist camera to record, watch and run
 # (make camera-list shows the numbers); a dataset keeps the cameras it was
 # started with, and ARGS="--cameras front" trains on the front one only.
-.PHONY: policy-setup policy policy-terminal policy-train policy-test
+.PHONY: policy-setup policy policy-terminal policy-import policy-train policy-test
 POLICY_PY := .venv-policy/bin/python
 LEROBOT   := lerobot[smolvla,dataset,training]==0.7.1
 POLICY_CAMS = $(if $(WRIST_CAMERA),--wrist-camera $(WRIST_CAMERA))
@@ -569,6 +569,11 @@ policy-terminal: policy-setup
 	  printf '#!/bin/sh\ncd "%s" && TASK=%s %s -I scripts/policy_arm.py %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "'$(TASK)'" "$(POLICY_PY)" "$(or $(CMD),record)" "$(PORT)" "$(POLICY_CAMS) $(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
+
+# The browser lab's recorded episodes (Arm panel, step 4) into a dataset:
+#   make policy-import NAME=teleop-blocks
+policy-import: policy-setup
+	$(POLICY_PY) -I scripts/policy_arm.py import --name $(or $(NAME),teleop) $(ARGS)
 
 policy-train: policy-setup
 	$(POLICY_PY) -I scripts/policy_arm.py train $(ARGS)
