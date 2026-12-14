@@ -115,8 +115,9 @@ class Profile(unittest.TestCase):
         results = {n: (REST[i], -1 if i % 2 else 1) for n, i in NAMES}
         new = fz.update_profile(PROFILE_TEXT, results, '2026-12-08')
         self.assertEqual(fz.joint_ids(new), NAMES)
-        self.assertIn('shoulder_lift: {servo: sts3215, id: 2, zero_count: 884, direction: 1}'
-                      '  # measured 2026-12-08', new)
+        # Whatever follows direction (the lift's p_gain) is kept.
+        self.assertIn('shoulder_lift: {servo: sts3215, id: 2, zero_count: 884, direction: 1, '
+                      'p_gain: 32}  # measured 2026-12-08', new)
         self.assertEqual(fz.leader_block(new), fz.leader_block(PROFILE_TEXT))
         joint_lines = [line for line in new.splitlines() if 'zero_count' in line]
         old_lines = [line for line in PROFILE_TEXT.splitlines() if 'zero_count' in line]

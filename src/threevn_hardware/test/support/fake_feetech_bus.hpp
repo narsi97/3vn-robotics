@@ -111,6 +111,9 @@ public:
     writeWord(servo, reg::kMaxPositionLimit, kMaxCount);
     servo.table[reg::kMode] = 0;
     writeWord(servo, reg::kTorqueLimit, 1000);
+    // The factory's gain, and the EEPROM lock shut.
+    servo.table[reg::kPositionP] = 32;
+    servo.table[reg::kLock] = 1;
     servo.table[reg::kPresentVoltage] = 50;       // 5.0 V, the bill of materials' supply
     servo.table[reg::kPresentTemperature] = 25;
     servos_[id] = servo;

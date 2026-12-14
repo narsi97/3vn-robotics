@@ -3478,6 +3478,19 @@ async function main() {
     const CAL_KEY = `3vn-lab:calibration:${model.profile}`;
     const named = ALL.filter((n) => model.servos[n]);
     const ids = named.map((n) => model.servos[n].id);
+    // The servos' position gain (P). The profile may set it per joint;
+    // arming writes it, with the EEPROM lock shut so it lasts only until
+    // power-off, as the ROS hardware interface and so101_bus.py do.
+    // LeRobot's setup leaves 16 (the factory's is 32), and at 16 the
+    // SO-101's lift and elbow stop 3 to 6 degrees short of a raise.
+    let R = null;              // serial.js's register numbers, once connected
+    let gains = {};            // P each servo was last read or set at, by joint
+    let gainBusy = false;
+    let learnerP = false;      // the learner chose a P other than the profile's
+    const LEROBOT_P = 16;
+    const gainJoints = named.filter((n) => Number.isInteger(model.servos[n].p_gain));
+    const profileGains = () => Object.fromEntries(gainJoints.map((n) => [n, model.servos[n].p_gain]));
+    const profileP = [...new Set(gainJoints.map((n) => model.servos[n].p_gain))];
     const per = (2 * Math.PI) / model.counts_per_turn;
     let bus = null;
     let armed = false;
@@ -3564,9 +3577,12 @@ async function main() {
       '<p class="sub arm-health" id="arm-health"></p>' +
       '<div class="arm-scroll"><table class="arm-table"><thead><tr><th>joint</th><th>id</th><th>count</th><th>rad</th>' +
       '<th title="Share of the servo\'s full torque">load</th><th>°C</th>' +
+      '<th title="The servo\'s position gain: how hard it pushes back for each count off its goal">P</th>' +
+      '<th title="Degrees from the goal sent, while armed: read it once the arm has stopped">off°</th>' +
       '<th>zero</th><th>dir</th></tr></thead><tbody>' +
       named.map((n) => `<tr data-arm="${escHTML(n)}"><td>${escHTML(n)}</td><td>${model.servos[n].id}</td>` +
-        '<td class="c">–</td><td class="r">–</td><td class="l">–</td><td class="t">–</td><td class="z"></td>' +
+        '<td class="c">–</td><td class="r">–</td><td class="l">–</td><td class="t">–</td>' +
+        '<td class="p">–</td><td class="o">–</td><td class="z"></td>' +
         `<td><button class="tiny" data-dir="${escHTML(n)}" disabled title="Check which way is positive">±?</button></td></tr>`).join('') +
       '</tbody></table></div>' +
       '<p class="arm-step">1 · Calibrate, with the arm limp</p>' +
@@ -3592,7 +3608,18 @@ async function main() {
       'spellcheck="false" placeholder="MOVE" maxlength="8"><button class="chip" id="arm-arm" disabled>Arm</button>' +
       '<button class="chip arm-hold" id="arm-hold" disabled>Hold (Esc)</button></div>' +
       '<p class="sub" id="arm-why"></p>' +
-      '<div class="arm-buttons"><button class="chip" id="arm-release" disabled>Release torque</button></div>';
+      '<div class="arm-buttons"><button class="chip" id="arm-release" disabled>Release torque</button></div>' +
+      (gainJoints.length
+        ? '<p class="arm-step">3 · The servos\' gain</p>' +
+          '<p class="sub">P is how hard a servo pushes back for each count it is off its goal. The profile sets ' +
+          `P ${profileP.join('/')} on ${gainJoints.map(escHTML).join(' and ')}, and arming writes it, until ` +
+          `power-off. LeRobot's setup leaves ${LEROBOT_P}. Armed, send the sim to <b>ready</b>, then ` +
+          '<b>raised</b>; once the arm stops, read <b>off°</b> and <b>load</b>. Switch P, and do it again.</p>' +
+          '<div class="arm-buttons">' +
+          `<button class="chip" id="arm-p-low" disabled>P ${LEROBOT_P} (LeRobot's)</button>` +
+          `<button class="chip" id="arm-p-profile" disabled>P ${profileP.join('/')} (the profile's)</button></div>` +
+          '<p class="sub" id="arm-gain"></p>'
+        : '');
     const live = document.createElement('div');
     live.className = 'arm-live';
     live.hidden = true;
@@ -3645,6 +3672,13 @@ async function main() {
       el('arm-arm').disabled = !mayArm();
       el('arm-why').textContent = armed || mayArm() ? '' : `Arm is locked: ${armLock()}.`;
       el('arm-hold').disabled = !armed;
+      if (gainJoints.length) {
+        const off = !connected || arming || gainBusy || !R;
+        el('arm-p-low').disabled = off;
+        el('arm-p-profile').disabled = off;
+        const now = gainJoints.map((n) => `${n} ${Number.isInteger(gains[n]) ? gains[n] : '?'}`).join(', ');
+        el('arm-gain').textContent = connected ? `P now: ${now}.` : '';
+      }
       el('arm-release').disabled = !connected || armed;
       el('arm-release').textContent = releaseAsk > performance.now() ? 'The arm will fall: press again' : 'Release torque';
       for (const b of $$('[data-dir]', armBody)) {
@@ -3662,6 +3696,8 @@ async function main() {
         const st = connected && lastStates[model.servos[n].id];
         $('.l', row).textContent = st ? `${Math.round(Math.abs(st.load) * 100)}%` : '–';
         $('.t', row).textContent = st ? String(st.celsius) : '–';
+        $('.p', row).textContent = connected && Number.isInteger(gains[n]) ? String(gains[n]) : '–';
+        $('.o', row).textContent = armed && sent && Number.isFinite(c) ? fmt((toRad(n, c) - sent[n]) * 180 / Math.PI, 1) : '–';
         $('.l', row).classList.toggle('warn', !!st && Number.isFinite(W.load) && Math.abs(st.load) > 0.7 * W.load);
         $('.t', row).classList.toggle('warn', !!st && Number.isFinite(W.temperature_c) && st.celsius > W.temperature_c - 10);
         $('.c', row).title = st && st.error ? `the servo flags error bits 0x${st.error.toString(16)}` : '';
@@ -3697,7 +3733,9 @@ async function main() {
       el('arm-yaml').textContent = named.map((n) => {
         const s = calOf(n);
         return `  ${(n + ':').padEnd(15)}{servo: ${model.servo.toLowerCase()}, id: ${model.servos[n].id}, ` +
-               `zero_count: ${s.zero_count}, direction: ${s.direction}}`;
+               `zero_count: ${s.zero_count}, direction: ${s.direction}` +
+               ['torque_limit', 'p_gain'].filter((k) => k in model.servos[n])
+                 .map((k) => `, ${k}: ${model.servos[n][k]}`).join('') + '}';
       }).join('\n');
       live.hidden = !armed;
       const v = lowest(lastStates);
@@ -3725,6 +3763,76 @@ async function main() {
       pose();
       dirty = true;
       movedSinceTick = true;
+    }
+
+    // P to each joint in `want`, {joint: P}, with its EEPROM lock shut (a
+    // gain written with it open would outlive a power cycle), read back.
+    // Null, or why not.
+    async function setGains(want) {
+      // Every lock first, so a refusal leaves every gain as it was.
+      for (const n of Object.keys(want)) {
+        const id = model.servos[n].id;
+        const lock = await bus.readValue(id, R.lock);
+        const was = await bus.readValue(id, R.pGain);
+        if (lock === null || was === null) return `${n} did not answer a read of its gain`;
+        if (lock !== 1) {
+          return `${n}'s EEPROM lock is open (register 55 reads ${lock}): a gain written now would stay ` +
+                 'after power-off. Power the arm off and on, then try again';
+        }
+        gains[n] = was;
+      }
+      for (const [n, p] of Object.entries(want)) {
+        const id = model.servos[n].id;
+        const was = gains[n];
+        if (was === p) continue;
+        if (!(await bus.setValue(id, R.pGain, p))) return `${n} did not take P ${p}`;
+        gains[n] = p;
+        say(`real ${n}: P ${was} → ${p}, until power-off`);
+      }
+      return null;
+    }
+    // Every joint's torque limit, the profile's or full: RAM, so a range
+    // test that stopped part way, or a jaw left at full squeeze, is put
+    // right every arming.
+    async function setTorqueLimits() {
+      for (const n of named) {
+        const want = Number.isInteger(model.servos[n].torque_limit) ? model.servos[n].torque_limit : 1000;
+        if (!(await bus.setValue(model.servos[n].id, R.torqueLimit, want, 2))) {
+          return `${n} did not take a torque limit of ${want}`;
+        }
+      }
+      return null;
+    }
+    // The learner's P back to the profile's, if they changed it.
+    async function gainsBack() {
+      if (!bus || !R || !learnerP) return;
+      learnerP = false;
+      try {
+        const why = await setGains(profileGains());
+        if (why) say(`real arm: the profile's gain not put back: ${why}`);
+      } catch (e) { /* the bus is going: power-off puts the servo's own back */ }
+    }
+    async function chooseP(low) {
+      if (!bus || !R || arming || gainBusy) return;
+      gainBusy = true;
+      paint();
+      try {
+        const want = low ? Object.fromEntries(gainJoints.map((n) => [n, LEROBOT_P])) : profileGains();
+        const why = await setGains(want);
+        learnerP = low;
+        show(why ? `P not changed: ${why}.`
+          : `P ${low ? LEROBOT_P : profileP.join('/')} on ${gainJoints.join(' and ')}, until power-off` +
+            (armed ? '. Read off° once the arm has stopped.' : '.'));
+      } catch (e) {
+        show(`P not changed: ${e.message || e}.`);
+      } finally {
+        gainBusy = false;
+        paint();
+      }
+    }
+    if (gainJoints.length) {
+      el('arm-p-low').addEventListener('click', () => chooseP(true));
+      el('arm-p-profile').addEventListener('click', () => chooseP(false));
     }
 
     // Stop following, and hold where the arm is now: torque stays on.
@@ -3842,9 +3950,14 @@ async function main() {
 
     el('arm-connect').addEventListener('click', async () => {
       try {
-        const { Bus } = await import(`./serial.js${V}`);
+        const { Bus, REG } = await import(`./serial.js${V}`);
         bus = await Bus.choose(model.bus.baud, model.counts_per_turn);
         bus.onerror = (e) => { hold('the bus failed'); show(`The bus failed: ${e.message || e}.`); };
+        R = REG;
+        gains = {};
+        learnerP = false;
+        // What the servos hold now: another tool (LeRobot) may have changed it.
+        for (const n of named) gains[n] = await bus.readValue(model.servos[n].id, R.pGain);
         show(`Connected at ${model.bus.baud} baud. Read only: ` +
              (leaderLive ? 'the sim follows the leader arm' : 'the sim follows the arm') + ', nothing is written.');
         paint();
@@ -3858,6 +3971,7 @@ async function main() {
     });
     el('arm-disconnect').addEventListener('click', async () => {
       await hold('disconnecting');
+      await gainsBack();
       const b = bus;
       bus = null;
       lastCounts = {};
@@ -3930,6 +4044,10 @@ async function main() {
         lastCounts = counts;
         const out = outOfReach();
         if (out.length) { show(`Not arming: ${out.join(', ')} reads outside its limits with this calibration.`); paint(); return; }
+        // Before torque: the profile's torque limits, and its gains unless
+        // the learner chose their own in step 3.
+        const setup = (await setTorqueLimits()) || (learnerP ? null : await setGains(profileGains()));
+        if (setup) { show(`Not arming: ${setup}.`); paint(); return; }
         mirror();
         sent = {};
         for (const n of named) sent[n] = clamp(toRad(n, counts[model.servos[n].id]), J[n].lower, J[n].upper);
@@ -3975,6 +4093,7 @@ async function main() {
       if (releaseAsk < performance.now()) { releaseAsk = performance.now() + 4000; paint(); setTimeout(paint, 4100); return; }
       releaseAsk = 0;
       await bus.torque(ids, false);
+      await gainsBack();
       show('Torque off: the arm is limp.');
       paint();
     });

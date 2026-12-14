@@ -160,6 +160,11 @@ private:
     /// Torque limit written at activation, of 1000. RAM, so a range test
     /// that left it lowered, or a power cycle, is put right every start.
     int torque_limit = 1000;
+    /// The servo's position P gain, written at configure with its EEPROM
+    /// lock shut, so RAM only, and read back. 0 leaves the servo's own.
+    /// Something else (LeRobot) may have changed it since; every start
+    /// puts the profile's back.
+    int p_gain = 0;
     /// A gripper closes on things: it is expected to stall, work hard and
     /// fall behind its goal. Exempt from the load and tracking guards.
     bool stall_ok = false;
@@ -191,6 +196,11 @@ private:
   /// Read each servo's mode and EEPROM goal limits. False, with
   /// last_fault_ set, if any servo cannot be driven as configured.
   bool readServoSetup();
+  /// One byte, read with retries, as readServoSetup's reads are.
+  bool readByte(uint8_t id, uint8_t address, int & value);
+  /// The joint's p_gain, with its EEPROM lock shut, read back; `was` is
+  /// what the servo held before.
+  bool writeGain(const Joint & joint, int & was);
   bool writeTorque(bool enabled);
   void release();
   bool writeTorqueLimits();

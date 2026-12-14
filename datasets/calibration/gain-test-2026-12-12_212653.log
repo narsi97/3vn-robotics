@@ -1,0 +1,45 @@
+  gains as found (P, D, I; EEPROM lock):
+    shoulder_pan   P 16, D 32, I 0; lock 1
+    shoulder_lift  P 16, D 32, I 0; lock 1
+    elbow_flex     P 16, D 32, I 0; lock 1
+    wrist_flex     P 16, D 32, I 0; lock 1
+    wrist_roll     P 16, D 32, I 0; lock 1
+    gripper        P 16, D 32, I 0; lock 1
+
+  It will: tuck the elbow, rise to START, then for P 16, 32 on shoulder_lift, elbow_flex: up to RAISED and hold 3 s, back to START and hold. Then the gains back, the arm folded to just above its rest, and a question before it goes limp.
+>>> start? [answered '']
+  move tuck the elbow: 1.94 rad in 11.6 s
+    reached: worst elbow_flex 0.3 deg off; on the way lag 5.3 deg, load 25%, supply down to 5.1 V; 27 C
+  move to START: 1.25 rad in 7.5 s
+    reached: worst wrist_flex 1.3 deg off; on the way lag 7.4 deg, load 33%, supply down to 4.8 V; 28 C
+
+  P 16 on shoulder_lift, elbow_flex (read back)
+  move P 16: to RAISED: 0.25 rad in 1.5 s
+    reached: worst elbow_flex 5.0 deg off; on the way lag 6.9 deg, load 30%, supply down to 5.2 V; 28 C
+    held: shoulder_lift +3.1 deg off (spread 0.0), load 16%, elbow_flex +5.0 deg off (spread 0.0), load 24%
+  move P 16: to START: 0.25 rad in 1.5 s
+    reached: worst wrist_flex 1.3 deg off; on the way lag 4.8 deg, load 24%, supply down to 4.7 V; 27 C
+    held: shoulder_lift +0.4 deg off (spread 0.0), load 3%, elbow_flex +0.7 deg off (spread 0.0), load 4%
+
+  P 32 on shoulder_lift, elbow_flex (read back)
+  move P 32: to RAISED: 0.25 rad in 1.5 s
+    reached: worst elbow_flex 2.4 deg off; on the way lag 3.6 deg, load 30%, supply down to 5.2 V; 28 C
+    held: shoulder_lift +1.4 deg off (spread 0.0), load 14%, elbow_flex +2.4 deg off (spread 0.0), load 22%
+  move P 32: to START: 0.25 rad in 1.5 s
+    reached: worst wrist_flex 1.3 deg off; on the way lag 2.3 deg, load 22%, supply down to 5.1 V; 28 C
+    held: shoulder_lift +0.4 deg off (spread 0.0), load 4%, elbow_flex +0.5 deg off (spread 0.0), load 5%
+  gains back as found: shoulder_lift P 16, elbow_flex P 16
+  move down, elbow tucked: 1.20 rad in 7.2 s
+    reached: worst elbow_flex 1.0 deg off; on the way lag 6.3 deg, load 28%, supply down to 4.4 V; 28 C
+  move fold the elbow: 1.45 rad in 8.7 s
+    reached: worst shoulder_lift 0.7 deg off; on the way lag 2.7 deg, load 13%, supply down to 4.7 V; 28 C
+
+    P  at        shoulder_lift error   load      elbow_flex error   load
+   16  raised                +3.1 deg    16%               +5.0 deg    24%
+   16  start                 +0.4 deg     3%               +0.7 deg     4%
+   32  raised                +1.4 deg    14%               +2.4 deg    22%
+   32  start                 +0.4 deg     4%               +0.5 deg     5%
+
+>>> Support the arm with a hand (the jaw lets go of anything it holds), then press Enter on an empty line to release torque; anything else keeps it holding. [answered '']
+  torque off
+  -> datasets/calibration/gain-test-2026-12-12_212653.yaml

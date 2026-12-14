@@ -13,7 +13,10 @@
 // how fast, is decided by the lab (lab.js, "the real arm"): this layer
 // sends what it is given and reports what the servos say.
 
-export const REG = { torque: 40, goal: 42, present: 56 };
+// 21 is the position loop's P gain and 55 the EEPROM lock (1 shut): with
+// it shut, a gain written lasts until power-off. 48, the torque limit,
+// is RAM. Read on the real SO-101 servos 2026-12-12.
+export const REG = { pGain: 21, torque: 40, goal: 42, torqueLimit: 48, lock: 55, present: 56 };
 const INSTR = { ping: 0x01, read: 0x02, write: 0x03, syncWrite: 0x83 };
 const BROADCAST = 0xfe;
 
@@ -199,6 +202,28 @@ export class Bus {
     const out = {};
     for (const id of ids) out[id] = await this.state(id);
     return out;
+  }
+
+  // One or two bytes from one servo, or null if it did not answer. Asked
+  // up to three times: the real arm drops a reply now and then.
+  async readValue(id, address, length = 1) {
+    for (let tries = 0; tries < 3; tries += 1) {
+      const r = await this.send(encode(id, INSTR.read, [address, length]), id);
+      if (r && r.params.length === length) return length === 2 ? r.params[0] | (r.params[1] << 8) : r.params[0];
+    }
+    return null;
+  }
+
+  // Write one or two bytes to one servo and read them back: true once
+  // the servo holds `value`. Never for an EEPROM-area register with the
+  // lock open -- the caller checks the lock (see Arm panel).
+  async setValue(id, address, value, length = 1) {
+    const data = length === 2 ? u16(value) : [value & 0xff];
+    for (let tries = 0; tries < 3; tries += 1) {
+      await this.send(encode(id, INSTR.write, [address, ...data]), id);
+      if (await this.readValue(id, address, length) === value) return true;
+    }
+    return false;
   }
 
   goals(counts) { return this.send(syncWrite(REG.goal, 2, goalRows(counts)), null); }
