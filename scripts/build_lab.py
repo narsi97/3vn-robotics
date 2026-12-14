@@ -1638,6 +1638,18 @@ span.jname { cursor: default; }
 .rec-views { display: flex; gap: 8px; flex-wrap: wrap; }
 .rec-views video { width: 160px; aspect-ratio: 4 / 3; object-fit: fill; border-radius: 8px; background: #000; }
 .rec-views video[hidden] { display: none; }
+.pad-live { display: grid; grid-template-columns: 72px 72px 1fr; gap: 10px; align-items: center; margin: 6px 0; }
+.pad-live[hidden] { display: none; }
+.pad-stick { position: relative; width: 72px; height: 72px; border-radius: 50%; border: 1px solid var(--line, #888); }
+.pad-stick i { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+  background: var(--accent, #f5b400); left: 50%; top: 50%; }
+.pad-trig { display: grid; grid-template-columns: auto 1fr; gap: 4px 6px; align-items: center; font-size: 12px; }
+.pad-trig b { display: block; height: 8px; border-radius: 4px; border: 1px solid var(--line, #888); overflow: hidden; }
+.pad-trig b i { display: block; height: 100%; width: 0; background: var(--accent, #f5b400); }
+.pad-live .sub { grid-column: 1 / -1; margin: 0; }
+.pad-map { width: 100%; font-size: 12px; border-collapse: collapse; }
+.pad-map th, .pad-map td { text-align: left; padding: 3px 6px 3px 0; vertical-align: top; }
+.pad-map tbody th { white-space: nowrap; }
 .arm-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
 .arm-table th, .arm-table td { text-align: left; padding: 3px 3px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
 .arm-table td.warn { color: var(--warn); font-weight: 700; }
@@ -2064,6 +2076,9 @@ ICONS = {
     'leader': '<path d="M5 20h5M7.5 20v-6l5-5 4 2"/><circle cx="7.5" cy="14" r="1.6"/>'
               '<circle cx="12.5" cy="9" r="1.6"/><path d="M16.5 11l2.5-2.5"/>',
     'game': '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14 14h-4l-1.6 1.8A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="13.5" r=".6"/>',
+    # A controller seen from above: two grips, two sticks.
+    'pad': '<path d="M8 7h8a5 5 0 0 1 5 5v3.5a2.5 2.5 0 0 1-4.6 1.4L15 15H9l-1.4 1.9A2.5 2.5 0 0 1 3 15.5V12'
+           'a5 5 0 0 1 5-5z"/><circle cx="9" cy="11.5" r="1.7"/><circle cx="15" cy="11.5" r="1.7"/>',
     'clamp': '<path d="M18 5H7v14h5"/><path d="M18 5v4M15 13v7M12 13h6"/>',
     # Reach: an arc swept from a pivot, as the arm sweeps its workspace.
     'reach': '<path d="M5 19a14 14 0 0 1 14-14"/><path d="M5 19l9.5-9.5"/><circle cx="5" cy="19" r="1.6"/>',
@@ -2236,19 +2251,24 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
             hardware.append(f'<button data-toggle="p-leader" aria-pressed="false" aria-label="Leader arm" '
                             f'title="Connect a leader arm: the sim, and an armed follower, copy it">'
                             f'{icon("leader")}<span>Leader arm</span></button>')
+            hardware.append('<button data-toggle="p-pad" aria-pressed="false" aria-label="Controller" '
+                            'title="A PlayStation or other game controller: drive the sim, and an armed arm">'
+                            f'{icon("pad")}<span>Controller</span></button>')
         if real_camera:
             hardware.append('<button data-toggle="p-webcam" aria-pressed="false" aria-label="Real camera" '
                             'title="A real camera\'s picture: your laptop\'s, a phone\'s or a webcam">'
                             f'{icon("webcam")}<span>Real camera</span></button>')
         tools = []
+        # The View menu: the controls card (game mode: keys, or a
+        # controller, move the tip), where the arm can reach, the top
+        # view, any fitted part, and putting the camera back. (The frames
+        # are the floor card's own eye, in game mode, and F.)
+        show = []
         if 'teleop' in have:
-            tools.append(f'<button data-game aria-pressed="false" aria-label="Game mode" '
-                         f'title="Game mode: hold keys to move (G)">{icon("game")}<span>Game</span></button>')
-        # What the view shows: where the arm can reach, the top view, any
-        # fitted part, and putting the camera back, in the Show menu. (The
-        # key guide and the frames are the floor card's own eye, in game
-        # mode, and F.)
-        show = [f'<button data-reach aria-pressed="false" aria-label="Reach" '
+            show.append(f'<button data-game aria-pressed="false" aria-label="Controls" '
+                        f'title="Controls: hold keys, or use a controller, to move the tip (G)">'
+                        f'{icon("game")}<span>Controls</span>{key_hint("G")}</button>')
+        show += [f'<button data-reach aria-pressed="false" aria-label="Reach" '
                 f'title="Where the tool can reach, within the joints\' limits as they are now">'
                 f'{icon("reach")}<span>Reach</span></button>']
         if 'camera' in have:
@@ -2261,7 +2281,7 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                         f'</button>')
         view = (f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">'
                 f'{icon("view")}<span>Reset view</span>{key_hint("V")}</button>')
-        tools.append(dock_menu('show', 'Show', 'layers', 'What the 3D view shows', show + [view]))
+        tools.append(dock_menu('show', 'View', 'layers', 'The controls card and what the 3D view shows', show + [view]))
         rec = []
         if 'record' in have:
             rec = [f'<button class="rec" data-record aria-pressed="false" aria-label="Record" '
@@ -2278,7 +2298,7 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                 f'{icon("tools")}<span>Tools</span></button>')
         if len(hardware) > 1:
             hardware = [dock_menu('hardware', 'Hardware', 'chip',
-                                  'A real arm, a leader arm or a real camera', hardware)]
+                                  'A real arm, a leader arm, a controller or a real camera', hardware)]
         parts.append('<nav class="lab-dock js-only" aria-label="Lab tools">' + ''.join(buttons)
                      + '<i class="sep"></i>' + ''.join(tools)
                      + ('<i class="sep"></i>' + ''.join(rec) if rec else '')
@@ -2425,6 +2445,12 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                      '</header><div class="body" id="leader-body"><p class="sub">Connect a leader '
                      'arm over USB, in Chrome or Edge on a computer: the sim copies it, and an armed '
                      'follower copies the sim.</p></div></section>')
+        parts.append('<section class="panel" id="p-pad" aria-labelledby="h-pad" hidden>'
+                     f'<header><{hx} id="h-pad">Controller</{hx}>'
+                     '<button class="x" data-close="p-pad" aria-label="Close">&times;</button>'
+                     '</header><div class="body" id="pad-body"><p class="sub">Plug in a game '
+                     'controller, or pair it over Bluetooth, and press any button on it.</p>'
+                     '</div></section>')
     if code_ids:
         parts.append('<section class="panel" id="p-code" aria-labelledby="h-code" hidden>'
                      f'<header><{hx} id="h-code">Code</{hx}>'

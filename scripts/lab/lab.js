@@ -329,6 +329,9 @@ async function main() {
   let framesOn = false;
   let game = false;
   let cardShown = true;
+  // The floor card shows the controller's map instead of the keys while a
+  // controller is the last thing used; it shows outside game mode too.
+  let padCard = false;
   const framesShown = () => has('frames') && (game ? cardShown : framesOn);
   function showFrames() {
     for (const f of frames) f.visible = framesShown();
@@ -954,30 +957,59 @@ async function main() {
   const gizmo = new THREE.Group();
   gizmo.visible = false;
   scene.add(gizmo);
-  function label(text, colour) {
+  // Each axis's tag: its keys, or, while a controller is in use, the
+  // stick and the way to push it (a stick drawn as a ring with L or R).
+  function label(text, colour, stickText) {
     const c = document.createElement('canvas');
     c.width = 256; c.height = 72;
     const g = c.getContext('2d');
-    g.font = '600 40px ui-monospace, Menlo, monospace';
-    g.fillStyle = 'rgba(10, 16, 28, 0.78)';
-    g.beginPath();
-    g.roundRect(2, 2, 252, 68, 16);
-    g.fill();
-    g.fillStyle = colour;
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(text, 128, 38);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    const draw = (pad) => {
+      g.clearRect(0, 0, c.width, c.height);
+      g.fillStyle = 'rgba(10, 16, 28, 0.78)';
+      g.beginPath();
+      g.roundRect(2, 2, 252, 68, 16);
+      g.fill();
+      g.fillStyle = colour;
+      g.strokeStyle = colour;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      if (pad) {
+        const [side, rest] = stickText;
+        g.lineWidth = 4;
+        g.beginPath();
+        g.arc(48, 37, 25, 0, 2 * Math.PI);
+        g.stroke();
+        g.font = '700 30px ui-monospace, Menlo, monospace';
+        g.fillText(side, 48, 39);
+        g.font = '600 40px ui-monospace, Menlo, monospace';
+        g.fillText(rest, 160, 38);
+      } else {
+        g.font = '600 40px ui-monospace, Menlo, monospace';
+        g.fillText(text, 128, 38);
+      }
+      tex.needsUpdate = true;
+    };
+    draw(false);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
     sprite.scale.set(0.085 * SCALE, 0.024 * SCALE, 1);
     sprite.renderOrder = 5;
+    sprite.userData.draw = draw;
     return sprite;
   }
-  for (const [dir, colour, css, text] of [
-    [[1, 0, 0], 0xff5a52, '#ff7a72', '↑ X+  ↓'],
-    [[0, 1, 0], 0x46d17a, '#5fe08e', '← Y+  →'],
-    [[0, 0, 1], 0x4f8cff, '#7aa8ff', 'W Z+  S'],
+  const axisTags = [];
+  let axisTagsPad = false;
+  function markAxisTags(pad) {
+    if (pad === axisTagsPad) return;
+    axisTagsPad = pad;
+    for (const t of axisTags) t.userData.draw(pad);
+    dirty = true;
+  }
+  for (const [dir, colour, css, text, stickText] of [
+    [[1, 0, 0], 0xff5a52, '#ff7a72', '↑ X+  ↓', ['L', '↕ X+']],
+    [[0, 1, 0], 0x46d17a, '#5fe08e', '← Y+  →', ['L', '↔ Y+']],
+    [[0, 0, 1], 0x4f8cff, '#7aa8ff', 'W Z+  S', ['R', '↕ Z+']],
   ]) {
     const v = new THREE.Vector3(...dir);
     const arrow = new THREE.ArrowHelper(v, new THREE.Vector3(), 0.095 * SCALE, colour,
@@ -985,7 +1017,8 @@ async function main() {
     for (const m of [arrow.line.material, arrow.cone.material]) { m.depthTest = false; m.transparent = true; }
     arrow.line.renderOrder = arrow.cone.renderOrder = 4;
     gizmo.add(arrow);
-    const tag = label(text, css);
+    const tag = label(text, css, stickText);
+    axisTags.push(tag);
     tag.position.copy(v.clone().multiplyScalar(0.14 * SCALE));
     gizmo.add(tag);
   }
@@ -1014,7 +1047,7 @@ async function main() {
     toolV.x = toolV.y = toolV.z = 0;
     wristV[0] = wristV[1] = 0;
     gizmo.visible = drop.visible = ring.visible = game;
-    floorCard.visible = game;
+    floorCard.visible = game || padCard;
     showFrames();
     if (game) placeGizmo();
     // Home is the arm at full stretch, where the tool cannot go straight
@@ -1105,7 +1138,7 @@ async function main() {
     if (dragging && e.pointerId === dragging.id) {
       const at = ray.ray.intersectPlane(benchPlane, new THREE.Vector3());
       if (at) {
-        floorCard.position.set(at.x + dragging.dx, at.y + dragging.dy, 0.0015);
+        floorCard.position.set(at.x + dragging.dx, at.y + dragging.dy, CARD_Z);
         keepCard();
         faceCamera();
         dirty = true;
@@ -1156,6 +1189,7 @@ async function main() {
     }
     event.preventDefault();
     if (event.repeat || held.has(code)) return true;
+    if (padCard) { padCard = false; floorCard.visible = game; }
     dbgDrop();   // game mode moves the joints itself, past command()
     held.set(code, map);
     player = null;
@@ -1166,30 +1200,38 @@ async function main() {
   }
   const KEY_CODES = { '↑': 'ArrowUp', '↓': 'ArrowDown', '←': 'ArrowLeft', '→': 'ArrowRight',
                       Shift: 'Shift', Space: 'Space' };
-  // The key guide lies on the bench, in the empty patch of floor in front
-  // of the arm and to its right as the camera first sees it, turned to read
-  // from there: a keyboard drawn on the floor, its keys lighting as they are
-  // held. (The same words are in the page for a screen reader: #game-hud.)
+  // The controls card stands on the bench behind the arm, tilted up, turned
+  // to read from the first view: the keys, or a controller, drawn on it and
+  // lighting as they are held. (The keys' words are in the page for a
+  // screen reader too: #game-hud.)
   const card = document.createElement('canvas');
   card.width = 1024;
   card.height = 560;
   const cardTex = new THREE.CanvasTexture(card);
   cardTex.colorSpace = THREE.SRGBColorSpace;
   cardTex.anisotropy = 8;
+  // Tilted up 45° toward the reader, like a music stand, its lower edge on
+  // the bench: easier to read than lying flat. Turned about Z (to face the
+  // camera) after the tilt, so the order is ZXY.
+  const CARD_TILT = Math.PI / 4;
+  const CARD_Z = 0.0015 + 0.082 * SCALE * Math.sin(CARD_TILT);
   const floorCard = new THREE.Mesh(
     new THREE.PlaneGeometry(0.3 * SCALE, 0.164 * SCALE),
     new THREE.MeshBasicMaterial({ map: cardTex, transparent: true, depthWrite: false, toneMapped: false }));
   {
     // Turned so its text runs left to right across the first view, and
-    // placed toward the camera and to the left of the arm in that view.
+    // placed behind the arm and to its left in that view, like a board at
+    // the back of the bench: out of the way of the jaw and the arrows.
     const fx = -from.x;
     const fy = -from.y;
     const angle = Math.atan2(-fx, fy);
     const toward = new THREE.Vector2(from.x, from.y).normalize();
     const right = new THREE.Vector2(fy, -fx).normalize();
+    floorCard.rotation.order = 'ZXY';
+    floorCard.rotation.x = CARD_TILT;
     floorCard.rotation.z = angle;
-    floorCard.position.set(homeBase.x + (0.2 * toward.x - 0.05 * right.x) * SCALE,
-                           homeBase.y + (0.2 * toward.y - 0.05 * right.y) * SCALE, 0.0015);
+    floorCard.position.set(homeBase.x + (-0.12 * toward.x - 0.2 * right.x) * SCALE,
+                           homeBase.y + (-0.12 * toward.y - 0.2 * right.y) * SCALE, CARD_Z);
   }
   // Where the reader put it, and whether they hid it, kept for next time.
   const CARD_KEY = `3vn-lab:keycard:${model.profile}`;
@@ -1198,7 +1240,7 @@ async function main() {
     const saved = JSON.parse(localStorage.getItem(CARD_KEY) || 'null');
     if (saved) {
       cardShown = saved.shown !== false;
-      if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) floorCard.position.set(saved.x, saved.y, 0.0015);
+      if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) floorCard.position.set(saved.x, saved.y, CARD_Z);
       if (Number.isFinite(saved.r)) floorCard.rotation.z = saved.r;
     }
   } catch (e) { /* storage off: defaults */ }
@@ -1208,7 +1250,7 @@ async function main() {
     const dy = floorCard.position.y - homeBase.y;
     const far = Math.hypot(dx, dy);
     const most = 1.5 * REACH;
-    if (far > most) floorCard.position.set(homeBase.x + (dx * most) / far, homeBase.y + (dy * most) / far, 0.0015);
+    if (far > most) floorCard.position.set(homeBase.x + (dx * most) / far, homeBase.y + (dy * most) / far, CARD_Z);
   };
   keepCard();
   const saveCard = () => {
@@ -1220,7 +1262,7 @@ async function main() {
   floorCard.renderOrder = 1;
   floorCard.visible = false;
   scene.add(floorCard);
-  function drawCard(on = new Set()) {
+  function drawCard(on = new Set(), pad = null) {
     const css = getComputedStyle(document.documentElement);
     const v = (n) => css.getPropertyValue(n).trim();
     const g = card.getContext('2d');
@@ -1242,10 +1284,10 @@ async function main() {
     g.textAlign = 'left';
     g.textBaseline = 'middle';
     if (cardShown) {
-      g.fillText('GAME MODE · move the gripper', 44, 60);
+      g.fillText(pad ? `CONTROLLER · ${padMode()} mode` : 'CONTROLS · keys move the gripper', 44, 60);
       g.fillStyle = v('--dim') || '#9ba6bc';
       g.font = `500 24px ${mono}`;
-      g.fillText('hold to move · let go to stop', 44, 100);
+      g.fillText(pad ? 'push to move · let go to stop' : 'hold to move · let go to stop', 44, 100);
     } else {
       // A joystick, to say what the block is: a base, a stick, a ball.
       const jx = 772;
@@ -1304,6 +1346,12 @@ async function main() {
       dirty = true;
       return;
     }
+    if (pad) {
+      drawPadBody(g, v, mono, pad);
+      cardTex.needsUpdate = true;
+      dirty = true;
+      return;
+    }
     const key = (x, y, w, label, code, colour) => {
       const lit = on.has(code);
       g.fillStyle = lit ? (colour || v('--accent')) : (v('--sunken') || '#0a101c');
@@ -1356,10 +1404,101 @@ async function main() {
     cardTex.needsUpdate = true;
     dirty = true;
   }
+  // The controller's half of the card: two sticks, their dots where the
+  // sticks are, what each axis does in this mode, and the buttons, lit
+  // while pressed.
+  function drawPadBody(g, v, mono, p) {
+    const X = '#ff6b62';
+    const Y = '#3fcf75';
+    const Z = '#5b8fff';
+    const tip = padMode() === 'tip';
+    const ax = (i) => clamp(p.axes[i] || 0, -1, 1);
+    const val = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
+    const down = (i) => !!(p.buttons[i] && p.buttons[i].pressed);
+    const text = (x, y, t, colour, size = 22, align = 'center') => {
+      g.fillStyle = colour || v('--dim') || '#9ba6bc';
+      g.font = `600 ${size}px ${mono}`;
+      g.textAlign = align;
+      g.fillText(t, x, y);
+    };
+    const stick = (cx, cy, x, y, name, lines) => {
+      const r = 74;
+      g.strokeStyle = v('--line') || '#26324b';
+      g.lineWidth = 3;
+      g.fillStyle = v('--sunken') || '#0a101c';
+      g.beginPath();
+      g.arc(cx, cy, r, 0, 2 * Math.PI);
+      g.fill();
+      g.stroke();
+      g.beginPath();
+      g.moveTo(cx - r + 12, cy); g.lineTo(cx + r - 12, cy);
+      g.moveTo(cx, cy - r + 12); g.lineTo(cx, cy + r - 12);
+      g.stroke();
+      const lit = Math.hypot(x, y) > PAD.dead;
+      g.fillStyle = lit ? (v('--accent') || '#8ab4ff') : (v('--dim') || '#9ba6bc');
+      g.beginPath();
+      g.arc(cx + x * (r - 18), cy + y * (r - 18), 16, 0, 2 * Math.PI);
+      g.fill();
+      text(cx, cy - r - 18, name, v('--ink') || '#e8ecf4', 22);
+      lines.forEach(([t, c], k) => text(cx, cy + r + 34 + 34 * k, t, c));
+    };
+    stick(175, 262, ax(0), ax(1), 'LEFT STICK',
+          tip ? [['↕ X fwd / back', X], ['↔ Y left / right', Y]] : [['↕ elbow out / in'], ['↔ swing the base']]);
+    stick(455, 262, ax(2), ax(3), 'RIGHT STICK',
+          tip ? [['↕ Z up / down', Z], ['↔ tilt the wrist']] : [['↕ shoulder up / down'], ['↔ curl the wrist']]);
+    // The buttons, in the face buttons' own colours.
+    const chip = (x, y, w, label, lit, colour, fill) => {
+      g.fillStyle = v('--sunken') || '#0a101c';
+      g.strokeStyle = colour || v('--line') || '#26324b';
+      g.lineWidth = lit ? 5 : 3;
+      g.beginPath();
+      g.roundRect(x, y, w, 44, 10);
+      g.fill();
+      if (fill > 0 || lit) {
+        g.save();
+        g.clip();
+        g.fillStyle = colour || v('--accent') || '#8ab4ff';
+        g.fillRect(x, y, w * (fill > 0 ? fill : 1), 44);
+        g.restore();
+      }
+      g.stroke();
+      text(x + w / 2, y + 23, label, lit || fill > 0.5 ? (v('--bg') || '#0d1322') : (v('--ink') || '#e8ecf4'), 22);
+    };
+    const rows = [
+      [[['L1', BTN.l1], ['R1', BTN.r1]], 'roll the wrist'],
+      [[['L2', BTN.l2, true], ['R2', BTN.r2, true]], 'open / close jaw'],
+      [[['△', BTN.triangle, false, '#3fcf75']], tip ? 'excavator mode' : 'tip mode'],
+      [[['□', BTN.square, false, '#e86fc4']], 'hold: faster'],
+      [[['○', BTN.circle, false, '#ff6b62']], 'hold the real arm'],
+      [[['✕', BTN.cross, false, '#5b8fff']], 'record on / off'],
+    ];
+    rows.forEach(([chips, what], k) => {
+      const y = 138 + 56 * k;
+      chips.forEach(([label, i, analog, colour], j) => {
+        const w = chips.length > 1 ? 56 : 116;
+        chip(626 + j * 60, y, w, label, down(i) && !analog, colour, analog ? val(i) : 0);
+      });
+      text(758, y + 23, what, null, 22, 'left');
+    });
+    text(64, 508, 'Options: start pose · K or the eye: hide · drag to move', null, 24, 'left');
+  }
+  // What the card last showed for the controller, to draw it only on a change.
+  let padCardSeen = '';
+  function markPadCard(p, force) {
+    markAxisTags(padCard);
+    if (!p || !padCard || !floorCard.visible) return;
+    const seen = [padMode(), cardShown, ...p.axes.map((a) => Math.round(a * 20)),
+      ...p.buttons.map((b) => Math.round(b.value * 10))].join(',');
+    if (!force && seen === padCardSeen) return;
+    padCardSeen = seen;
+    drawCard(new Set(), p);
+  }
   function markKeys() {
+    markAxisTags(padCard);
     const on = new Set(held.keys());
     if (boost) on.add('Shift');
-    if (game) drawCard(on);
+    if (padCard && padNow) markPadCard(padNow, true);
+    else if (game) drawCard(on);
     if (!hud) return;
     for (const k of $$('kbd', hud)) {
       const label = k.textContent;
@@ -1521,12 +1660,76 @@ async function main() {
     rumble(0.2, 0.5, 80);
     say(padMode() === 'tip' ? 'controller: tip mode, the sticks move the jaw\'s tip along X, Y and Z'
                           : 'controller: excavator mode, each stick axis turns one joint');
+    paintPadPanel(true);
   }
+  // The Hardware menu's Controller panel: whether one is connected, its
+  // mode, the sticks and triggers as the page reads them, and the map.
+  const padBody = $('#pad-body');
+  let padPainted = 0;
+  const PAD_MAP = [
+    ['Left stick', 'swing the base; elbow out and in', 'tip forward, back, left, right'],
+    ['Right stick', 'shoulder up and down; curl the wrist', 'tip up and down; tilt the wrist'],
+    ['L1 / R1', 'roll the wrist', 'roll the wrist'],
+    ['R2 / L2', 'close / open the jaw, as far as pressed', 'the same'],
+    ['Triangle', 'switch to tip mode', 'switch to excavator mode'],
+    ['Square, held', 'faster', 'faster'],
+    ['Circle', 'hold the real arm (as Esc)', 'the same'],
+    ['Cross', 'start / stop an episode (Real arm, step 4)', 'the same'],
+    ['Options', 'back to the start pose', 'the same'],
+  ];
+  function paintPadPanel(force) {
+    if (!padBody) return;
+    const now = performance.now();
+    if (!force && now - padPainted < 100) return;
+    padPainted = now;
+    if (!padBody.dataset.built) {
+      padBody.dataset.built = '1';
+      padBody.innerHTML =
+        '<p id="pad-state" class="sub" aria-live="polite"></p>' +
+        '<p><button type="button" class="chip" id="pad-mode"></button></p>' +
+        '<div class="pad-live" id="pad-live" hidden>' +
+        '<div class="pad-stick"><i id="pad-l"></i></div><div class="pad-stick"><i id="pad-r"></i></div>' +
+        '<div class="pad-trig"><span>L2</span><b><i id="pad-l2"></i></b><span>R2</span><b><i id="pad-r2"></i></b></div>' +
+        '<p class="sub" id="pad-btns"></p></div>' +
+        '<table class="pad-map"><thead><tr><th></th><th>excavator</th><th>tip</th></tr></thead><tbody>' +
+        PAD_MAP.map(([c, e, t]) => `<tr><th>${c}</th><td>${e}</td><td>${t}</td></tr>`).join('') +
+        '</tbody></table>' +
+        '<p class="sub">A joint at its limit rumbles once. With the real arm armed, the sticks ' +
+        'are capped at its slow speed.</p>';
+      $('#pad-mode').addEventListener('click', () => padSwitch());
+    }
+    const p = padIndex !== null && navigator.getGamepads ? navigator.getGamepads()[padIndex] : null;
+    const name = p ? p.id.replace(/\s*\(.*$/, '') : '';
+    $('#pad-state').textContent = p
+      ? `${name || 'A controller'} connected${p.mapping === 'standard' ? '' : ' (not a standard layout: its sticks may be elsewhere)'}. Mode: ${padMode()}.`
+      : 'No controller yet. Plug one in, or pair it over Bluetooth, then press any button on it: the browser only shows a controller to a page after a press.';
+    $('#pad-mode').textContent = padMode() === 'tip' ? 'Switch to excavator mode' : 'Switch to tip mode';
+    $('#pad-live').hidden = !p;
+    if (!p) return;
+    const ax = (i) => clamp(p.axes[i] || 0, -1, 1);
+    const dot = (el, x, y) => { el.style.left = `${50 + 42 * x}%`; el.style.top = `${50 + 42 * y}%`; };
+    dot($('#pad-l'), ax(0), ax(1));
+    dot($('#pad-r'), ax(2), ax(3));
+    const val = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
+    $('#pad-l2').style.width = `${Math.round(100 * val(BTN.l2))}%`;
+    $('#pad-r2').style.width = `${Math.round(100 * val(BTN.r2))}%`;
+    const names = { [BTN.cross]: 'Cross', [BTN.circle]: 'Circle', [BTN.square]: 'Square', [BTN.triangle]: 'Triangle',
+      [BTN.l1]: 'L1', [BTN.r1]: 'R1', [BTN.options]: 'Options' };
+    const down = Object.entries(names).filter(([i]) => p.buttons[i] && p.buttons[i].pressed).map(([, n]) => n);
+    $('#pad-btns').textContent = down.length ? `Pressed: ${down.join(', ')}` : 'Pressed: none';
+  }
+  paintPadPanel(true);
+
   function stepPad(dt) {
     if (!has('teleop') || padIndex === null || !navigator.getGamepads) return;
     const p = navigator.getGamepads()[padIndex];
     if (!p || !p.connected) return;
     padNow = p;
+    paintPadPanel(false);
+    // Touched: the floor card turns to the controller's map.
+    const touched = p.axes.some((a) => Math.abs(a) > PAD.dead) || p.buttons.some((b) => b.pressed || b.value > 0.1);
+    if (touched && !padCard) { padCard = true; floorCard.visible = true; showFrames(); }
+    markPadCard(p, false);
     const pressed = p.buttons.map((b) => b.pressed);
     const was = padPrev;
     const edge = (i) => pressed[i] && !was[i];
@@ -1575,18 +1778,29 @@ async function main() {
     // A controller starts as an excavator: the Lab page's free play starts
     // in game mode for the keys.
     if (game) setGame(false);
+    padNow = e.gamepad;
+    padCard = true;
+    floorCard.visible = true;
+    showFrames();
+    markPadCard(e.gamepad, true);
     const name = e.gamepad.id.replace(/\s*\(.*$/, '') || 'a controller';
     say(`${name} connected: excavator mode, Triangle switches to moving the tip` +
         (e.gamepad.mapping === 'standard' ? '' : '. Not a standard layout: its sticks and buttons may be elsewhere'));
+    paintPadPanel(true);
   });
   window.addEventListener('gamepaddisconnected', (e) => {
     if (e.gamepad.index !== padIndex) return;
     padIndex = null;
     padNow = null;
     padMoving = false;
+    padCard = false;
+    floorCard.visible = game;
+    showFrames();
+    markKeys();
     for (const k of Object.keys(padWant)) padWant[k] = 0;
     if (padHooks.hold) padHooks.hold('the controller disconnected');
     say('the controller disconnected: the arm stops where it is');
+    paintPadPanel(true);
   });
 
   function stepGame(dt) {
@@ -4052,7 +4266,7 @@ async function main() {
     // a 320 x 240 picture from each camera, stretched from 640 x 480 as
     // policy_arm.py's are. Written when the episode stops, episode.json
     // last, so a folder without it is a half-written one.
-    const REC = { fps: 30, width: 320, height: 240, seconds: 60, movedDeg: 5 };
+    const REC = { fps: 30, width: 320, height: 240, seconds: 180, movedDeg: 5 };
     let recDir = null;
     const recCams = {};              // camera -> {stream, video, canvas}
     let rec = null;                  // the episode being recorded
@@ -4189,22 +4403,23 @@ async function main() {
         const parent = await recDir.getDirectoryHandle(name, { create: true });
         const epName = `episode-${stampNow()}`;
         const ep = await parent.getDirectoryHandle(epName, { create: true });
+        // One file per camera, the pictures one after another, and each
+        // one's size in episode.json: Chrome checks every new file it
+        // writes, and with a file per picture it saved 90 pictures a minute.
+        const frameBytes = {};
         for (const cam of r.cams) {
           const blobs = await Promise.all(r.frames[cam]);
-          const dir = await ep.getDirectoryHandle(cam, { create: true });
-          for (let i = 0; i < blobs.length; i += 16) {
-            await Promise.all(blobs.slice(i, i + 16).map((b, k) =>
-              writeFile(dir, `${String(i + k).padStart(6, '0')}.jpg`, b)));
-          }
+          frameBytes[cam] = blobs.map((b) => b.size);
+          await writeFile(ep, `${cam}.jpgs`, new Blob(blobs, { type: 'application/octet-stream' }));
         }
         const head = ['t', ...named.map((n) => `${n}.state`), ...named.map((n) => `${n}.goal`)].join(',');
         await writeFile(ep, 'samples.csv', [head, ...rows.map((row) =>
           [row[0].toFixed(4), ...row.slice(1)].join(','))].join('\n') + '\n');
         const rate = seconds > 0 ? (rows.length - 1) / seconds : 0;
         await writeFile(ep, 'episode.json', JSON.stringify({
-          format: '3vn-teleop/1', profile: model.profile, task: recTask(), fps: REC.fps,
+          format: '3vn-teleop/2', profile: model.profile, task: recTask(), fps: REC.fps,
           width: REC.width, height: REC.height, joints: named, ids, cameras: r.cams,
-          samples: rows.length, seconds: Number(seconds.toFixed(3)), gaps: r.gaps,
+          samples: rows.length, seconds: Number(seconds.toFixed(3)), gaps: r.gaps, frame_bytes: frameBytes,
           recorded: new Date().toISOString(), driven_by: r.by,
           columns: 't in seconds, then each joint\'s present position and the goal this page sent it, in servo counts',
           p_gain: Object.fromEntries(named.map((n) => [n, Number.isInteger(gains[n]) ? gains[n] : null])),

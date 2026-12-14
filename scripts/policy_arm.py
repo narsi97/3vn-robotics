@@ -76,6 +76,7 @@ with the calibration in use, the profile's measured stops of fitted parts
 import argparse
 import csv
 import datetime
+import io
 import json
 import math
 import os
@@ -102,7 +103,11 @@ LOG_PATH = DATASETS / 'session.log'
 # Where the browser lab's Arm panel writes its episodes (the person picks
 # the folder; the panel says to pick this one), one folder a dataset name.
 INCOMING = DATASETS / 'incoming'
-TELEOP_FORMAT = '3vn-teleop/1'
+TELEOP_FORMAT = '3vn-teleop/2'
+# /1, before 2026-12-14 evening: a folder of jpgs per camera, which Chrome
+# saved at 90 pictures a minute. /2: one <camera>.jpgs file per
+# camera, the pictures end to end, sizes in episode.json's frame_bytes.
+TELEOP_FORMATS = ('3vn-teleop/1', TELEOP_FORMAT)
 IMPORTED = 'imported'          # written into an episode folder once it is in a dataset
 
 FPS = 30
@@ -460,8 +465,8 @@ def read_teleop_meta(path, names, cal):
     """An episode's episode.json, checked against this profile."""
     path = pathlib.Path(path)
     meta = json.loads((path / 'episode.json').read_text())
-    if meta.get('format') != TELEOP_FORMAT:
-        raise ValueError(f'{path.name}: format {meta.get("format")!r}, not {TELEOP_FORMAT}')
+    if meta.get('format') not in TELEOP_FORMATS:
+        raise ValueError(f'{path.name}: format {meta.get("format")!r}, not one of {TELEOP_FORMATS}')
     if list(meta.get('joints') or []) != list(names):
         raise ValueError(f'{path.name}: joints {meta.get("joints")}, not this profile\'s {list(names)}')
     ids = [cal[n]['id'] for n in names]
@@ -471,6 +476,42 @@ def read_teleop_meta(path, names, cal):
     if not cams or cams[0] != 'front' or any(c not in CAMERAS for c in cams):
         raise ValueError(f'{path.name}: cameras {cams}: front, and perhaps wrist')
     return meta
+
+
+def teleop_pictures(path, meta, cam):
+    """One camera's pictures, as things PIL opens: files (/1) or bytes (/2)."""
+    path = pathlib.Path(path)
+    if meta.get('format') == '3vn-teleop/1':
+        return sorted((path / cam).glob('*.jpg'))
+    sizes = list((meta.get('frame_bytes') or {}).get(cam) or [])
+    data = (path / f'{cam}.jpgs').read_bytes()
+    if sum(sizes) != len(data):
+        raise ValueError(f'{path.name}: {cam}.jpgs is {len(data)} bytes, its pictures add up to {sum(sizes)}')
+    out, at = [], 0
+    for n in sizes:
+        out.append(io.BytesIO(data[at:at + n]))
+        at += n
+    return out
+
+
+def on_the_clock(times, fps):
+    """
+    Which sample to use for each tick of a steady fps clock: the nearest one
+    in time. The page samples when the serial line lets it, 38 ms apart or
+    140, and a dataset says frame k is at k / fps; taken one for one, a
+    60 s episode would play back in 46. A late sample is used twice, a
+    crowded one skipped; its state, action and pictures stay together.
+    """
+    if not times:
+        return []
+    picks, j = [], 0
+    # + 0.01 of a frame: the times are written to 0.1 ms, so 4 frames reads 3.999.
+    for k in range(int((times[-1] - times[0]) * fps + 0.01) + 1):
+        want = times[0] + k / fps
+        while j + 1 < len(times) and abs(times[j + 1] - want) <= abs(times[j] - want):
+            j += 1
+        picks.append(j)
+    return picks
 
 
 def teleop_frames(path, meta, names, cal, task, width=WIDTH, height=HEIGHT):
@@ -491,20 +532,22 @@ def teleop_frames(path, meta, names, cal, task, width=WIDTH, height=HEIGHT):
     rows = rows[1:]
     if len(rows) != meta.get('samples'):
         raise ValueError(f'{path.name}: {len(rows)} samples, episode.json says {meta.get("samples")}')
-    for cam in meta['cameras']:
-        have = len(list((path / cam).glob('*.jpg')))
-        if have != len(rows):
-            raise ValueError(f'{path.name}: {have} {cam} pictures for {len(rows)} samples')
+    pictures = {cam: teleop_pictures(path, meta, cam) for cam in meta['cameras']}
+    for cam, pics in pictures.items():
+        if len(pics) != len(rows):
+            raise ValueError(f'{path.name}: {len(pics)} {cam} pictures for {len(rows)} samples')
     times = [float(r[0]) for r in rows]
     if any(b < a for a, b in zip(times, times[1:])):
         raise ValueError(f'{path.name}: its times go backwards (a page from before 2026-12-14): record it again')
+    picks = on_the_clock(times, meta.get('fps') or FPS)
     k = len(names)
     deg = lambda counts: np.array([math.degrees(bus.rad_of(cal[n], int(c)))  # noqa: E731
                                    for n, c in zip(names, counts)], dtype=np.float32)
-    for i, row in enumerate(rows):
+    for i in picks:
+        row = rows[i]
         frame = {STATE: deg(row[1:1 + k]), ACTION: deg(row[1 + k:1 + 2 * k]), 'task': task}
         for cam in meta['cameras']:
-            image = Image.open(path / cam / f'{i:06d}.jpg').convert('RGB')
+            image = Image.open(pictures[cam][i]).convert('RGB')
             if image.size != (width, height):
                 image = image.resize((width, height))
             frame[image_key(cam)] = np.asarray(image)
@@ -538,12 +581,15 @@ def mode_import(args):
         say(f'  {len(episodes)} episode(s) from {source} into {DATASETS / args.name} '
             f'({have} there already); cameras: {", ".join(cams)}')
         for p, meta in zip(episodes, metas):
+            frames = 0
             for frame in teleop_frames(p, meta, names, cal, meta.get('task') or args.task):
                 ds.add_frame(frame)
+                frames += 1
             ds.save_episode()
             (p / IMPORTED).write_text(f'{args.name} {stamp()}\n')
             done += 1
-            say(f'  {p.name}: {meta["samples"]} frames, {meta["seconds"]:.1f} s, "{meta.get("task") or args.task}"')
+            say(f'  {p.name}: {meta["samples"]} samples -> {frames} frames at {FPS} a second, '
+                f'{meta["seconds"]:.1f} s, "{meta.get("task") or args.task}"')
     finally:
         ds.finalize()
     say(f'\n  {done} episode(s) imported, {have + done} in {args.name}. Train it with '

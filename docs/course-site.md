@@ -451,8 +451,8 @@ What is in it:
   the arm moving, because each new goal is spliced onto the joint's
   position and speed, as the trajectory controller splices a new
   trajectory onto the current state.
-- **Game mode** (`G`, or the Game button; on by default on the Lab
-  page): the keys move the **gripper** through space instead of one
+- **Game mode** (`G`, or View → Controls in the tool bar; on by default
+  on the Lab page): the keys move the **gripper** through space instead of one
   joint at a time. ↑/↓ along X, ←/→ along Y, W/S along Z, the base
   frame's axes (REP-103: X forward, Y left, Z up), drawn as arrows on the
   jaw with their keys, and a line dropped to the bench. Q/E tilt and A/D

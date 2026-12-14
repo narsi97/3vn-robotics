@@ -17,6 +17,7 @@ checkpoint with policy_arm's Model. About a minute on an M1.
 Nothing here opens a serial port or a camera, or writes to datasets/.
 """
 
+import io
 import json
 import math
 import os
@@ -520,7 +521,8 @@ class BrowserEpisodes(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def episode(self, name='ep', samples=5, cameras=('front',), size=(640, 480), finished=True, **meta):
+    def episode(self, name='ep', samples=5, cameras=('front',), size=(640, 480), finished=True,
+                fmt=None, **meta):
         """An episode folder as the page writes it: counts, pictures, episode.json last."""
         from PIL import Image
         path = self.tmp / 'incoming/teleop' / f'episode-{name}'
@@ -532,12 +534,23 @@ class BrowserEpisodes(unittest.TestCase):
             goal = [z + 10 * i + 5 for z in zero]
             rows.append([f'{i / 30:.4f}'] + [str(c) for c in state + goal])
         (path / 'samples.csv').write_text('\n'.join(','.join(r) for r in rows) + '\n')
+        fmt = fmt or pa.TELEOP_FORMAT
+        frame_bytes = {}
         for cam in cameras:
-            (path / cam).mkdir()
+            pics = []
             for i in range(samples):
-                Image.new('RGB', size, (i, 0, 0)).save(path / cam / f'{i:06d}.jpg')
+                buf = io.BytesIO()
+                Image.new('RGB', size, (i, 0, 0)).save(buf, 'JPEG')
+                pics.append(buf.getvalue())
+            if fmt == '3vn-teleop/1':
+                (path / cam).mkdir()
+                for i, pic in enumerate(pics):
+                    (path / cam / f'{i:06d}.jpg').write_bytes(pic)
+            else:
+                (path / f'{cam}.jpgs').write_bytes(b''.join(pics))
+                frame_bytes[cam] = [len(p) for p in pics]
         if finished:
-            body = dict(format=pa.TELEOP_FORMAT, profile='so101_follower', task='move the blocks', fps=30,
+            body = dict(format=fmt, frame_bytes=frame_bytes, profile='so101_follower', task='move the blocks', fps=30,
                         width=320, height=240, joints=self.names, ids=[self.cal[n]['id'] for n in self.names],
                         cameras=list(cameras), samples=samples, seconds=(samples - 1) / 30)
             body.update(meta)
@@ -606,12 +619,34 @@ class BrowserEpisodes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_import()
 
+    def test_uneven_samples_are_put_on_a_steady_clock(self):
+        self.assertEqual(pa.on_the_clock([0.0, 1 / 30, 2 / 30], 30), [0, 1, 2])
+        # 75 ms apart: each used about twice, nothing skipped, 0.3 s long.
+        picks = pa.on_the_clock([0.0, 0.075, 0.15, 0.225, 0.3], 30)
+        self.assertEqual(len(picks), 10)
+        self.assertEqual(sorted(set(picks)), [0, 1, 2, 3, 4])
+        # Crowded samples are skipped, not played as extra time.
+        self.assertEqual(pa.on_the_clock([0.0, 0.01, 0.02, 0.0333], 30), [0, 3])
+
     def test_a_missing_picture_is_refused(self):
-        path = self.episode()
+        path = self.episode(fmt='3vn-teleop/1')
         (path / 'front/000004.jpg').unlink()
         with self.assertRaises(ValueError):
             self.run_import()
         self.assertFalse((path / pa.IMPORTED).exists())
+
+    def test_a_cut_short_pictures_file_is_refused(self):
+        path = self.episode()
+        data = (path / 'front.jpgs').read_bytes()
+        (path / 'front.jpgs').write_bytes(data[:-100])
+        with self.assertRaises(ValueError):
+            self.run_import()
+        self.assertFalse((path / pa.IMPORTED).exists())
+
+    def test_episodes_written_as_a_folder_of_pictures_still_import(self):
+        self.episode('old', fmt='3vn-teleop/1')
+        self.episode('new')
+        self.assertEqual(self.run_import(), 0)
 
 
 class Training(unittest.TestCase):
