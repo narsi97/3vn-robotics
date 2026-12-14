@@ -458,7 +458,11 @@ def robot_model(root, profile):
         'poses': {name: [float(v) for v in pose] for name, pose in profile['poses'].items()},
         # Bus servos, for the servo bus view: only joints the profile gives
         # an id, zero count and direction. A robot without them has no view.
-        'servos': {name: {key: spec[key] for key in ('id', 'zero_count', 'direction')}
+        # torque_limit and p_gain, where the profile sets them, are what the
+        # Arm panel writes to a servo's RAM at arming, as the ROS hardware
+        # interface and scripts/so101_bus.py do.
+        'servos': {name: {key: spec[key] for key in
+                          ('id', 'zero_count', 'direction', 'torque_limit', 'p_gain') if key in spec}
                    for name, spec in (profile.get('joints') or {}).items()
                    if isinstance(spec, dict) and all(k in spec for k in ('id', 'zero_count', 'direction'))},
         'counts_per_turn': int((servos.get(servo_name) or {}).get('resolution_counts', 4096)),

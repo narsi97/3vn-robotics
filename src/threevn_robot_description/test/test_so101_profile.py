@@ -90,7 +90,8 @@ def test_it_restates_no_kinematics():
     """
     # torque_limit is how hard the servo may push, a setting written to
     # it at every start, not a limit of the joint's motion.
-    allowed = {'servo', 'id', 'zero_count', 'direction', 'torque_limit'}
+    # p_gain is the servo's position gain, also written at every start.
+    allowed = {'servo', 'id', 'zero_count', 'direction', 'torque_limit', 'p_gain'}
     assert 'links' not in CFG and 'frames' not in CFG
     for name, joint in CFG['joints'].items():
         assert set(joint) <= allowed, (

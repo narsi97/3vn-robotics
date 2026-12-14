@@ -728,6 +728,50 @@ TEST(Servo, TorqueLimitsAreSetEveryStart)
   EXPECT_EQ(bus.torqueLimit(6), 500);
 }
 
+TEST(Servo, TheProfilesGainIsWrittenAtConfigureAndReadBack)
+{
+  // LeRobot's configure() leaves P 16; the profile asks 32 for the lift
+  // and the elbow. Every start puts it back, RAM only (the lock is shut).
+  auto info = makeInfo();
+  info.joints[1].parameters["p_gain"] = "32";
+  info.joints[2].parameters["p_gain"] = "32";
+  Rig rig(info);
+  ASSERT_TRUE(rig.init_ok);
+  ft::FakeBus & bus = rig.bus();
+  for (uint8_t id = 1; id <= 6; ++id) {
+    bus.servo(id).table[ft::reg::kPositionP] = 16;
+  }
+  ASSERT_TRUE(rig.configure()) << rig.interface.lastFault();
+  EXPECT_EQ(bus.servo(2).table[ft::reg::kPositionP], 32);
+  EXPECT_EQ(bus.servo(3).table[ft::reg::kPositionP], 32);
+  // A joint with no p_gain keeps the servo's own.
+  EXPECT_EQ(bus.servo(1).table[ft::reg::kPositionP], 16);
+  EXPECT_EQ(bus.servo(4).table[ft::reg::kPositionP], 16);
+}
+
+TEST(Servo, RefusesToWriteAGainWithTheEepromLockOpen)
+{
+  // Then the gain would outlive a power cycle: not this interface's to do.
+  auto info = makeInfo();
+  info.joints[2].parameters["p_gain"] = "32";
+  Rig rig(info);
+  ASSERT_TRUE(rig.init_ok);
+  ft::FakeBus & bus = rig.bus();
+  bus.servo(3).table[ft::reg::kPositionP] = 16;
+  bus.servo(3).table[ft::reg::kLock] = 0;
+  EXPECT_FALSE(rig.configure());
+  EXPECT_THAT(rig.interface.lastFault(), HasSubstr("EEPROM lock open"));
+  EXPECT_EQ(bus.servo(3).table[ft::reg::kPositionP], 16);
+}
+
+TEST(Servo, RefusesAGainOutOfRange)
+{
+  auto info = makeInfo();
+  info.joints[1].parameters["p_gain"] = "200";
+  Rig rig(info);
+  EXPECT_FALSE(rig.init_ok);
+}
+
 /// The profile's numbers, as describe() emits them for the SO-101.
 hardware_interface::HardwareInfo guardedInfo()
 {

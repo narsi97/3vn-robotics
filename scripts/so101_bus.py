@@ -26,7 +26,8 @@ that those four share:
 * the session log every arm script writes, and the release prompt
 
 What it never does: write a servo's EEPROM (only servo_limits.py does,
-and says so), move before the caller has asked the person at the arm,
+and says so; the profile's p_gain is written only with the EEPROM lock
+shut, so it lasts until power-off), move before the caller has asked the person at the arm,
 or go limp without an empty Enter from them.
 
 The records it reads (datasets/calibration/) are described in
@@ -65,6 +66,10 @@ URDF = ROOT / 'vendor/so101/so101.urdf'
 # STS3215 registers. Nothing in this module writes the EEPROM (below 40).
 REG_MIN_LIMIT, REG_MAX_LIMIT = 9, 11   # EEPROM: the servo clamps every goal to these
 REG_MODE = 33
+# The position P gain (EEPROM area) and the EEPROM lock: with the lock
+# shut (1), a gain written lasts until power-off. Read on the real servos
+# 2026-12-12 (scripts/gain_test.py): P 16, LeRobot's, lock 1.
+REG_P, REG_LOCK = 21, 55
 REG_TORQUE, REG_GOAL, REG_TORQUE_LIMIT = 40, 42, 48
 REG_POSITION = 56
 # One read per servo per tick, 48..63: torque limit 2 (a servo that restarted
@@ -554,6 +559,30 @@ class Bus:
                                lambda: self.link.transact(packet)):
             raise RuntimeError(f'{joint} did not take a torque limit of {value}')
 
+    def set_gains(self):
+        """
+        Each joint's p_gain from the profile, written with its EEPROM lock
+        shut (RAM: the servo's own comes back at power-off) and read back.
+        Something else (LeRobot's configure) may have changed it since the
+        last start. A joint with no p_gain keeps the servo's own.
+        """
+        for n in self.names:
+            want = self.cal[n].get('p_gain')
+            if not want:
+                continue
+            sid = self.cal[n]['id']
+            lock, was = self.read(sid, REG_LOCK, 1), self.read(sid, REG_P, 1)
+            if lock != 1:
+                raise RuntimeError(f'{n} (servo {sid}) has its EEPROM lock open (register 55 = '
+                                   f'{lock}): a gain written now would stay after power-off. '
+                                   'Power the servos off and on, then start again.')
+            if was == want:
+                continue
+            if not write_confirmed(self.link, sid, REG_P, 1, want,
+                                   lambda: servo_ids.write(self.link, sid, REG_P, want)):
+                raise RuntimeError(f'{n} (servo {sid}) did not take P {want}')
+            say(f'  {n}: P {was} -> {want} (the profile\'s; until power-off)')
+
     # -- motion
     def arm_on(self, expect=None):
         """
@@ -576,6 +605,7 @@ class Bus:
         flagged = {n: s['error'] for n, s in states.items() if s['error'] & ERROR_BITS}
         if flagged:
             raise RuntimeError(f'servo error flags before arming: {flagged}')
+        self.set_gains()
         self.error0 = {n: s['error'] for n, s in states.items()}
         self.volts0, _ = self.health(states)
         # A joint below full torque was left by a range test that stopped part

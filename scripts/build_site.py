@@ -73,7 +73,7 @@ Three constraints come from where this is served -- behind the shared
   * Nothing NEEDS JavaScript. The enforced CSP is `script-src 'self'`
     with no 'unsafe-inline', so an inline <script> is dead on arrival.
     Folding (self-check answers, the side map) is <details>; the phone
-    Menu is a checkbox. Three same-origin files: nav.js (NAV_JS) makes the
+    Menu is a checkbox. Four same-origin files: nav.js (NAV_JS) makes the
     Course and Reference tabs remember the page last read in each; with
     it blocked they are plain links to each half's front page. theme.js
     (THEME_JS) runs the header's Auto / Light / Dark switch; with it
@@ -81,6 +81,9 @@ Three constraints come from where this is served -- behind the shared
     account.js (ACCOUNT_JS) shows Sign in with Google, and keeps lab
     progress in the learner's account, only where vps/learner answers at
     api/ on the same origin; blocked or absent, the course is unchanged.
+    bonus.js (BONUS_JS) lets a learner mark a lesson's bonus levels
+    cleared and fills in a stage's level map; blocked, the levels are
+    plain links and every one reads as open.
     Styles are inline because `style-src` does allow 'unsafe-inline'.
     The one page that does need it is the LAB (build_lab.py): a 3D view
     of the robot cannot be drawn without a script. It is a module served
@@ -174,6 +177,25 @@ STAGE_FIELDS = ('id', 'number', 'kind', 'title', 'price', 'summary',
 STAGE_KINDS = ('stage', 'tier', 'track')
 LESSON_FIELDS = ('id', 'title', 'tags', 'minutes', 'objective', 'body',
                  'steps', 'checkpoint')
+#: A lesson's required path is the fields above: body, steps, checkpoint.
+#: What comes after the checkpoint is its BONUS, shown as levels a learner
+#: picks in any order (see BONUS_KINDS): `pitfalls`, `concepts`, `quiz`,
+#: `exercise`, and `stories`. A STORY is a finding from the real arm,
+#: told as it happened, with the numbers it was measured as:
+#:
+#:   stories:
+#:     - title: The arm that stopped short       # required; the level's name
+#:       summary: One line, the finding.          # required; under the title
+#:       body: |                                  # required; markdown
+#:         What was tried, what the arm did, what that showed.
+#:       data:                                    # optional; a table
+#:         caption: What the rows are.
+#:         columns: [Joint, P, Short of target (deg)]
+#:         rows: [[shoulder_lift, 16, 5.1], [shoulder_lift, 32, 2.4]]
+#:         bar: Short of target (deg)            # optional; drawn as bars
+#:       source: datasets/calibration/run.yaml    # optional; must exist
+#:       measured: 2026-12-12                     # optional; when
+#:       figures: [...]                           # optional; as a lesson's
 PROJECT_FIELDS = ('title', 'minutes', 'brief', 'tasks', 'done_when')
 TAG_FIELDS = ('slug', 'label', 'description', 'family')
 FAMILY_FIELDS = ('name', 'accent', 'meaning')
@@ -581,20 +603,155 @@ dl.terms dt { font: 600 17px/1.4 var(--serif); margin-top: 14px; }
 dl.terms dd { margin: 2px 0 0 0; color: var(--dim); font-size: 15px; }
 .stretch { border: 1px dashed color-mix(in srgb, var(--violet) 50%, var(--line));
            border-radius: 10px; padding: 12px 18px; }
-/* The bonus: "When it goes wrong" to "Stretch", in a panel of its own
-   under the lesson, so the lesson's own path visibly ends at its
-   checkpoint. */
+/* The bonus: stories, "When it goes wrong" to "Stretch", in a panel of
+   its own under the lesson, so the lesson's own path visibly ends at its
+   checkpoint. Inside, each part is a level: a strip of tiles to pick
+   from, and a "Level cleared" toggle at the end of each (bonus.js). */
+.bonus, .level-map { --lv: var(--violet); --story: var(--teal); }
 .bonus { margin: 52px 0 0; padding: 22px 26px 26px; border-radius: 22px;
-         background: color-mix(in srgb, var(--violet) 5%, var(--sunken));
-         border: 1px solid color-mix(in srgb, var(--violet) 22%, var(--line)); }
+         background: color-mix(in srgb, var(--lv) 5%, var(--sunken));
+         border: 1px solid color-mix(in srgb, var(--lv) 22%, var(--line)); }
+.bonus-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .bonus-tag { display: inline-block; margin: 0; padding: 2px 12px; border-radius: 999px;
              font: 600 11.5px/1.7 var(--mono); letter-spacing: .12em; text-transform: uppercase;
-             color: var(--violet); background: color-mix(in srgb, var(--violet) 12%, var(--panel));
-             border: 1px solid color-mix(in srgb, var(--violet) 30%, var(--line)); }
+             color: var(--lv); background: color-mix(in srgb, var(--lv) 12%, var(--panel));
+             border: 1px solid color-mix(in srgb, var(--lv) 30%, var(--line)); }
+.bonus-score { margin: 0 0 0 auto; font: 12.5px/1.7 var(--mono); color: var(--dim); }
+.bonus-score b { color: var(--lv); font-size: 15px; }
 .bonus-lede { margin: 8px 0 0; color: var(--dim); font-size: 14.5px; }
-.bonus > h2 { margin-top: 34px; }
-.bonus > .bonus-lede + h2 { margin-top: 20px; }
-@media (max-width: 600px) { .bonus { padding: 18px 16px 20px; border-radius: 18px; } }
+.bonus.all-cleared .bonus-tag::after { content: " \\2713"; }
+
+/* The level-select strip: numbered tiles, an icon, a name, a size. */
+ol.levels { list-style: none; margin: 18px 0 6px; padding: 0; display: grid; gap: 10px;
+            grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); }
+.level { position: relative; display: flex; flex-direction: column; align-items: flex-start;
+         gap: 4px; height: 100%; padding: 16px 12px 12px; border-radius: 14px;
+         text-decoration: none; color: var(--ink); background: var(--panel);
+         border: 1px solid color-mix(in srgb, var(--lv) 25%, var(--line));
+         box-shadow: 0 2px 0 color-mix(in srgb, var(--lv) 22%, var(--line));
+         transition: transform .12s, box-shadow .12s, border-color .12s; }
+.level:hover { transform: translateY(-2px); border-color: var(--lv);
+               box-shadow: 0 4px 0 color-mix(in srgb, var(--lv) 40%, var(--line)); }
+.level:focus-visible, .waypoint > a:focus-visible, .clear-btn:focus-visible {
+  outline: 3px solid var(--accent); outline-offset: 3px; }
+.level .lv-num { position: absolute; top: -9px; left: 12px; min-width: 20px; height: 20px;
+                 padding: 0 6px; border-radius: 999px; font: 600 11px/20px var(--mono);
+                 text-align: center; color: var(--bg); background: var(--lv); }
+.lv-icon { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8;
+           stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.level .lv-icon { color: var(--lv); width: 32px; height: 32px; padding: 5px; margin-bottom: 4px;
+                  border-radius: 10px; background: color-mix(in srgb, var(--lv) 10%, var(--sunken)); }
+.level .lv-name { font-weight: 600; font-size: 14.5px; line-height: 1.3; }
+.level .lv-meta { font: 11.5px/1.4 var(--mono); color: var(--dim); }
+.level .lv-state { position: absolute; top: 8px; right: 8px; width: 16px; height: 16px;
+                   border-radius: 50%; border: 1.5px dashed color-mix(in srgb, var(--lv) 45%, var(--line)); }
+.level.is-cleared { border-color: color-mix(in srgb, var(--good) 55%, var(--line));
+                    box-shadow: 0 2px 0 color-mix(in srgb, var(--good) 40%, var(--line)); }
+.level.is-cleared .lv-state { border: 0; background: var(--good); }
+.level.is-cleared .lv-state::after { content: "\\2713"; display: block; text-align: center;
+                                     font: 700 11px/16px var(--sans); color: var(--bg); }
+ol.levels > li:has(.is-story) { grid-column: span 2; }
+.level.is-story { --lv: var(--story);
+                  background: color-mix(in srgb, var(--story) 7%, var(--panel)); }
+
+/* Each level, and its "Level cleared" toggle. */
+.level-part { scroll-margin-top: 16px; }
+.level-part > h2, .bonus > .level-part:first-of-type > h2 { margin-top: 34px; }
+.lv-clear { margin: 16px 0 0; }
+.clear-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 36px;
+             padding: 4px 14px 4px 10px; border-radius: 999px; cursor: pointer;
+             font: 600 13px/1.2 var(--sans); color: var(--ink); background: var(--panel);
+             border: 1px solid color-mix(in srgb, var(--lv) 35%, var(--line)); }
+.clear-btn:hover { border-color: var(--lv); }
+.clear-btn .box { width: 18px; height: 18px; border-radius: 5px;
+                  border: 1.5px solid color-mix(in srgb, var(--lv) 60%, var(--line)); }
+.clear-btn[aria-pressed="true"] { border-color: color-mix(in srgb, var(--good) 60%, var(--line));
+                                  background: color-mix(in srgb, var(--good) 10%, var(--panel)); }
+.clear-btn[aria-pressed="true"] .box { border-color: var(--good); background: var(--good); }
+.clear-btn[aria-pressed="true"] .box::after { content: "\\2713"; display: block; text-align: center;
+                                              font: 700 12px/15px var(--sans); color: var(--bg); }
+
+/* A bonus story: a finding from the real arm, with its numbers. */
+.level-part.story { --lv: var(--story); margin-top: 26px; padding: 4px 22px 20px;
+                    border-radius: 16px; background: var(--panel);
+                    border: 1px solid color-mix(in srgb, var(--story) 35%, var(--line));
+                    border-top: 4px solid var(--story); }
+.story-kicker { margin: 16px 0 0; font: 600 11.5px/1.6 var(--mono); letter-spacing: .12em;
+                text-transform: uppercase; color: var(--story); }
+.level-part.story > h2 { margin-top: 6px; }
+.story-dek { font-family: var(--serif); font-size: 18.5px; line-height: 1.5; color: var(--ink); }
+.story-data { margin: 22px 0; }
+.story-data table { margin: 0; font-variant-numeric: tabular-nums; }
+.story-data figcaption { color: var(--dim); font-size: 14px; margin-top: 8px; }
+.story-data td.has-bar { min-width: 150px; }
+.story-data .bar { display: inline-block; vertical-align: middle; width: 90px; height: 10px;
+                   margin-right: 8px; border-radius: 999px;
+                   background: color-mix(in srgb, var(--story) 12%, var(--sunken)); overflow: hidden; }
+.story-data .bar i { display: block; height: 100%; border-radius: inherit; background: var(--story); }
+.story-source { color: var(--dim); font-size: 14px; }
+
+/* The stage's level map: each lesson a waypoint on a dotted chart,
+   its levels as pips, a seal when all are cleared. */
+.level-map { margin: 56px 0 0; }
+.level-map h2 { margin-top: 12px; }
+.level-map .meter { height: 8px; margin: 14px 0 0; border-radius: 999px; overflow: hidden;
+                    background: color-mix(in srgb, var(--lv) 12%, var(--sunken)); }
+.level-map .meter i { display: block; height: 100%; width: 0; background: var(--lv);
+                      border-radius: inherit; transition: width .3s; }
+ol.map { list-style: none; margin: 18px 0 0; padding: 22px; border-radius: 22px;
+         display: grid; gap: 22px 16px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+         counter-reset: wp; border: 1px solid color-mix(in srgb, var(--lv) 22%, var(--line));
+         background-color: color-mix(in srgb, var(--lv) 4%, var(--sunken));
+         background-image: radial-gradient(color-mix(in srgb, var(--lv) 28%, transparent) 1px,
+                                           transparent 1.4px);
+         background-size: 16px 16px; }
+.waypoint { position: relative; display: flex; flex-direction: column; border-radius: 16px;
+            background: var(--panel); border: 1px solid var(--line);
+            box-shadow: 0 3px 0 color-mix(in srgb, var(--lv) 18%, var(--line)); }
+.waypoint > a { display: flex; flex-direction: column; gap: 4px; flex: 1;
+                padding: 18px 16px 8px; border-radius: 16px 16px 0 0;
+                color: var(--ink); text-decoration: none; }
+.waypoint > a:hover .wp-title { color: var(--lv); text-decoration: underline;
+                                text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.wp-num { position: absolute; top: -12px; left: 14px; width: 26px; height: 26px; border-radius: 50%;
+          font: 600 12.5px/26px var(--mono); text-align: center; color: var(--bg); background: var(--lv);
+          box-shadow: 0 0 0 4px color-mix(in srgb, var(--lv) 4%, var(--sunken)); }
+.wp-title { font: 600 16px/1.3 var(--serif); }
+.wp-meta { display: flex; align-items: center; gap: 6px; font: 11.5px/1.5 var(--mono); color: var(--dim); }
+.wp-story { align-self: flex-start; padding: 0 8px; border-radius: 999px;
+            font: 600 10.5px/1.7 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+            color: var(--story); border: 1px solid color-mix(in srgb, var(--story) 45%, var(--line)); }
+ul.pips { list-style: none; margin: 0; padding: 4px 16px 14px; display: flex; flex-wrap: wrap; gap: 6px; }
+.pip { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 9px;
+       color: var(--dim); border: 1.5px dashed color-mix(in srgb, var(--lv) 40%, var(--line)); }
+.pip .lv-icon { width: 16px; height: 16px; }
+.pip.is-story { --lv: var(--story); color: var(--story); }
+.pip.is-cleared { border-style: solid; border-color: var(--good); color: var(--bg);
+                  background: var(--good); }
+.wp-seal { display: none; position: absolute; top: -10px; right: -8px; width: 26px; height: 26px;
+           border-radius: 50%; text-align: center; font: 700 13px/26px var(--sans);
+           color: var(--bg); background: var(--good); transform: rotate(-8deg);
+           box-shadow: 0 0 0 3px var(--panel); }
+.waypoint.is-cleared { border-color: color-mix(in srgb, var(--good) 55%, var(--line)); }
+.waypoint.is-cleared .wp-seal { display: block; }
+.waypoint.is-started .wp-num { background: color-mix(in srgb, var(--good) 70%, var(--lv)); }
+.waypoint.is-locked { padding: 18px 16px 14px; gap: 4px; background: transparent; box-shadow: none;
+                      border: 1.5px dashed var(--line); color: var(--dim); }
+.waypoint.is-locked .wp-num { background: var(--line); color: var(--dim); }
+.waypoint.is-locked .wp-title { color: var(--dim); }
+.waypoint.is-locked .lv-icon { width: 14px; height: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .level, .level-map .meter i { transition: none; }
+  .level:hover { transform: none; }
+}
+@media (max-width: 600px) {
+  .bonus { padding: 18px 16px 20px; border-radius: 18px; }
+  ol.levels { grid-template-columns: 1fr 1fr; gap: 14px 8px; }
+  .level { padding: 14px 10px 10px; }
+  .level-part.story { padding: 2px 14px 16px; }
+  ol.map { padding: 20px 12px 14px; grid-template-columns: 1fr; gap: 20px; }
+  .bonus-score { margin-left: 0; }
+}
 /* Figures: a file as an editor shows it, a folder as its explorer does,
    or a screenshot. */
 .fig { margin: 26px 0; }
@@ -1006,7 +1163,8 @@ PAGE = """<!DOCTYPE html>
 <style>{style}</style>
 <script src="{theme_js}"></script>
 <script src="{script}" defer></script>
-<script src="{account_js}" defer></script>{module}{head_extra}
+<script src="{account_js}" defer></script>
+<script src="{root}bonus.js" defer></script>{module}{head_extra}
 </head>
 <body{body_class}>
 {toggle}<header class="site"><div class="wrap wide">
@@ -1367,6 +1525,9 @@ def lesson_text(lesson):
     exercise = lesson.get('exercise')
     if isinstance(exercise, dict):
         parts += [exercise.get('task'), exercise.get('hint'), exercise.get('answer')]
+    for story in lesson.get('stories') or []:
+        if isinstance(story, dict):
+            parts += [story.get('title'), story.get('summary'), story.get('body')]
     return plain(' '.join(str(part) for part in parts if part))
 
 
@@ -1461,6 +1622,15 @@ def validate(stages, root, tags=None, meta=None, families=None):
         if exercise is not None and not (isinstance(exercise, dict)
                                          and exercise.get('task')):
             errors.append(f'{lwhere}: `exercise` needs a `task`')
+
+        if str(lesson.get('id', '')).startswith(BONUS_PREFIX):
+            errors.append(f'{lwhere}: a lesson id may not start with `{BONUS_PREFIX}`: '
+                          f'bonus progress is kept under `{BONUS_PREFIX}<lesson id>`')
+        errors.extend(check_stories(lwhere, lesson, root))
+        for i, story in enumerate(lesson.get('stories') or [], 1):
+            if isinstance(story, dict):
+                check_markdown(f'{lwhere} story {i}', story.get('body', ''))
+                check_shell(f'{lwhere} story {i}', code_in(story.get('body') or ''))
 
         if 'minutes' in lesson and (not isinstance(lesson['minutes'], int)
                                     or lesson['minutes'] <= 0):
@@ -1985,6 +2155,48 @@ def check_figures(where, item, root):
     return errors
 
 
+def check_stories(where, lesson, root):
+    """What is wrong with a lesson's `stories:` (see STORY_FIELDS), as strings."""
+    stories = lesson.get('stories')
+    if stories is None:
+        return []
+    if not isinstance(stories, list) or not stories:
+        return [f'{where}: `stories` must be a list of stories']
+    if len(stories) > MAX_STORIES:
+        return [f'{where}: at most {MAX_STORIES} stories']
+    errors, titles = [], set()
+    for i, story in enumerate(stories, 1):
+        at = f'{where} story {i}'
+        if not isinstance(story, dict):
+            errors.append(f'{at}: must be a mapping')
+            continue
+        for name in STORY_FIELDS:
+            if not story.get(name):
+                errors.append(f'{at}: missing `{name}`')
+        unknown = set(story) - set(STORY_FIELDS) - {'data', 'figures', 'source', 'measured'}
+        if unknown:
+            errors.append(f'{at}: unknown field(s) {", ".join(sorted(unknown))}')
+        title = slug(str(story.get('title', '')))
+        if title in titles:
+            errors.append(f'{at}: two stories in one lesson share a title')
+        titles.add(title)
+        data = story.get('data')
+        if data is not None:
+            cols = data.get('columns') if isinstance(data, dict) else None
+            rows = data.get('rows') if isinstance(data, dict) else None
+            if not (isinstance(cols, list) and cols and isinstance(rows, list) and rows):
+                errors.append(f'{at}: `data` needs `columns` and `rows`')
+            elif any(not isinstance(r, list) or len(r) != len(cols) for r in rows):
+                errors.append(f'{at}: every `data` row needs {len(cols)} cells, one per column')
+            elif data.get('bar') is not None and data['bar'] not in cols:
+                errors.append(f'{at}: `data.bar` names no column')
+        source = story.get('source')
+        if source is not None and not (root / str(source)).is_file():
+            errors.append(f'{at}: `source` {source} is not a file in the repository')
+        errors.extend(check_figures(at, story, root))
+    return errors
+
+
 def read_list(names):
     """Render a list of docs as links to their rendered pages."""
     items = ''.join(f'<li><a href="{doc_page(n)}">{esc(doc_label(n))}</a></li>'
@@ -2396,6 +2608,123 @@ ACCOUNT_JS = r"""// 3VN Robotics course site: sign in with Google, and keep lab 
 """
 
 
+#: The bonus levels' script, written beside the pages as bonus.js. On a
+#: lesson it shows each level's "Mark level cleared" and keeps the
+#: choice; on a stage it fills in the level map. Cleared levels are kept
+#: as slot numbers (BONUS_KINDS) under `3vn-lab:bonus-<lesson>`, which
+#: account.js syncs like a lab lesson's ticked tasks. Without this file
+#: the levels are plain links and every level reads as open.
+BONUS_JS = r"""// 3VN Robotics course site: bonus levels, cleared or not.
+(function () {
+  'use strict';
+  var PREFIX = '3vn-lab:';
+  var store;
+  try {
+    store = window.localStorage;
+    store.setItem('3vn-probe', '1');
+    store.removeItem('3vn-probe');
+  } catch (e) {
+    return;  // storage off: levels stay plain links
+  }
+  function read(id) {
+    try {
+      var list = JSON.parse(store.getItem(PREFIX + id) || '[]');
+      return Array.isArray(list) ? list.filter(Number.isInteger) : [];
+    } catch (e) { return []; }
+  }
+  function write(id, list) {
+    try { store.setItem(PREFIX + id, JSON.stringify(list.sort(function (a, b) { return a - b; }))); }
+    catch (e) { /* full: this page only */ }
+    window.dispatchEvent(new CustomEvent('3vn-progress', { detail: { lesson: id } }));
+  }
+  function mark(el, done) {
+    el.classList.toggle('is-cleared', done);
+    var said = el.querySelector('[data-state]');
+    if (said) said.textContent = done ? ', cleared' : ', not cleared';
+  }
+  function score(el, n) {
+    if (!el) return;
+    el.hidden = false;
+    el.querySelector('b').textContent = String(n);
+  }
+
+  // A lesson: the level-select strip and each level's button.
+  function lesson(box) {
+    var id = box.getAttribute('data-bonus');
+    var done = read(id);
+    var slots = [];
+    box.querySelectorAll('.levels .level[data-slot]').forEach(function (a) {
+      var slot = Number(a.getAttribute('data-slot'));
+      slots.push(slot);
+      mark(a, done.indexOf(slot) >= 0);
+    });
+    box.querySelectorAll('.clear-btn[data-slot]').forEach(function (b) {
+      var slot = Number(b.getAttribute('data-slot'));
+      b.hidden = false;
+      b.setAttribute('aria-pressed', done.indexOf(slot) >= 0 ? 'true' : 'false');
+      b.closest('.level-part').classList.toggle('is-cleared', done.indexOf(slot) >= 0);
+    });
+    score(box.querySelector('[data-score]'),
+          slots.filter(function (s) { return done.indexOf(s) >= 0; }).length);
+    box.classList.toggle('all-cleared', slots.length > 0 &&
+          slots.every(function (s) { return done.indexOf(s) >= 0; }));
+  }
+
+  // A stage: every lesson's waypoint, and the stage's total.
+  function stage(map) {
+    var cleared = 0;
+    map.querySelectorAll('.waypoint[data-bonus]').forEach(function (wp) {
+      var done = read(wp.getAttribute('data-bonus'));
+      var total = Number(wp.getAttribute('data-total'));
+      var n = 0;
+      wp.querySelectorAll('.pip[data-slot]').forEach(function (pip) {
+        var on = done.indexOf(Number(pip.getAttribute('data-slot'))) >= 0;
+        if (on) n++;
+        mark(pip, on);
+      });
+      cleared += n;
+      wp.classList.toggle('is-cleared', n === total);
+      wp.classList.toggle('is-started', n > 0 && n < total);
+      var count = wp.querySelector('[data-count]');
+      if (count) count.textContent = n + ' of ' + total + ' cleared';
+    });
+    var all = map.querySelector('[data-stage-score]');
+    score(all, cleared);
+    var meter = map.querySelector('.meter');
+    if (meter && all) {
+      meter.hidden = false;
+      var total = Number(all.getAttribute('data-total')) || 1;
+      meter.querySelector('i').style.width = Math.round(cleared / total * 100) + '%';
+    }
+  }
+
+  function paint() {
+    document.querySelectorAll('.bonus[data-bonus]').forEach(lesson);
+    document.querySelectorAll('.level-map').forEach(stage);
+  }
+
+  document.addEventListener('click', function (event) {
+    var b = event.target.closest && event.target.closest('.clear-btn[data-slot]');
+    if (!b) return;
+    var box = b.closest('.bonus[data-bonus]');
+    var id = box.getAttribute('data-bonus');
+    var slot = Number(b.getAttribute('data-slot'));
+    var done = read(id).filter(function (s) { return s !== slot; });
+    if (b.getAttribute('aria-pressed') !== 'true') done.push(slot);
+    write(id, done);
+    paint();
+  });
+  paint();
+  // Another tab, the account's copy arriving, or Back from the cache.
+  window.addEventListener('storage', function (event) {
+    if (event.key === null || (event.key && event.key.indexOf(PREFIX) === 0)) paint();
+  });
+  window.addEventListener('3vn-progress-synced', paint);
+  window.addEventListener('pageshow', function (event) { if (event.persisted) paint(); });
+})();
+"""
+
+
 def map_link(href, label, current, number='', extra=''):
     """One entry in a side map, marked when it is the page being read."""
     here = ' aria-current="page"' if href == current else ''
@@ -2583,6 +2912,152 @@ def outline(html, least=3):
 
 # ------------------------------------------------------------------ pages
 
+#: A lesson's bonus is a set of LEVELS: optional parts a learner picks in
+#: any order and marks cleared. Each kind keeps a fixed slot number, so a
+#: cleared level stays cleared when a lesson gains another kind; stories
+#: take STORY_SLOT and up, in the order the lesson lists them. Progress
+#: is the slots cleared, kept by bonus.js under `3vn-lab:bonus-<lesson>`,
+#: the shape account.js already syncs (a list of task numbers under a
+#: lesson-like id), so a signed-in learner keeps it too.
+BONUS_KINDS = (
+    # slot, lesson field, level name, what one of it is called
+    (0, 'pitfalls', 'When it goes wrong', ('pitfall', 'pitfalls')),
+    (1, 'concepts', 'Terms', ('term', 'terms')),
+    (2, 'quiz', 'Check yourself', ('question', 'questions')),
+    (3, 'exercise', 'Stretch', None),
+)
+STORY_SLOT = 8
+MAX_STORIES = 64 - STORY_SLOT
+BONUS_PREFIX = 'bonus-'
+STORY_FIELDS = ('title', 'summary', 'body')
+
+#: The small pictures on level tiles: drawn here, in the page's own
+#: colours, so a level reads at a glance without words.
+LEVEL_ICONS = {
+    'pitfalls': '<path d="M12 3 2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+    'concepts': '<path d="M4 5.5h6a2 2 0 0 1 2 2V20a2 2 0 0 0-2-2H4z"/>'
+                '<path d="M20 5.5h-6a2 2 0 0 0-2 2V20a2 2 0 0 1 2-2h6z"/>',
+    'quiz': '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3'
+            'c-.7.3-1 .8-1 1.5v.6M12 16.8v.3"/>',
+    'exercise': '<path d="M4 18 10 12l3 3 7-8"/><path d="M15 7h5v5"/>',
+    'story': '<path d="M3 13h3l2-6 3 11 3-8 2 3h5"/>',
+}
+
+
+def level_icon(kind):
+    return (f'<svg class="lv-icon" viewBox="0 0 24 24" aria-hidden="true">'
+            f'{LEVEL_ICONS[kind]}</svg>')
+
+
+def bonus_levels(lesson):
+    """
+    A lesson's bonus levels, in page order: stories first (the one kind
+    that is not in every lesson), then the fixed kinds it carries. Each
+    is a dict: slot, kind, anchor, name, and `meta`, a few words on size.
+    A planned lesson has none: its bonus is not written yet.
+    """
+    if lesson.get('status') == 'planned':
+        return []
+    levels = []
+    for i, story in enumerate(lesson.get('stories') or []):
+        levels.append({'slot': STORY_SLOT + i, 'kind': 'story',
+                       'anchor': f'story-{slug(story["title"])}',
+                       'name': story['title'], 'meta': 'Story from the real arm'})
+    for slot, field, name, words in BONUS_KINDS:
+        have = lesson.get(field)
+        if not have:
+            continue
+        if words:
+            meta = f'{len(have)} {words[0] if len(have) == 1 else words[1]}'
+        else:
+            meta = 'One exercise'
+        levels.append({'slot': slot, 'kind': field, 'anchor': f'bonus-{field}',
+                       'name': name, 'meta': meta})
+    return levels
+
+
+def level_tiles(levels, cls='levels'):
+    """The level-select strip: one tile per level, linking to it."""
+    out = [f'<ol class="{cls}">']
+    for n, lv in enumerate(levels, 1):
+        story = ' is-story' if lv['kind'] == 'story' else ''
+        out.append(
+            f'<li><a class="level{story}" href="#{lv["anchor"]}" data-slot="{lv["slot"]}">'
+            f'<span class="lv-num" aria-hidden="true">{n}</span>{level_icon(lv["kind"])}'
+            f'<span class="lv-name">{esc(lv["name"])}</span>'
+            f'<span class="lv-meta">{esc(lv["meta"])}</span>'
+            f'<span class="lv-state" aria-hidden="true"></span>'
+            f'<span class="vh" data-state>, not cleared</span>'
+            f'</a></li>')
+    out.append('</ol>')
+    return ''.join(out)
+
+
+def clear_button(slot):
+    """A level's "Mark cleared": shown, and kept, only by bonus.js."""
+    return (f'<p class="lv-clear"><button type="button" class="clear-btn" '
+            f'data-slot="{slot}" aria-pressed="false" hidden>'
+            f'<span class="box" aria-hidden="true"></span>Level cleared</button></p>')
+
+
+def story_data(data):
+    """A story's measured numbers, as a table; `bar` draws one column."""
+    columns = data['columns']
+    bar = data.get('bar')
+    at = columns.index(bar) if bar in columns else None
+    peak = 0.0
+    if at is not None:
+        for row in data['rows']:
+            try:
+                peak = max(peak, abs(float(row[at])))
+            except (TypeError, ValueError):
+                pass
+    head = ''.join(f'<th scope="col">{inline(str(c))}</th>' for c in columns)
+    rows = []
+    for row in data['rows']:
+        cells = []
+        for i, value in enumerate(row):
+            text = inline(str(value))
+            if i == at and peak:
+                try:
+                    width = abs(float(value)) / peak * 100
+                except (TypeError, ValueError):
+                    width = None
+                if width is not None:
+                    text = (f'<span class="bar"><i style="width:{width:.0f}%"></i></span>'
+                            f'<span class="v">{text}</span>')
+                    cells.append(f'<td class="has-bar">{text}</td>')
+                    continue
+            cells.append(f'<td>{text}</td>')
+        rows.append(f'<tr>{"".join(cells)}</tr>')
+    cap = (f'<figcaption>{inline(data["caption"])}</figcaption>'
+           if data.get('caption') else '')
+    return (f'<figure class="story-data"><table><thead><tr>{head}</tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table>{cap}</figure>')
+
+
+def story_html(story, level):
+    """
+    A bonus story: a finding from the real arm, told as it happened,
+    with the numbers it was measured as.
+    """
+    parts = [f'<div class="level-part story" id="{level["anchor"]}">',
+             '<p class="story-kicker">Bonus story &middot; from the real arm</p>',
+             f'<h2>{esc(story["title"])}</h2>',
+             f'<p class="story-dek">{inline(story["summary"])}</p>',
+             rewrite_links(render(story['body']))]
+    if story.get('data'):
+        parts.append(story_data(story['data']))
+    parts.append(figures_html(story))
+    if story.get('source'):
+        when = f' on {esc(str(story["measured"]))}' if story.get('measured') else ''
+        parts.append(f'<p class="story-source">Measured{when}; the data is in '
+                     f'<code>{esc(story["source"])}</code> in the repository.</p>')
+    parts.append(clear_button(level['slot']))
+    parts.append('</div>')
+    return ''.join(parts)
+
+
 def lesson_page(lesson, sequence, position, vocab, by_id, sim=None, shown=''):
     """
     Render one lesson.
@@ -2665,54 +3140,71 @@ def lesson_page(lesson, sequence, position, vocab, by_id, sim=None, shown=''):
     # Everything from here to "Going deeper" is a bonus: worth reading,
     # not needed to finish the lesson. It sits in a panel of its own,
     # under the main content, so the lesson's own path ends at the
-    # checkpoint.
-    bonus_at = len(parts)
+    # checkpoint. Inside, each part is a LEVEL: the panel opens on a
+    # level-select strip, and each level ends in "Mark level cleared".
+    levels = bonus_levels(lesson)
+    slot_of = {lv['kind'] if lv['kind'] != 'story' else lv['anchor']: lv for lv in levels}
+
+    def opened(field):
+        lv = slot_of[field]
+        return f'<div class="level-part" id="{lv["anchor"]}">'
+
+    def closed(field):
+        return clear_button(slot_of[field]['slot']) + '</div>'
+
+    bonus = []
+    for story, lv in zip(lesson.get('stories') or [], levels):
+        bonus.append(story_html(story, lv))
 
     if lesson.get('pitfalls'):
-        parts.append('<h2>When it goes wrong</h2>')
+        bonus.append(opened('pitfalls') + '<h2>When it goes wrong</h2>')
         for pit in lesson['pitfalls']:
-            parts.append(
+            bonus.append(
                 f'<div class="pitfall"><p class="sym">{inline(pit["symptom"])}</p>'
                 f'<p><b>Why:</b> {inline(pit["cause"])}</p>'
                 f'<p><b>Fix:</b> {inline(pit["fix"])}</p></div>')
+        bonus.append(closed('pitfalls'))
 
     if lesson.get('concepts'):
-        parts.append('<h2>Terms</h2><dl class="terms">')
+        bonus.append(opened('concepts') + '<h2>Terms</h2><dl class="terms">')
         for concept in lesson['concepts']:
-            parts.append(f'<dt id="{slug(concept["term"])}">{esc(concept["term"])}</dt>'
+            bonus.append(f'<dt id="{slug(concept["term"])}">{esc(concept["term"])}</dt>'
                          f'<dd>{inline(concept["meaning"])}</dd>')
-        parts.append('</dl><p class="expect">Every term in the course: '
-                     '<a href="glossary.html">glossary</a>.</p>')
+        bonus.append('</dl><p class="expect">Every term in the course: '
+                     '<a href="glossary.html">glossary</a>.</p>' + closed('concepts'))
 
     if lesson.get('quiz'):
-        parts.append('<h2>Check yourself</h2>')
-        parts.append('<p class="expect">Answer in your head first, then open it.</p>')
+        bonus.append(opened('quiz') + '<h2>Check yourself</h2>')
+        bonus.append('<p class="expect">Answer in your head first, then open it.</p>')
         for item in lesson['quiz']:
-            parts.append(f'<details><summary>{inline(item["q"])}</summary>'
+            bonus.append(f'<details><summary>{inline(item["q"])}</summary>'
                          f'<div>{rewrite_links(render(item["a"]))}</div></details>')
+        bonus.append(closed('quiz'))
 
     exercise = lesson.get('exercise')
     if exercise:
-        parts.append('<h2>Stretch</h2><div class="stretch">')
-        parts.append(rewrite_links(render(exercise['task'])))
+        bonus.append(opened('exercise') + '<h2>Stretch</h2><div class="stretch">')
+        bonus.append(rewrite_links(render(exercise['task'])))
         if exercise.get('hint'):
-            parts.append(f'<details><summary>Hint</summary><div>'
+            bonus.append(f'<details><summary>Hint</summary><div>'
                          f'{rewrite_links(render(exercise["hint"]))}</div></details>')
         if exercise.get('answer'):
-            parts.append(f'<details><summary>One way to do it</summary><div>'
+            bonus.append(f'<details><summary>One way to do it</summary><div>'
                          f'{rewrite_links(render(exercise["answer"]))}</div></details>')
-        parts.append('</div>')
+        bonus.append('</div>' + closed('exercise'))
 
-    if len(parts) > bonus_at:
-        has = [words for key, words in (('pitfalls', 'what goes wrong'),
-                                        ('concepts', 'the terms'),
-                                        ('quiz', 'a self-check'),
-                                        ('exercise', 'a stretch')) if lesson.get(key)]
-        listed = has[0] if len(has) == 1 else ', '.join(has[:-1]) + ' and ' + has[-1]
-        parts.insert(bonus_at, '<section class="bonus" aria-label="Bonus">'
-                     '<p class="bonus-tag">Bonus</p><p class="bonus-lede">Not needed to '
-                     f'finish the lesson: {listed}.</p>')
-        parts.append('</section>')
+    if levels:
+        count = len(levels)
+        parts.append(
+            f'<section class="bonus" id="bonus" aria-labelledby="bonus-title" '
+            f'data-bonus="{BONUS_PREFIX}{lesson["id"]}">'
+            f'<div class="bonus-head"><p class="bonus-tag" id="bonus-title">Bonus levels</p>'
+            f'<p class="bonus-score" data-score data-total="{count}" hidden>'
+            f'<b>0</b> of {count} cleared</p></div>'
+            f'<p class="bonus-lede">Optional, and in any order: '
+            f'{count} level{"s" if count != 1 else ""} past the checkpoint. '
+            f'Not needed to finish the lesson.</p>'
+            + level_tiles(levels) + ''.join(bonus) + '</section>')
 
     if lesson.get('read'):
         parts.append('<h2>Going deeper</h2>' + read_list(lesson['read']))
@@ -2801,7 +3293,63 @@ def stage_page(stage, sequence, vocab, sim=''):
     first = (f'lesson-{lessons[0]["id"]}.html' if lessons
              else f'project-{stage["id"]}.html')
     parts.append(f'<p><a href="{first}">Start with lesson 1 &rarr;</a></p>')
+    parts.append(level_map(stage))
     return '\n'.join(parts)
+
+
+def level_map(stage):
+    """
+    The stage's bonus levels, as a map of its lessons: each lesson a
+    waypoint with its levels as pips, filled as they are cleared (by
+    bonus.js; without it, every pip is open). A planned lesson is a
+    locked waypoint: its levels are not written yet.
+    """
+    nodes, total, stories = [], 0, 0
+    for lesson in stage['lessons']:
+        levels = bonus_levels(lesson)
+        total += len(levels)
+        stories += sum(lv['kind'] == 'story' for lv in levels)
+        num = f'<span class="wp-num" aria-hidden="true">{lesson["position"]}</span>'
+        if not levels:
+            nodes.append(
+                f'<li class="waypoint is-locked">{num}<span class="wp-title">'
+                f'<span class="vh">Lesson {lesson["position"]}: </span>{esc(lesson["title"])}'
+                f'</span><span class="wp-meta"><svg class="lv-icon" viewBox="0 0 24 24" '
+                f'aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/>'
+                f'<path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Bonus not written yet</span></li>')
+            continue
+        pips = ''.join(
+            f'<li class="pip{" is-story" if lv["kind"] == "story" else ""}" '
+            f'data-slot="{lv["slot"]}" title="{esc(lv["name"])}">{level_icon(lv["kind"])}'
+            f'<span class="vh">{esc(lv["name"])}<span data-state>, not cleared</span>'
+            f'</span></li>' for lv in levels)
+        has_story = any(lv['kind'] == 'story' for lv in levels)
+        badge = ('<span class="wp-story">Story</span>' if has_story else '')
+        nodes.append(
+            f'<li class="waypoint" data-bonus="{BONUS_PREFIX}{lesson["id"]}" '
+            f'data-total="{len(levels)}">'
+            f'<a href="lesson-{lesson["id"]}.html#bonus">{num}'
+            f'<span class="wp-title"><span class="vh">Lesson {lesson["position"]}: </span>'
+            f'{esc(lesson["title"])}</span>{badge}'
+            f'<span class="wp-meta"><span data-count>{len(levels)} '
+            f'level{"s" if len(levels) != 1 else ""}</span></span></a>'
+            f'<ul class="pips" aria-label="Levels">{pips}</ul>'
+            f'<span class="wp-seal" aria-hidden="true">&#10003;</span></li>')
+    if not total:
+        return ''
+    told = (f' One is a story from the real arm.' if stories == 1 else
+            f' {stories} are stories from the real arm.' if stories else '')
+    return (f'<section class="level-map" aria-labelledby="levels-title">'
+            f'<div class="bonus-head"><p class="bonus-tag">Optional</p>'
+            f'<p class="bonus-score" data-stage-score data-total="{total}" hidden>'
+            f'<b>0</b> of {total} cleared</p></div>'
+            f'<h2 id="levels-title">Bonus levels</h2>'
+            f'<p class="bonus-lede">Past each lesson\'s checkpoint: what goes wrong, its '
+            f'terms, a self-check, a stretch.{told} Pick any; none is needed to go on. '
+            f'Cleared levels fill in here, kept in this browser and, signed in, '
+            f'in your account.</p>'
+            f'<div class="meter" aria-hidden="true" hidden><i></i></div>'
+            f'<ol class="map">{"".join(nodes)}</ol></section>')
 
 
 def glossary_page(stages):
@@ -3509,13 +4057,15 @@ def build(root, out, stages, meta, tags):
     (out / 'nav.js').write_text(NAV_JS)
     (out / 'theme.js').write_text(THEME_JS)
     (out / 'account.js').write_text(ACCOUNT_JS)
+    (out / 'bonus.js').write_text(BONUS_JS)
     for script in sorted(shows_used):
         target = folder / script
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SCRIPTS_DIR / script, target)
     # The screenshots lessons show: only those a lesson names.
     images = {fig['image'] for stage in stages for le in stage['lessons']
-              for fig in le.get('figures') or [] if fig.get('image')}
+              for item in [le] + list(le.get('stories') or [])
+              for fig in item.get('figures') or [] if fig.get('image')}
     for name in sorted(images):
         (folder / MEDIA_URL).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / MEDIA_DIR / name, folder / MEDIA_URL / name)

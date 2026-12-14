@@ -258,7 +258,7 @@ course-check:
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
 	   python3 scripts/build_site.py --root /src --check && \
 	   PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_assembly.py && \
-	   for t in scripts/test_show*.py scripts/test_topics.py scripts/test_flow.py scripts/test_servo_ids.py scripts/test_find_zero.py scripts/test_serial_relay.py scripts/test_fake_arm.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
+	   for t in scripts/test_show*.py scripts/test_topics.py scripts/test_flow.py scripts/test_servo_ids.py scripts/test_find_zero.py scripts/test_serial_relay.py scripts/test_fake_arm.py scripts/test_bonus.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
 
 # Recordings are dubbed and subtitled into other languages, and
 # recordings/terms.yaml says which words stay in English when they are.
@@ -515,6 +515,7 @@ arm-test: camera-host
 	$(HOST_PY) -I scripts/test_trials.py
 	$(HOST_PY) -I scripts/test_arm_range.py
 	$(HOST_PY) -I scripts/test_pick_place.py
+	$(HOST_PY) -I scripts/test_gain_test.py
 
 # Where each joint of the real arm really stops: a slow, low-torque sweep of
 # each joint, planned through the kinematics first. Prompts for go, so Terminal.
@@ -528,6 +529,18 @@ arm-range-terminal:
 	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/arm_range.py %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(PORT)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
+
+# Does the servos' P gain decide where the shoulder and elbow stop? The
+# raise the ROS runs froze on, held and measured at each P (default 16, the
+# LeRobot value the servos hold, then the factory 32), written to RAM only
+# (refused if a servo's EEPROM lock is open) and put back on every way out.
+# Moves the arm: from a folded rest, power on, a hand near the switch.
+#   make gain-test
+#   make gain-test ARGS="--p 16,24,32 --joints shoulder_lift,elbow_flex"
+.PHONY: gain-test
+gain-test:
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	$(HOST_PY) -I scripts/gain_test.py $(PORT) $(ARGS)
 
 # An open robot model (LeRobot's ACT or SmolVLA) on the real SO-101, from
 # the Mac (scripts/policy_arm.py). LeRobot lives in its own .venv-policy

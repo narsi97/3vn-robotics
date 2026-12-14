@@ -121,6 +121,7 @@ class Servo:
         self.lo = self.hi = None     # an obstacle: counts this joint cannot pass
         self.reading = None          # if set, what register 56 reports instead of the position
         self.sag = 0.0               # counts gravity adds to where it settles (signed)
+        self.p, self.lock = 16, 1    # position P gain (LeRobot's) and the EEPROM lock, shut
 
 
 class FakeBus:
@@ -236,6 +237,9 @@ class FakeBus:
 
     def _store(self, s, address, data):
         value = int.from_bytes(data, 'little')
+        if address == sb.REG_P and len(data) == 1 and s.lock == 1:
+            s.p = value                  # the lock shut: RAM, until power-off
+            return
         if address < 40:
             raise AssertionError(f'servo {s.sid}: write to EEPROM register {address}')
         if address == sb.REG_TORQUE and len(data) == 1:
@@ -256,6 +260,7 @@ class FakeBus:
     def _registers(self, s):
         r = bytearray(72)
         r[sb.REG_TORQUE] = s.torque
+        r[sb.REG_P], r[sb.REG_LOCK] = s.p, s.lock
         r[42:44] = s.goal.to_bytes(2, 'little')
         r[48:50] = s.limit.to_bytes(2, 'little')
         position = s.reading if s.reading is not None else min(4095, max(0, int(round(s.pos))))

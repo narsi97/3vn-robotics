@@ -119,6 +119,10 @@ poses:
   home:  [0.0, 0.0, 0.0, 0.0, 0.0]
   # Tucked back over the base, gripper tilted down at the work area.
   ready: [0.0, -0.6, 0.8, 0.5, 0.0]
+  # ready with the jaw 45 mm higher: the lift and elbow carry the forearm
+  # out, so a weak P gain shows as a shortfall here (scripts/gain_test.py,
+  # 2026-12-12: 3-5 deg at P 16, 1.4-2.4 deg at 32). Ran on the real arm.
+  raised: [0.0, -0.8, 0.55, 0.5, 0.0]
   # Reaching down and to one side, tool a few centimetres off the bench.
   pick:  [-0.6, -0.2, 0.5, 0.9, 0.0]
   place: [0.6, -0.2, 0.5, 0.9, 0.0]
@@ -228,9 +232,20 @@ joints:
   # hardware interface starts. The jaw squeezes at half: it grips, it
   # does not crush, and a stalled jaw at full torque overheats (LeRobot
   # and scripts/pick_place.py use the same 500). Every other joint: 1000.
+  #
+  # p_gain is the servo's position P (register 21), written every start
+  # with the EEPROM lock shut, so RAM only, and read back, by the
+  # hardware interface and by scripts/so101_bus.py. A joint without one
+  # keeps the servo's own. The servos held P 16, LeRobot's so_follower
+  # value (the factory's is 32), and at 16 the lift and elbow stopped
+  # 3-6 deg short of a raise with their load under 25 %: too little push
+  # for a small error, not too little torque. 32 halved it (lift 3.1 ->
+  # 1.4 deg, elbow 5.0 -> 2.4) and held steady (0.0 deg spread over 2 s;
+  # "very smooth" by hand). measured: scripts/gain_test.py, 2026-12-12,
+  # datasets/calibration/gain-test-2026-12-12_212653.yaml.
   shoulder_pan:  {servo: sts3215, id: 1, zero_count: 2032, direction: 1}  # 2026-12-10: midway between the table clamp's stops (the clamp sits square); by eye it read 2200 on 12-08, 2108 on 12-10
-  shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1}  # measured 2026-12-08
-  elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1}  # measured 2026-12-08
+  shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
+  elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   wrist_flex:    {servo: sts3215, id: 4, zero_count: 2061, direction: 1}  # measured 2026-12-08
   wrist_roll:    {servo: sts3215, id: 5, zero_count: 2089, direction: 1}  # measured 2026-12-08
   gripper:       {servo: sts3215, id: 6, zero_count: 2046, direction: 1, torque_limit: 500}  # measured 2026-12-08
@@ -347,7 +362,11 @@ hardware:
     control_rate_hz: 50
     # How long a servo has to answer a request. A reply is ten bytes at
     # a megabaud; the wait is for the USB adapter, whose latency timer
-    # is commonly 16 ms and needs lowering. provenance: estimated.
+    # is commonly 16 ms and needs lowering. Measured 2026-12-12 on the
+    # real arm, a sync read of all six: median 1.4 ms on the Mac's own
+    # port, 2.4 ms from the container through serial_relay (p99 9.5 ms,
+    # 300 reads). The long stalls of the first ROS run were the host
+    # pausing the whole process, not the bus. provenance: measured.
     response_timeout_ms: 10
     # A servo whose reply went missing is asked again, alone, in the same
     # cycle. The real arm drops one now and then: the Mac's bus code

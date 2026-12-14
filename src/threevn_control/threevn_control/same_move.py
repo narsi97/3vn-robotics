@@ -99,6 +99,14 @@ CLEARANCE = 0.02
 DATA = pathlib.Path('/ws/datasets/same_move')
 
 
+#: What to do when a goal fails part way. The trajectory controller
+#: aborts a goal the arm cannot keep up with (its path and goal
+#: tolerances in so101_controllers.yaml) and then holds the arm where
+#: it is, which on the real arm can be in the air.
+HELD = ('  the controller is holding the arm where it stopped: support it, then stop '
+        'the stack and it settles limp')
+
+
 def move_point(t):
     """Return (positions, velocities) of THE MOVE at `t` seconds."""
     positions, velocities = [], []
@@ -298,6 +306,7 @@ def _run(args):  # pragma: no cover - needs a running stack
             code, text = send(goal_of(leg), leg[-1][0])
             if code != 0:
                 print(f'  the approach failed ({code}: {text}); nothing recorded')
+                print(HELD)
                 return 1
 
         rows = []
@@ -338,12 +347,14 @@ def _run(args):  # pragma: no cover - needs a running stack
         said = '' if code == 0 else f'  (controller said {code}: {text})'
         print(f'  {len(rows)} samples -> {path}{said}')
         if code != 0:
+            print(HELD)
             return 1
         for i, leg in enumerate(back):
             print(f'  back {i + 1}/{len(back)}: {leg[-1][0]:.1f} s')
             code, text = send(goal_of(leg), leg[-1][0])
             if code != 0:
                 print(f'  the way back failed ({code}: {text})')
+                print(HELD)
                 return 1
         if back:
             print('  back where it started' + (', just above its rest: support the arm, then '

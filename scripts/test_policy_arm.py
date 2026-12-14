@@ -127,7 +127,7 @@ class Rig(tpp.Rig):
     def args(self, **kw):
         base = dict(name='t', task='touch the cube', camera=0, wrist_camera=None, cameras=None,
                     fps=pa.FPS, seconds=4.0, model=None, policy='act', steps=None, batch=8,
-                    device='cpu', speed=pa.SPEED, floor_mm=pa.FLOOR_MM)
+                    device='cpu', speed=pa.SPEED, floor_mm=pa.FLOOR_MM, ensemble=None)
         base.update(kw)
         return types.SimpleNamespace(**base)
 
@@ -150,16 +150,51 @@ class Units(unittest.TestCase):
         self.assertEqual(frames[2][pa.IMAGE], 'img2')
 
 
+def moving_hand(rig, stops):
+    """enter_pressed for mode_record: the person moves the limp arm a little each frame."""
+    def hand():
+        rig.bus.hand({1: rig.bus.positions()[1] + 2})
+        return next(stops)
+    return hand
+
+
 class Recording(unittest.TestCase):
 
     def test_an_episode_keeps_the_rate_and_stops_on_enter(self):
         clock = tpp.Clock()
         presses = iter([False] * 59 + [True])
-        rows, report = pa.record_episode(lambda: np.zeros(6), lambda: 'f', lambda: next(presses),
+        k = [0]
+
+        def state():                    # the hand swings the base 59 deg
+            k[0] += 1
+            return np.array([k[0], 0, 0, 0, 0, 0], dtype=np.float32)
+        rows, report = pa.record_episode(state, lambda: 'f', lambda: next(presses),
                                          fps=30, seconds=10, clock=clock)
         self.assertEqual(report['frames'], 60)
         self.assertAlmostEqual(report['rate'], 30, delta=0.01)
         self.assertIsNone(pa.episode_problem(report, 30))
+
+    def test_an_empty_episode_is_thrown_away_on_enter(self):
+        starts, keeps = iter(['', 'q']), iter([''])
+        rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
+                                 (r'Enter throws it away', lambda _p: next(keeps))])
+        ds = FakeDataset()
+        stops = iter([False] * 39 + [True])
+        with mock.patch.object(pa, 'open_dataset', lambda *a: ds), \
+                mock.patch.object(pa, 'enter_pressed', lambda: next(stops)):
+            pa.mode_record(rig.arm, rig.args())
+        self.assertEqual(ds.episodes, [], 'Enter kept an episode where the arm never moved')
+        self.assertIn('no joint moved', rig.text())
+
+    def test_an_episode_where_the_arm_never_moved_is_empty(self):
+        # 2026-12-12: three stacking demos were kept with no motion at all
+        # (Enter pressed twice at the start, then Enter again to keep).
+        clock = tpp.Clock()
+        presses = iter([False] * 103 + [True])
+        _, report = pa.record_episode(lambda: np.full(6, 12.0), lambda: 'f', lambda: next(presses),
+                                      fps=30, seconds=10, clock=clock)
+        self.assertEqual(report['moved'], 0.0)
+        self.assertIn('no joint moved', pa.episode_problem(report, 30))
 
     def test_an_episode_stops_by_itself_at_its_length(self):
         clock = tpp.Clock()
@@ -175,14 +210,14 @@ class Recording(unittest.TestCase):
             k[0] += 1
             if k[0] == 20:
                 clock.advance(0.2)          # the bus stalled
-            return np.zeros(6)
+            return np.full(6, float(k[0]))
         _, report = pa.record_episode(state, lambda: 'f', lambda: False, fps=30, seconds=2, clock=clock)
         self.assertIn('gap', pa.episode_problem(report, 30))
 
     def test_record_leaves_the_arm_limp_and_writes_the_dataset(self):
         starts, keeps = iter(['', '', 'q']), iter(['', 'r'])
         rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
-                                 (r'Enter keeps it', lambda _p: next(keeps))])
+                                 (r'keeps it', lambda _p: next(keeps))])
         ds = FakeDataset()
         stops = iter([False] * 44 + [True] + [False] * 29 + [True])
         moved = []
@@ -249,7 +284,7 @@ class Running(unittest.TestCase):
     def test_watch_never_sends_anything(self):
         rig = Rig(self)
         model = FakeModel(self.far_pose(rig))
-        with mock.patch.object(pa, 'Model', lambda path, device: model):
+        with mock.patch.object(pa, 'Model', lambda path, device, **kw: model):
             args = rig.args(model=str(rig.root))
             pa.mode_watch(rig.arm, args)
         self.assertGreater(model.calls, 100)
@@ -259,10 +294,39 @@ class Running(unittest.TestCase):
     def test_run_needs_go(self):
         rig = Rig(self, answers=[(r'Type go', 'no')])
         model = FakeModel(self.far_pose(rig))
-        with mock.patch.object(pa, 'Model', lambda path, device: model), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(pa, 'Model', lambda path, device, **kw: model), self.assertRaises(KeyboardInterrupt):
             pa.mode_run(rig.arm, rig.args(model=str(rig.root)))
         self.assertEqual(rig.bus.goals, [])
         self.assertEqual(model.calls, 0)
+
+    def test_a_slow_first_prediction_does_not_stop_the_run(self):
+        # 2026-12-13: on the M1 the model's first prediction took 0.7 to 1.1 s
+        # (the GPU warming up), over the loop's LATE_STOP; later ones, 20 ms.
+        rig = Rig(self, answers=[(r'Type go', 'go')])
+        model = FakeModel(pa.to_deg(rig.arm.positions(), NAMES))
+        fast = model.act
+
+        def act(*a):
+            if model.calls == 0:
+                rig.clock.advance(sb.LATE_STOP + 0.3)   # the fake clock: as if it took that long
+            return fast(*a)
+        model.act = act
+        with mock.patch.object(pa, 'Model', lambda path, device, **kw: model):
+            pa.mode_run(rig.arm, rig.args(model=str(rig.root), seconds=1.0))
+        self.assertGreater(len(rig.bus.goals), 20, 'the run stopped before it started')
+
+    def test_ensemble_reaches_the_model(self):
+        rig = Rig(self)
+        model, made = FakeModel(pa.to_deg(rig.arm.positions(), NAMES)), []
+
+        def make(path, device, ensemble=None):
+            made.append(ensemble)
+            return model
+        with mock.patch.object(pa, 'Model', make):
+            pa.mode_watch(rig.arm, rig.args(model=str(rig.root), ensemble=pa.ENSEMBLE))
+            pa.mode_watch(rig.arm, rig.args(model=str(rig.root)))
+        self.assertEqual(made, [pa.ENSEMBLE, None])
+        self.assertIn('plans blended every frame', rig.text())
 
     def test_run_refuses_a_speed_over_the_cap(self):
         rig = Rig(self)
@@ -273,7 +337,7 @@ class Running(unittest.TestCase):
         rig = Rig(self, answers=[(r'Type go', 'go')])
         model = FakeModel(self.far_pose(rig))
         args = rig.args(model=str(rig.root), seconds=12.0)
-        with mock.patch.object(pa, 'Model', lambda path, device: model):
+        with mock.patch.object(pa, 'Model', lambda path, device, **kw: model):
             pa.mode_run(rig.arm, args)
         goals = rig.bus.goals
         self.assertGreater(len(goals), 300)
@@ -316,7 +380,7 @@ class Running(unittest.TestCase):
         model = FakeModel(self.far_pose(rig))
         pan = rig.bus.servos[1]
         pan.hi = pan.pos + 40                     # something in the way, 3.5 deg on
-        with mock.patch.object(pa, 'Model', lambda path, device: model), \
+        with mock.patch.object(pa, 'Model', lambda path, device, **kw: model), \
                 self.assertRaises(RuntimeError) as ctx:
             pa.mode_run(rig.arm, rig.args(model=str(rig.root), seconds=12.0, speed=0.5))
         self.assertIn('behind its goal', str(ctx.exception))
@@ -359,7 +423,7 @@ class WristCamera(unittest.TestCase):
     def test_record_with_a_wrist_camera(self):
         starts, keeps = iter(['', 'q']), iter([''])
         rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
-                                 (r'Enter keeps it', lambda _p: next(keeps))])
+                                 (r'keeps it', lambda _p: next(keeps))])
         ds, opened = FakeDataset(), []
         stops = iter([False] * 39 + [True])
 
@@ -367,7 +431,7 @@ class WristCamera(unittest.TestCase):
             opened.append(list(cameras))
             return ds
         with mock.patch.object(pa, 'open_dataset', open_dataset), \
-                mock.patch.object(pa, 'enter_pressed', lambda: next(stops)):
+                mock.patch.object(pa, 'enter_pressed', moving_hand(rig, stops)):
             pa.mode_record(rig.arm, rig.args(wrist_camera=2))
         self.assertEqual(opened, [['front', 'wrist']])
         ep = ds.episodes[0]
@@ -382,18 +446,18 @@ class WristCamera(unittest.TestCase):
     def test_a_camera_that_stops_giving_pictures_is_reported(self):
         starts, keeps = iter(['', 'q']), iter(['r'])
         rig = Rig(self, answers=[(r'Enter to start', lambda _p: next(starts)),
-                                 (r'Enter keeps it', lambda _p: next(keeps))])
+                                 (r'keeps it', lambda _p: next(keeps))])
         rig.cameras[2] = FakeCamera(shade=2, stalled=True)
         stops = iter([False] * 39 + [True])
         with mock.patch.object(pa, 'open_dataset', lambda *a: FakeDataset()), \
-                mock.patch.object(pa, 'enter_pressed', lambda: next(stops)):
+                mock.patch.object(pa, 'enter_pressed', moving_hand(rig, stops)):
             pa.mode_record(rig.arm, rig.args(wrist_camera=2))
         self.assertIn('WARN  the wrist camera gave 0.0 pictures a second', rig.text())
 
     def test_the_model_decides_the_cameras_of_a_watch(self):
         rig = Rig(self)
         model = FakeModel(pa.to_deg(rig.arm.positions(), NAMES), cameras=['front', 'wrist'])
-        with mock.patch.object(pa, 'Model', lambda path, device: model):
+        with mock.patch.object(pa, 'Model', lambda path, device, **kw: model):
             pa.mode_watch(rig.arm, rig.args(model=str(rig.root), wrist_camera=1))
         self.assertEqual({cam for cam, _ in model.seen}, {'front', 'wrist'})
         self.assertEqual(model.seen, {('front', 0), ('wrist', 1)})
@@ -402,7 +466,7 @@ class WristCamera(unittest.TestCase):
     def test_a_wrist_model_without_a_wrist_camera_opens_nothing(self):
         rig = Rig(self)
         model = FakeModel(pa.to_deg(rig.arm.positions(), NAMES), cameras=['front', 'wrist'])
-        with mock.patch.object(pa, 'Model', lambda path, device: model), self.assertRaises(SystemExit):
+        with mock.patch.object(pa, 'Model', lambda path, device, **kw: model), self.assertRaises(SystemExit):
             pa.mode_watch(rig.arm, rig.args(model=str(rig.root)))
         self.assertEqual(rig.cameras, {})
         self.assertEqual(model.calls, 0)
