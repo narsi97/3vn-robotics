@@ -1,10 +1,11 @@
 # Bill of materials — hardware
 
-> **Nothing has been printed or bought.** The parts now exist as
-> parametric CAD generated from the robot profile (`make cad`, see
-> [cad.md](cad.md)), so the filament figure below is measured from that
-> geometry rather than projected. It is still a design: no part has been
-> printed, fitted or weighed.
+> **Printed, not yet built.** The parts are parametric CAD generated
+> from the robot profile (`make cad`, see [cad.md](cad.md)), so the
+> filament figure below is measured from that geometry rather than
+> projected, and one set has been printed. Nothing has been bought,
+> assembled, wired or weighed yet, so every figure here is a design or a
+> shop price, not a receipt.
 
 **Two figures, stated separately and on purpose.** Quoting "$30 robot arm"
 while excluding the controller, the power supply and the wiring would be a
@@ -12,48 +13,59 @@ misrepresentation. The arm can be ~$30. The *system* cannot.
 
 | | Cost |
 |---|---|
-| **The moving arm** — servos, printed parts, fasteners | **~$30** |
-| **Complete working system** — plus controller, driver, PSU | **~$45–55** |
+| **The moving arm** — servos, printed parts, fasteners | **~$26–38** |
+| **Complete working system** — plus controller, power supply, e-stop and wiring | **~$48–67** |
 
 Prices are typical retail at time of writing and vary by region and
 supplier. Buying servos in multi-packs moves the arm figure toward $20.
+Bought one at a time in Canada, in the pack sizes shops actually sell,
+the list came to about **C$167 before tax** in November 2026.
 
 ---
 
-## The arm (~$30)
+## The arm (~$26–38)
 
 | Item | Qty | Unit | Total | Note |
 |---|---|---|---|---|
 | MG996R metal-gear servo | 3 | $3–6 | $9–18 | base, shoulder, elbow |
-| SG90 / MG90S micro servo | 1 | $2–3 | $2–3 | wrist or gripper |
+| SG90 / MG90S micro servo | 2 | $2–3 | $4–6 | one for the wrist **and** one for the gripper ([hardware.md](hardware.md)) |
 | PLA filament | **168 g** (direct drive, chosen) | $20/kg | $3–4 | **measured from the generated geometry**, including correct quantities (2 fingers, 4 bushings). The linkage exceeds the old 250 g estimate; see docs/cad.md |
 | Servo horns | — | — | $0 | **Supplied with the servos.** The 25T spline is not printable (0.74 mm tooth pitch, 1.9 extrusions per tooth), so the printed adapter bolts to the metal horn |
 | M3 assortment | see PRINTING.md | — | ~$5 | The holes are now **counted from the geometry** (11 M3 clearance, 12 bushed pivots, 6 horn screws for the direct arm). That is a face count, not a shopping list — a through-hole appears twice and two coaxial holes are one screw — so buy an assortment |
 | M3 hardware, bearings, zip ties | — | — | ~$5 | |
-| | | | **~$21–31** | |
+| | | | **~$26–38** | |
 
-## Making it work (+$15–25)
+## Making it work (+$22–29)
 
 These are **not optional**. An arm with no controller and no power supply
-does not move.
+does not move, and one with no way to cut its power should not.
 
 | Item | Qty | Unit | Note |
 |---|---|---|---|
-| ESP32 DevKitC | 1 | ~$6.40 | the controller |
-| MPU6050 IMU | 1 | ~$2 | **not optional on a skid-steer base** - wheel odometry gets heading 30% wrong and no calibration constant fixes it; see docs/navigation.md |
-| PCA9685 16-ch servo driver | 1 | ~$7 | see below |
+| ESP32 DevKitC | 1 | ~$6.40 | the controller; it drives all five servos from its own pins |
 | 5 V 5 A power supply | 1 | ~$10 | see below |
+| Emergency stop, latching | 1 | ~$3–10 | in the servo supply line; see below |
 | Dupont wire, barrel jack, capacitor | — | ~$3 | |
 
 **On the power supply.** Do not power servos from the ESP32's USB rail.
-Four MG996R servos can draw several amps under stall, which will brown out
-the ESP32 and cause resets that look like firmware bugs. A separate 5 V
+Three MG996R servos can draw several amps under stall, which will brown
+out the ESP32 and cause resets that look like firmware bugs. A separate 5 V
 supply with a common ground is the minimum safe arrangement.
 
-**On the PCA9685.** Strictly optional — an ESP32 has enough PWM channels
-for four servos. It is recommended anyway because it isolates servo power
-from logic power, gives consistent 12-bit PWM timing independent of what
-the ESP32's CPU is doing, and leaves room for the mobile base in Phase 10.
+**On the emergency stop.** It goes in the servo supply's positive line,
+so pressing it removes power from the motors and nothing else: the ESP32
+stays up and can still report. The firmware's own stop depends on the
+firmware running correctly; this one works when it has hung, which is
+why [safety.md](safety.md) calls a hardware cut the one that matters.
+
+**No servo driver board.** Earlier versions of this list had a PCA9685
+PWM board. The firmware does not use one: it drives the five servos
+straight from the ESP32's pins 13, 12, 14, 27 and 26
+(`firmware/esp32/src/main.cpp`).
+
+**No IMU.** An MPU6050 used to be on this list because wheel odometry
+gets a skid-steer base's heading 30% wrong. The base is optional, so the
+IMU is too; it is listed below with it.
 
 ## Optional
 
@@ -96,6 +108,8 @@ with a bug, a brownout, or a mechanical failure does not consult either.
 - Do not leave it powered and unattended.
 - MG996R servos have enough torque to hurt, and metal gears do not slip.
 
-Every physical value in the config files is currently `provenance:
-estimated`. Re-measure after fabrication — see
+No mass in the config files is `provenance: measured` yet: they are
+`computed` from the CAD or `estimated`. Weigh the parts after printing
+and update them, because every margin computed from them (the torque
+headroom, the tipping margin) is only as good as those numbers. See
 [`roadmap.md`](roadmap.md).
