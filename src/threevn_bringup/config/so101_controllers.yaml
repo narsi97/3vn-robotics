@@ -54,9 +54,32 @@ arm_controller:
     # Looser than a bus servo needs. They are the 3VN arm's values, kept
     # until there is a physical SO-101 to tune against: tightening a
     # tolerance against a simulator proves nothing about the arm.
+    #
+    # Per joint, in rad: `trajectory` is how far the measured joint may
+    # be from where the trajectory says it should be at any moment, and
+    # `goal` how far from the last point once goal_time has passed.
+    # Without them the controller reports "Goal successfully reached"
+    # whatever the arm did. On the real SO-101's first ROS run
+    # (2026-12-12, datasets/same_move/real-2026-12-12_230103.csv) the
+    # host paused the stack for up to 5.6 s, the trajectory ran on
+    # without the arm, the lift never left its rest during one approach,
+    # and every goal still reported success. With these, that approach
+    # aborts and the controller holds where the arm is.
+    #
+    # trajectory 0.25: the hardware's own track_limit, so the plan and
+    # the servo goal are held to the same distance. The hardware's guard
+    # compares the arm with the goal it sent, which a stall keeps close
+    # to the arm; this compares it with the plan. goal 0.15: the
+    # recording's largest settled error was 0.11 (elbow, under load),
+    # mock and Gazebo stay under 0.01. provenance: measured, one run.
     constraints:
       stopped_velocity_tolerance: 0.05
       goal_time: 2.0
+      shoulder_pan:  {trajectory: 0.25, goal: 0.15}
+      shoulder_lift: {trajectory: 0.25, goal: 0.15}
+      elbow_flex:    {trajectory: 0.25, goal: 0.15}
+      wrist_flex:    {trajectory: 0.25, goal: 0.15}
+      wrist_roll:    {trajectory: 0.25, goal: 0.15}
 
 gripper_controller:
   ros__parameters:
