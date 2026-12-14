@@ -27,6 +27,7 @@ the model do the task, slowly, from the Mac.
     make policy-train ARGS="--cameras front"   the same demonstrations, the front camera only
     make policy-terminal CMD=watch         the model runs, the arm stays limp: what it would do
     make policy-terminal CMD=run           the model drives the arm, slowly, after you type go
+    make policy-terminal CMD=run ARGS=--ensemble   the same, ACT's plans blended every frame: smoother
 
 The camera modes run in Terminal.app, as pick_place's do: on macOS only an
 app the user gave camera permission can open the camera.
@@ -108,6 +109,7 @@ SPEED = 0.25                 # rad/s: the run's default cap, half of pick_place'
 FLOOR_MM = 3.0               # the jaw tip is never sent below this over the table
 SLOW_FRAME = 2.5             # a gap of this many frame periods in an episode is a stutter
 LOW_RATE = 0.9               # an episode below this share of FPS is offered for a redo
+STILL_DEG = 5.0              # an episode where no joint moves this far is empty (Enter pressed twice)
 REPORT_EVERY = 0.5           # s between lines in watch and run
 
 _log = None
@@ -409,9 +411,11 @@ def record_episode(read_state, read_frame, stop, fps=FPS, seconds=EPISODE_SECOND
             t0 -= delay          # late: the schedule moves, frames are never bunched up
     span = times[-1] - times[0] if len(times) > 1 else 0.0
     gaps = np.diff(times) if len(times) > 1 else np.zeros(1)
+    states = np.asarray([r[0] for r in rows], dtype=np.float64)
     report = {'frames': len(rows), 'seconds': span,
               'rate': (len(rows) - 1) / span if span > 0 else 0.0,
-              'longest_gap': float(gaps.max())}
+              'longest_gap': float(gaps.max()),
+              'moved': float(np.ptp(states, axis=0).max()) if states.size else 0.0}
     return rows, report
 
 
@@ -436,6 +440,9 @@ def episode_problem(report, fps=FPS):
     """Why an episode is worth redoing, or None."""
     if report['frames'] < fps:
         return f'only {report["frames"]} frames: under a second'
+    if report.get('moved', STILL_DEG) < STILL_DEG:
+        return (f'no joint moved more than {report["moved"]:.1f} deg: an empty episode '
+                '(Enter pressed twice at the start?)')
     if report['rate'] < LOW_RATE * fps:
         return f'recorded at {report["rate"]:.1f} a second, not {fps}'
     if report['longest_gap'] > SLOW_FRAME / fps:
@@ -501,8 +508,13 @@ def mode_record(arm, args):
                 + ', '.join(f'{c} {r:.0f}' for c, r in report['cameras'].items()))
             problem = episode_problem(report, args.fps)
             if problem:
+                # An empty or broken episode teaches the model to stand still:
+                # here Enter, the key pressed out of habit, throws it away.
                 say(f'  WARN  {problem}: worth doing again')
-            answer = pp.ask('Enter keeps it, r throws it away, q throws it away and finishes:')
+                answer = pp.ask('Enter throws it away, k keeps it anyway, q throws it away and finishes:')
+                answer = 'q' if answer == 'q' else ('' if answer == 'k' else 'r')
+            else:
+                answer = pp.ask('Enter keeps it, r throws it away, q throws it away and finishes:')
             if answer in ('r', 'q'):
                 say('  thrown away')
                 if answer == 'q':
@@ -671,13 +683,22 @@ def mode_train(args):
 
 # ------------------------------------------------------------ the model
 
+ENSEMBLE = 0.01             # ACT's temporal ensembling weight, the ACT paper's
+
+
 class Model:
     """
     A LeRobot checkpoint: reset(), then act(state in degrees, {camera: RGB
     frame}, task) -> degrees. `cameras` are the ones it reads.
+
+    `ensemble` (ACT only): predict a new plan every frame and blend the
+    overlapping ones (temporal ensembling, weight exp(-ensemble * age)),
+    instead of playing each 100-frame plan to its end. Smoother: the first
+    stacking model, run plan by plan, shook where one plan met the next
+    (2026-12-13). Costs a prediction a frame (about 20 ms on the M1).
     """
 
-    def __init__(self, path, device):
+    def __init__(self, path, device, ensemble=None):
         import torch  # noqa: PLC0415
         from lerobot.common.control_utils import predict_action  # noqa: PLC0415
         from lerobot.configs.policies import PreTrainedConfig  # noqa: PLC0415
@@ -692,6 +713,11 @@ class Model:
             raise RuntimeError(f'{self.path} does not read the joints and a camera: '
                                'it was not trained on this setup')
         self.type = cfg.type
+        if ensemble is not None:
+            if cfg.type != 'act':
+                raise RuntimeError(f'--ensemble is for ACT models; this one is {cfg.type}')
+            cfg.temporal_ensemble_coeff = ensemble
+            cfg.n_action_steps = 1          # LeRobot's rule for ensembling
         self.policy = get_policy_class(cfg.type).from_pretrained(self.path, config=cfg)
         self.policy.to(device).eval()
         self.pre, self.post = make_pre_post_processors(
@@ -780,6 +806,11 @@ def drive(arm, model, camera, args, live):
     names = joint_names(arm)
     limits = joint_limits(arm, arm.profile, read_user_limits())
     driver = Driver(arm, limits, args.speed, args.floor_mm / 1000, args.fps, live)
+    # The first prediction warms the GPU up (0.7 to 1.1 s on the M1 with MPS,
+    # about 20 ms after, measured 2026-12-13): made here, before the timed
+    # loop, so a run does not start a second behind and stop itself.
+    model.reset()
+    model.act(to_deg(arm.positions(), names), camera.get(), args.task)
     model.reset()
     task = args.task
     t0 = time.monotonic()
@@ -829,8 +860,9 @@ def load_model(args):
                  'or give --model.')
     say(f'  model {path}')
     args.device = args.device or best_device()
-    model = Model(path, args.device)
-    say(f'  a {model.type} policy, on {args.device}, reading the {" and ".join(model.cameras)} camera(s)')
+    model = Model(path, args.device, ensemble=args.ensemble)
+    say(f'  a {model.type} policy, on {args.device}, reading the {" and ".join(model.cameras)} camera(s)'
+        + (f'; plans blended every frame (ensemble {args.ensemble})' if args.ensemble is not None else ''))
     if not args.task:
         args.task = dataset_task(args.name) or ''
     if args.task:
@@ -918,6 +950,8 @@ def main(argv=None):
     p.add_argument('--device', choices=('cuda', 'mps', 'cpu'),
                    help="default: this machine's best (cuda, then mps, then cpu)")
     p.add_argument('--speed', type=float, default=SPEED, help='rad/s cap in run')
+    p.add_argument('--ensemble', type=float, nargs='?', const=ENSEMBLE, default=None,
+                   help=f'watch/run, ACT: blend a new plan every frame (weight, default {ENSEMBLE}): smoother')
     p.add_argument('--floor-mm', type=float, default=FLOOR_MM)
     args = p.parse_args(argv)
     if args.seconds is None:
