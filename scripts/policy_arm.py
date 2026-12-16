@@ -93,6 +93,7 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import keep_clear  # noqa: E402  (the wrist camera mount kept clear of the arm)
 import pick_place as pp  # noqa: E402  (Arm, the prompts, check, show_state, arm_with_go)
 import so101_bus as bus  # noqa: E402  (the bus, the speed cap and every stop)
 
@@ -913,17 +914,21 @@ def dataset_task(name):
 class Driver:
     """
     The model's targets to the arm, one tick at a time: clipped to the
-    limits, kept off the table, moved at most `speed` rad/s from the last
-    goal, and watched as pick_place's moves are (lag, stall, supply, flags).
-    With `live=False` it works out the same goals and sends nothing.
+    limits, kept off the table, kept clear of the arm itself where a fitted
+    part says so (`clear`, a keep_clear.KeepClear: the wrist camera mount),
+    moved at most `speed` rad/s from the last goal, and watched as
+    pick_place's moves are (lag, stall, supply, flags). With `live=False`
+    it works out the same goals and sends nothing.
     """
 
-    def __init__(self, arm, limits, speed, floor_m, fps, live):
+    def __init__(self, arm, limits, speed, floor_m, fps, live, clear=None):
         self.arm, self.limits, self.fps, self.live = arm, limits, fps, live
         self.step = speed / fps
         self.floor = floor_m
         self.goal = dict(arm.goal) if live else arm.positions()
         self.clipped, self.floored, self.ticks = set(), 0, 0
+        self.clear, self.kept_clear, self.near = clear, 0, {}
+        self.goal_hits = clear.hits(self.goal) if clear else 0
         self.watch = bus.Watch(arm)
 
     @property
@@ -945,6 +950,17 @@ class Driver:
             self.floored += 1          # no lower than the floor: the arm joints keep their goal
             for n in self.arm.arm_joints:
                 goal[n] = self.goal[n]
+        if self.clear:
+            # Closer in to the arm itself than the last goal: the last goal.
+            # A goal already in contact can still be left.
+            near = self.clear.touching(goal)
+            hits = sum(near.values())
+            if hits > 0 and hits > self.goal_hits:
+                self.kept_clear += 1
+                self.near = near
+                goal = dict(self.goal)
+            else:
+                self.goal_hits = hits
         return goal
 
     def tick(self, wanted):
@@ -966,7 +982,8 @@ def drive(arm, model, camera, args, live):
     """The model's loop, `args.seconds` long: watch (live False) or run (live True)."""
     names = joint_names(arm)
     limits = joint_limits(arm, arm.profile, read_user_limits())
-    driver = Driver(arm, limits, args.speed, args.floor_mm / 1000, args.fps, live)
+    driver = Driver(arm, limits, args.speed, args.floor_mm / 1000, args.fps, live,
+                    clear=keep_clear_rule(arm.profile))
     # The first prediction warms the GPU up (0.7 to 1.1 s on the M1 with MPS,
     # about 20 ms after, measured 2026-12-13): made here, before the timed
     # loop, so a run does not start a second behind and stop itself.
@@ -1011,7 +1028,19 @@ def drive(arm, model, camera, args, live):
         say(f'  the model asked past the limits of: {", ".join(sorted(driver.clipped))} (held at the limit)')
     if driver.floored:
         say(f'  the model asked for the jaw below the floor {driver.floored} time(s) (held above it)')
+    if driver.kept_clear:
+        say(f'  the model asked {driver.kept_clear} time(s) for the {driver.clear.title.lower()} to come '
+            f'too near the {" and ".join(map(keep_clear.plain, driver.near))} (held short)')
     return driver
+
+
+def keep_clear_rule(profile):
+    """The profile's keep_clear rule (the wrist camera mount's), or None; exits if it cannot be built."""
+    try:
+        return keep_clear.KeepClear.from_profile(profile)
+    except FileNotFoundError as error:
+        sys.exit(f'The profile fits a part that must keep clear of the arm, but {error.filename} is '
+                 f'missing: make so101-fetch fetches it.')
 
 
 def load_model(args):
@@ -1052,6 +1081,10 @@ def mode_run(arm, args):
         limits = joint_limits(arm, arm.profile, read_user_limits())
         say('\n  Limits for this run:')
         say_limits(limits)
+        clear = keep_clear_rule(arm.profile)
+        if clear:
+            say(f'  and the {clear.title.lower()} kept {clear.cell * 1000:g} mm clear of the '
+                f'{", ".join(keep_clear.plain(n) for n in clear.of)}')
         say(f'\n  RUN: the model drives the arm for {args.seconds:.0f} s at most '
             f'{args.speed:.2f} rad/s. A hand on the power switch.')
         q0 = pp.show_state(arm)

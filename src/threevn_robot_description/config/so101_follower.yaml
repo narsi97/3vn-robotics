@@ -532,3 +532,18 @@ fitted:
       width: 640
       height: 480
       provenance: assumed
+    # WHAT IT MUST KEEP CLEAR OF. The camera's bracket stands out from the
+    # gripper, so the folded arm drives it into itself: seen in the lab
+    # 2026-12-16 at shoulder_lift -100, elbow_flex +90, wrist_flex +57,
+    # wrist_roll -137 deg, the bracket into the shoulder, where the stock
+    # gripper is clear. While the mount is on, this link and every link
+    # after it (the mount, its camera, the gripper's servo, the moving
+    # jaw) must stay `clearance_mm` away from each link in `of`: a move
+    # that brings them closer is refused, in the lab, on the real arm the
+    # lab drives, and in policy_arm.py's runs (scripts/keep_clear.py).
+    # wrist_link, the next link up, is left out: the gripper turns on it.
+    # Its clearance is assumed: servos lag their goals by a degree or so.
+    keep_clear:
+      of: [base_link, shoulder_link, upper_arm_link, lower_arm_link]
+      clearance_mm: 2
+      provenance: assumed

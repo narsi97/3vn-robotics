@@ -86,7 +86,8 @@ CHECK_KEYS = {
     'contact': 'true: some part of the arm is into the bench',
     'step': '1 to the number of jog steps: the teleop step size selected',
     'view': 'frames, states, tf or bus: that view is open',
-    'did': 'home, jog, no-base, record or replay: it happened',
+    'did': 'home, jog, no-base, record, replay or kept-clear: it happened',
+    'taken_off': 'a fitted part: the reader has taken it off the arm in the view',
 }
 VIEWS = ('frames', 'states', 'tf', 'bus', 'dataset')
 
@@ -150,6 +151,11 @@ def task_needs(check):
         needs.append(('teleop',))
     elif did in ('record', 'replay'):
         needs.append(('record',))
+    elif did == 'kept-clear':
+        needs.append(tuple(n for n in FITTED if n != 'clamp'))
+    off = check.get('taken_off')
+    if isinstance(off, str) and off in FITTED:
+        needs.append((off,))
     return needs
 
 
@@ -263,7 +269,7 @@ def sort_prompts(view):
     return []
 
 
-EVENTS = ('home', 'jog', 'no-base', 'record', 'replay')
+EVENTS = ('home', 'jog', 'no-base', 'record', 'replay', 'kept-clear')
 TOOL_KEYS = ('x_above', 'x_below', 'y_above', 'y_below', 'z_above', 'z_below')
 
 
@@ -665,6 +671,17 @@ def _validate_mesh_part(where, part):
         for key in ('width', 'height'):
             if not isinstance(camera.get(key), int) or camera[key] <= 0:
                 errors.append(f'{where}: camera `{key}` is its picture\'s size, pixels')
+    clear = part.get('keep_clear')
+    if clear is not None:
+        if not isinstance(clear, dict):
+            return errors + [f'{where}: `keep_clear` is a mapping: of, clearance_mm, provenance']
+        if not (isinstance(clear.get('of'), list) and clear['of']
+                and all(isinstance(n, str) and n for n in clear['of'])):
+            errors.append(f'{where}: keep_clear `of` lists the links the part must keep clear of')
+        if not _number(clear.get('clearance_mm')) or not 0.5 <= clear['clearance_mm'] <= 20:
+            errors.append(f'{where}: keep_clear `clearance_mm` is how far away, 0.5 to 20 mm')
+        if clear.get('provenance') not in ('measured', 'assumed'):
+            errors.append(f'{where}: keep_clear `provenance` is measured or assumed')
     return errors
 
 
@@ -696,6 +713,9 @@ def fitted_parts(profile):
                             'hfov_deg': float(camera['hfov_deg']),
                             'width': camera['width'], 'height': camera['height']}
                            if camera else None),
+                'keep_clear': ({'of': list(clear['of']),
+                                'clearance': round(clear['clearance_mm'] / 1000, 6)}
+                               if (clear := part.get('keep_clear')) else None),
                 'stops': {},
             }
             continue
@@ -881,6 +901,11 @@ def check_fitted(root, profile):
             visuals = (model_links.get(part['parent']) or {}).get('visuals', [])
             if not any(v['mesh'] == part['replaces'] for v in visuals):
                 errors.append(f'{where}: {part["parent"]} has no mesh {part["replaces"]!r} to replace')
+            for link in (part.get('keep_clear') or {}).get('of', []):
+                if link not in model_links:
+                    errors.append(f'{where}: keep_clear names {link!r}, which the description has no link of')
+                elif link == part['parent']:
+                    errors.append(f'{where}: keep_clear names {link!r}, the link the part is on')
             source = pathlib.Path(root) / part['file']
             if source.is_file():
                 got = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -1524,6 +1549,8 @@ def validate_lab(where, lab, facts, scene=None):
             errors.append(f'{twhere}: view {check["view"]!r} is one of {", ".join(VIEWS)}')
         if 'did' in check and (not isinstance(check['did'], str) or check['did'] not in EVENTS):
             errors.append(f'{twhere}: did {check["did"]!r} is one of {", ".join(EVENTS)}')
+        if 'taken_off' in check and (not isinstance(check['taken_off'], str) or check['taken_off'] not in FITTED):
+            errors.append(f'{twhere}: taken_off {check["taken_off"]!r} is a fitted part, one of {", ".join(FITTED)}')
         if scene is not None:
             for options in task_needs(check):
                 if not set(options) & set(scene):

@@ -374,8 +374,26 @@ lens is, which way it looks, its field of view, in the mount's frame)
 becomes a camera on the gripper, whose picture is a second inset on
 the Lab page (View → Wrist view), movable like the overhead one. The
 lens's height off the plate, which way up the board sits, and the
-field of view are assumed until measured on the real camera. No lesson
-fits it yet: it is on the Lab page only, and off for a lesson's tasks.
+field of view are assumed until measured on the real camera. Lesson
+`the-wrist-camera` (stage 6) fits it; in a lesson's own page the picture
+waits for its button.
+
+The mount's bracket stands out, and a folded arm drives it into its own
+shoulder, where the stock gripper is clear: from rest, rolling the wrist
+negative meets the shoulder at −54.5°. That depends on four joints
+together, so it is no joint limit but a rule, `keep_clear:` (the links
+the part's side of the arm stays clear of, and by how much). Each of
+those links becomes a grid of cells a clearance on a side, marking its
+surface, grown by one; the part's link and every link after it become
+points half a cell apart. A move that brings more points into marked
+cells is refused, and one that does not goes ahead, so a pose already
+in contact can be left. The lab builds the grids a link at a time after
+it loads (most of a second on a laptop) and checks every motion (about
+2 ms a pose), every goal it sends the real arm (which does not follow
+the sim's path), and the poses Reach draws. `scripts/keep_clear.py` is
+the same rule for `policy_arm.py run`; `scripts/test_keep_clear.py`
+holds it to known poses, and the lab's answers (`flowApi.keepClear`)
+were compared with it by hand. The ROS stack does not read it yet.
 
 A lesson fits a part with `lab: fits: [clamp]`, and like a part bolted
 on it stays: every lesson after it, and the stage's finished scene,

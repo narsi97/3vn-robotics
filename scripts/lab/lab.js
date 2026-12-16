@@ -523,8 +523,11 @@ async function main() {
       old.visible = !on;
       if (without) samples[part.parent] = on ? withMount : without;
       if (wristInset) setWristView(wristViewOn);
+      // On or off, it keeps the arm out of a different set of poses.
+      reachStale = true;
+      if (reachOn) buildReach();
     };
-    return { part, group, solid, on: true, pending: false, onChange };
+    return { part, group, solid, on: true, pending: false, onChange, mount, rig };
   }
   for (const [name, part] of Object.entries(model.fitted || {})) {
     if (!has(name) || !links[part.parent]) continue;
@@ -562,6 +565,224 @@ async function main() {
     }
     fitted[name] = { part, group, solid, on: true, pending: false };
   }
+
+  // ------------------------------------------------------- keep clear
+  // A fitted part that must keep clear of the arm it is on: the wrist
+  // camera mount, whose bracket a folded arm drives into its own
+  // shoulder (the stock gripper is clear there). The profile's
+  // `keep_clear:` names the links (`of`) and the clearance; the part's
+  // link and every link after it are the moving side. As in
+  // scripts/keep_clear.py, which policy_arm.py uses on the real arm:
+  // each link in `of` is a grid of cells, a clearance on a side, marking
+  // its surface, grown by one cell; the moving side is points no farther
+  // apart than half a cell. A point in a marked cell is within reach.
+  // A move that raises how many are is refused (frame(), below), so a
+  // pose already in contact can still be left.
+  const keepClear = (() => {
+    const entry = Object.entries(fitted).find(([, f]) => f.part.keep_clear && f.mount);
+    if (!entry) return null;
+    const [, f] = entry;
+    const rule = f.part.keep_clear;
+    const cell = rule.clearance;
+    const half = cell / 2;
+    if (!rule.of.every((n) => links[n])) return null;
+    // Every triangle of a geometry, placed by `matrix`, split n x n by its
+    // longest edge; `put(x, y, z)` takes each point.
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    function spread(geometry, matrix, step, put) {
+      const pos = geometry.attributes.position;
+      const index = geometry.index;
+      const count = index ? index.count : pos.count;
+      for (let t = 0; t + 2 < count; t += 3) {
+        a.fromBufferAttribute(pos, index ? index.getX(t) : t).applyMatrix4(matrix);
+        b.fromBufferAttribute(pos, index ? index.getX(t + 1) : t + 1).applyMatrix4(matrix);
+        c.fromBufferAttribute(pos, index ? index.getX(t + 2) : t + 2).applyMatrix4(matrix);
+        const n = Math.max(1, Math.ceil(Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)) / step));
+        const bx = b.x - a.x, by = b.y - a.y, bz = b.z - a.z;
+        const cx = c.x - a.x, cy = c.y - a.y, cz = c.z - a.z;
+        for (let i = 0; i <= n; i++) {
+          for (let j = 0; j <= n - i; j++) {
+            const s = i / n, u = j / n;
+            put(a.x + s * bx + u * cx, a.y + s * by + u * cy, a.z + s * bz + u * cz);
+          }
+        }
+      }
+    }
+    const meshesOf = (name) => linkMeshes[name]
+      .filter((m) => !(name === f.part.parent && m.geometry === geometries[f.part.replaces]))
+      .map((m) => { m.updateMatrix(); return [m.geometry, m.matrix]; });
+    // The moving side, in each link's own frame.
+    const movers = [];
+    const order = [f.part.parent];
+    for (let k = 0; k < order.length; k++) {
+      for (const j of model.joints) if (j.parent === order[k] && !order.includes(j.child)) order.push(j.child);
+    }
+    function buildMover(name) {
+      const seen = new Set();
+      const pts = [];
+      const put = (x, y, z) => {
+        const key = (Math.floor(x / half) + 2048) * 16777216 + (Math.floor(y / half) + 2048) * 4096 +
+                    (Math.floor(z / half) + 2048);
+        if (seen.has(key)) return;
+        seen.add(key);
+        pts.push(x, y, z);
+      };
+      const parts = meshesOf(name);
+      if (name === f.part.parent) {
+        f.mount.updateMatrix();
+        parts.push([f.mount.geometry, f.mount.matrix]);
+      }
+      for (const [g, m] of parts) spread(g, m, half, put);
+      // The camera board and its lens, where fitMesh() draws them.
+      if (name === f.part.parent && f.part.camera) {
+        const cam = f.part.camera;
+        f.rig.updateMatrix();
+        const at = new THREE.Vector3().fromArray(cam.xyz);
+        const look = new THREE.Vector3().fromArray(cam.look).normalize();
+        const up = new THREE.Vector3().fromArray(cam.up).addScaledVector(look, -new THREE.Vector3().fromArray(cam.up).dot(look)).normalize();
+        const side = new THREE.Vector3().crossVectors(up, look.clone().negate());
+        const p = new THREE.Vector3();
+        const add = () => { p.applyMatrix4(f.rig.matrix); put(p.x, p.y, p.z); };
+        for (const depth of [-0.01, -0.0084]) {
+          for (let i = 0; i <= 32; i++) {
+            for (let k = 0; k <= 32; k++) {
+              p.copy(at).addScaledVector(side, -0.016 + i * 0.001).addScaledVector(up, -0.016 + k * 0.001)
+                .addScaledVector(look, depth);
+              add();
+            }
+          }
+        }
+        for (let i = 0; i <= 8; i++) {
+          const t = -0.0084 + (i * 0.0084) / 8;
+          const r = 0.005 + ((0.0045 - 0.005) * (t + 0.0084)) / 0.0084;
+          for (let k = 0; k < 16; k++) {
+            const turn = (2 * Math.PI * k) / 16;
+            p.copy(at).addScaledVector(look, t).addScaledVector(side, r * Math.cos(turn)).addScaledVector(up, r * Math.sin(turn));
+            add();
+          }
+        }
+      }
+      if (!pts.length) return;
+      // Every 128th point too, for the reach's thousands of poses: it is
+      // only drawn, and a contact is hundreds of points.
+      const coarse = [];
+      for (let i = 0; i < pts.length; i += 384) coarse.push(pts[i], pts[i + 1], pts[i + 2]);
+      // A sphere round them all, to pass over a link it is nowhere near.
+      const mid = [0, 0, 0];
+      for (let i = 0; i < pts.length; i += 3) for (let k = 0; k < 3; k++) mid[k] += pts[i + k] / (pts.length / 3);
+      let radius = 0;
+      for (let i = 0; i < pts.length; i += 3) {
+        radius = Math.max(radius, Math.hypot(pts[i] - mid[0], pts[i + 1] - mid[1], pts[i + 2] - mid[2]));
+      }
+      movers.push({ link: links[name], pts: Float32Array.from(pts), coarse: Float32Array.from(coarse), mid, radius });
+    }
+    // The links to keep clear of: a box of cells each, marked, grown by one.
+    const grids = [];
+    function buildGrid(name) {
+      const parts = meshesOf(name);
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (const [g, m] of parts) {
+        const pos = g.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          a.fromBufferAttribute(pos, i).applyMatrix4(m);
+          lo[0] = Math.min(lo[0], a.x); lo[1] = Math.min(lo[1], a.y); lo[2] = Math.min(lo[2], a.z);
+          hi[0] = Math.max(hi[0], a.x); hi[1] = Math.max(hi[1], a.y); hi[2] = Math.max(hi[2], a.z);
+        }
+      }
+      const o = lo.map((v) => Math.floor(v / cell) - 2);
+      const n = hi.map((v, k) => Math.floor(v / cell) - o[k] + 3);
+      const marked = new Uint8Array(n[0] * n[1] * n[2]);
+      const put = (x, y, z) => {
+        marked[((Math.floor(x / cell) - o[0]) * n[1] + (Math.floor(y / cell) - o[1])) * n[2] + (Math.floor(z / cell) - o[2])] = 1;
+      };
+      for (const [g, m] of parts) spread(g, m, half, put);
+      const bits = new Uint8Array(marked.length);
+      for (let x = 0; x < n[0]; x++) {
+        for (let y = 0; y < n[1]; y++) {
+          for (let z = 0; z < n[2]; z++) {
+            if (!marked[(x * n[1] + y) * n[2] + z]) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              for (let dy = -1; dy <= 1; dy++) {
+                for (let dz = -1; dz <= 1; dz++) {
+                  const X = x + dx, Y = y + dy, Z = z + dz;
+                  if (X >= 0 && Y >= 0 && Z >= 0 && X < n[0] && Y < n[1] && Z < n[2]) bits[(X * n[1] + Y) * n[2] + Z] = 1;
+                }
+              }
+            }
+          }
+        }
+      }
+      grids.push({ name, link: links[name], o, n, bits });
+    }
+    const into = new THREE.Matrix4();
+    const rel = new THREE.Matrix4();
+    // {link in `of`: points within reach} with the links as they are drawn
+    // now (their world matrices up to date); `coarse` for the reach.
+    function touching(coarse) {
+      const out = {};
+      for (const g of grids) {
+        into.copy(g.link.matrixWorld).invert();
+        let count = 0;
+        for (const m of movers) {
+          const e = rel.multiplyMatrices(into, m.link.matrixWorld).elements;
+          const [mx, my, mz] = m.mid;
+          const cx = (e[0] * mx + e[4] * my + e[8] * mz + e[12]) / cell;
+          const cy = (e[1] * mx + e[5] * my + e[9] * mz + e[13]) / cell;
+          const cz = (e[2] * mx + e[6] * my + e[10] * mz + e[14]) / cell;
+          const r = m.radius / cell + 1;
+          if (cx + r < g.o[0] || cx - r > g.o[0] + g.n[0] || cy + r < g.o[1] || cy - r > g.o[1] + g.n[1] ||
+              cz + r < g.o[2] || cz - r > g.o[2] + g.n[2]) continue;
+          const p = coarse ? m.coarse : m.pts;
+          for (let i = 0; i < p.length; i += 3) {
+            const x = Math.floor((e[0] * p[i] + e[4] * p[i + 1] + e[8] * p[i + 2] + e[12]) / cell) - g.o[0];
+            if (x < 0 || x >= g.n[0]) continue;
+            const y = Math.floor((e[1] * p[i] + e[5] * p[i + 1] + e[9] * p[i + 2] + e[13]) / cell) - g.o[1];
+            if (y < 0 || y >= g.n[1]) continue;
+            const z = Math.floor((e[2] * p[i] + e[6] * p[i + 1] + e[10] * p[i + 2] + e[14]) / cell) - g.o[2];
+            if (z < 0 || z >= g.n[2]) continue;
+            if (g.bits[(x * g.n[1] + y) * g.n[2] + z]) count++;
+          }
+        }
+        if (count) out[g.name] = count;
+      }
+      return out;
+    }
+    // The same at a pose ({joint: q}, the rest where they are drawn); the
+    // arm is drawn back as it was.
+    // Only the links it reads brought up to date (and their parents):
+    // cheaper than the whole arm, for the reach's thousands of poses.
+    function refresh() {
+      for (const m of movers) m.link.updateWorldMatrix(true, false);
+      for (const g of grids) g.link.updateWorldMatrix(true, false);
+    }
+    function touchingAt(q) {
+      for (const [n, v] of Object.entries(q)) if (J[n]) J[n].motion.quaternion.setFromAxisAngle(J[n].axisV, v);
+      refresh();
+      const out = touching(false);
+      pose();
+      return out;
+    }
+    const count = (t) => Object.values(t).reduce((s, v) => s + v, 0);
+    const kc = { f, touching, touchingAt, refresh, count, hits: 0, against: [], at: 0, ready: false };
+    // Built a link at a time, each in a task of its own (most of a second,
+    // all told, on a laptop), so the page is drawn and answers between
+    // them; the rule holds from when the last link is done, long before
+    // an arm can be connected and armed.
+    const steps = [...order.map((n) => () => buildMover(n)), ...rule.of.map((n) => () => buildGrid(n))];
+    const next = () => {
+      const step = steps.shift();
+      if (step) { step(); setTimeout(next, 0); return; }
+      kc.ready = true;
+      reachStale = true;
+      if (reachOn) buildReach();
+      dirty = true;
+    };
+    setTimeout(next, 0);
+    return kc;
+  })();
+  // 'upper_arm_link' -> 'upper arm'.
+  const plainLink = (name) => name.replace(/_link$/, '').replace(/_/g, ' ');
+  const keepClearOn = () => !!(keepClear && keepClear.ready && keepClear.f.on);
   // Your own limits, set in the Joints panel: an arm joint's range made
   // narrower still, say short of where it touches the clamp. Radians,
   // either end may be null; kept in this browser, per profile. A limit set
@@ -648,6 +869,12 @@ async function main() {
         tool.updateWorldMatrix(true, false);
         tool.getWorldPosition(p);
         if (p.z < 0) return;
+        // Not where a part that keeps clear (the wrist camera mount) would
+        // be into the arm: the reach it leaves is the reach.
+        if (keepClearOn()) {
+          keepClear.refresh();
+          if (keepClear.count(keepClear.touching(true))) return;
+        }
         p.sub(panAt);
         pts.push([p.dot(fwd), p.dot(up)]);
         return;
@@ -2784,6 +3011,12 @@ async function main() {
         if (Math.abs(J[n].q - J[n][end]) < 0.01 && stopper(n, end)) out.push(`${n} against the ${stopper(n, end)}`);
       }
     }
+    // Held short of the arm itself: the part's title, so showAgainst()
+    // lights the part, and the links it would have met.
+    if (keepClearOn() && keepClear.against.length) {
+      out.push(`${keepClear.f.part.title.toLowerCase()} kept clear of the ` +
+               keepClear.against.map(plainLink).join(' and '));
+    }
     return out.join(', ');
   }
   function showAgainst() {
@@ -3530,8 +3763,9 @@ async function main() {
     else wristButton.addEventListener('click', () => setWristView(!wristViewOn));
   }
   // On the Lab page with the mount on, the picture starts shown: it is
-  // what the mount is for.
-  setWristView(!!wristInset);
+  // what the mount is for. In a lesson's page, where the view is small,
+  // it waits for the button.
+  setWristView(!!wristInset && !INLINE);
 
   // Record and replay: one recorder. It always keeps the arm's setpoints,
   // sampled as they happen, for Replay and the Inspector's Dataset view.
@@ -4062,6 +4296,7 @@ async function main() {
     const SQUEEZE = 0.12;      // rad, under BEHIND
     const CLOSING = Math.sign(model.gripper.closed - model.gripper.open) || -1;
     let gripping = false;
+    let keptClear = false;     // said once, until a goal is let through again
     const capped = new Set();  // joints already told they stop at the encoder's end
     let squeeze = SQUEEZE;     // eased off while the jaw works too hard
     // What the servos say about themselves, and the profile's rules for
@@ -5227,6 +5462,7 @@ async function main() {
         const dt = Math.min(0.2, (now - sentAt) / 1000);
         sentAt = now;
         const goals = {};
+        const was = { ...sent };
         for (const n of named) {
           const [lo, hi] = reach(n);
           const want = clamp(J[n].q, lo, hi);
@@ -5264,6 +5500,26 @@ async function main() {
             }
           } else {
             delete behindSince[n];
+          }
+        }
+        // A part that keeps clear (the wrist camera mount) is held to it
+        // here too: the real arm goes to each goal a joint at a time, each
+        // at its own speed, not along the sim's path, so its goals are
+        // checked as well. Closer in than the last goal: the last goal.
+        if (keepClearOn()) {
+          const after = keepClear.touchingAt(sent);
+          if (keepClear.count(after) > 0 && keepClear.count(after) > keepClear.count(keepClear.touchingAt(was))) {
+            for (const n of named) {
+              sent[n] = was[n];
+              goals[model.servos[n].id] = toCount(n, sent[n]);
+            }
+            if (!keptClear) {
+              keptClear = true;
+              say(`real arm held short: the ${keepClear.f.part.title.toLowerCase()} would come too near the ` +
+                  `${Object.keys(after).map(plainLink).join(' and ')}`);
+            }
+          } else {
+            keptClear = false;
           }
         }
         lastGoals = goals;
@@ -5841,6 +6097,7 @@ async function main() {
     if (check.view && check.view !== 'frames' &&
         (!inspectOpen() || pane !== check.view)) return false;
     if (check.did && !events.has(check.did)) return false;
+    if (check.taken_off && (!fitted[check.taken_off] || fitted[check.taken_off].on)) return false;
     return true;
   }
   // In order: only the current task is checked. Checked all at once, a
@@ -5879,6 +6136,10 @@ async function main() {
   //   plan(n)        the sorting policy's next plan at n points (see
   //                  planAhead), or null with no plan
   //   highlight(l)   rings on the named joints; [] gives them back
+  //   keepClear(q)   {link: points within reach} for the part that keeps
+  //                  clear (the wrist camera mount) at pose q ({joint:
+  //                  radians}, the rest where they are), or null with none
+  //                  on: what scripts/keep_clear.py says at the same pose
   lab.flowApi = Object.freeze({
     joints: () => [...ALL],
     targets: () => Object.fromEntries(ALL.map((n) => [n, n === GRIP ? gripTarget : target[n]])),
@@ -5889,6 +6150,8 @@ async function main() {
     }),
     packetFor: (goal) => packetFor(typeof goal === 'function' ? goal : (n) => goal[n]),
     plan: (n) => (sorter ? sorter.plan(n) : null),
+    keepClear: (q) => (keepClearOn() ? keepClear.touchingAt(
+      Object.fromEntries(Object.entries(q || {}).filter(([n, v]) => J[n] && Number.isFinite(v)))) : null),
     highlight: (names) => {
       flowLit.clear();
       for (const n of names || []) if (J[n] && ALL.includes(n)) flowLit.add(n);
@@ -5914,6 +6177,39 @@ async function main() {
     stepControllers(now);
     stepPad(dt);
     stepGame(dt);
+    // A part that keeps clear (the wrist camera mount): a step that brings
+    // it closer in to the arm is taken back, and whatever was driving the
+    // arm (a key, a slider, the controller, a replay) stops there.
+    if (keepClearOn() && ALL.some((n) => J[n].q !== before[n])) {
+      pose();
+      const t = keepClear.touching(false);
+      const hits = keepClear.count(t);
+      if (hits > 0 && hits > keepClear.hits) {
+        // As far along the step as it may go: halved six times, so where it
+        // stops does not depend on how big a frame's step was.
+        const after = Object.fromEntries(ALL.map((n) => [n, J[n].q]));
+        const at = (f) => { for (const n of ALL) J[n].q = before[n] + (after[n] - before[n]) * f; pose(); };
+        let ok = 0, over = 1;
+        for (let k = 0; k < 6; k++) {
+          const mid = (ok + over) / 2;
+          at(mid);
+          const h = keepClear.count(keepClear.touching(false));
+          if (h === 0 || h <= keepClear.hits) ok = mid; else over = mid;
+        }
+        at(ok);   // drawn where it stopped: the next check reads this
+        ctl.arm = ctl.gripper = null;
+        player = null;
+        cue = null;
+        ARM.forEach((n) => { target[n] = J[n].q; });
+        gripTarget = J[GRIP].q;
+        keepClear.against = Object.keys(t);
+        keepClear.at = now;
+        events.set('kept-clear', now);
+      } else {
+        keepClear.hits = hits;
+        if (!hits && now - keepClear.at > 1500) keepClear.against = [];
+      }
+    }
     let moving = false;
     for (const n of ALL) {
       J[n].v = (J[n].q - before[n]) / dt;
@@ -5944,6 +6240,17 @@ async function main() {
       if (changed) { touching = now_touching; highlight(); status(); }
       settleFitted();
       settleMine();
+      // How close the part that keeps clear is, as the arm is drawn now
+      // (moved by the real arm too): what the next step is held to.
+      if (keepClearOn()) {
+        const t = keepClear.touching(false);
+        keepClear.hits = keepClear.count(t);
+        if (keepClear.hits) { keepClear.against = Object.keys(t); keepClear.at = now; }
+        else if (now - keepClear.at > 1500) keepClear.against = [];
+      } else if (keepClear) {
+        keepClear.hits = 0;
+        keepClear.against = [];
+      }
       const nowAgainst = againstNow();
       if (nowAgainst !== against) { against = nowAgainst; showAgainst(); status(); }
       for (const [name, row] of Object.entries(rows)) {

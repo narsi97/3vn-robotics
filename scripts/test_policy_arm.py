@@ -37,6 +37,7 @@ sys.path.insert(0, str(HERE))
 import pick_place as pp  # noqa: E402
 import policy_arm as pa  # noqa: E402
 import so101_bus as sb  # noqa: E402
+import test_keep_clear as tkc  # noqa: E402
 import test_pick_place as tpp  # noqa: E402
 
 NAMES = tpp.NAMES
@@ -376,6 +377,25 @@ class Running(unittest.TestCase):
                             f'sent the jaw down to {after * 1000:.1f} mm, below the floor')
         self.assertGreater(driver.floored, 0)
         self.assertGreaterEqual(arm.tool_at(driver.goal)[2], args.floor_mm / 1000 - 0.002)
+
+    @unittest.skipUnless(tkc.HAVE, 'needs the fetched meshes (make so101-fetch)')
+    def test_the_wrist_camera_is_held_clear_of_the_shoulder(self):
+        """From rest, a model rolling the wrist to -90 deg is held short of the camera meeting the shoulder."""
+        rig = Rig(self)
+        arm = rig.arm
+        clear = pa.keep_clear_rule(arm.profile)
+        self.assertIsNotNone(clear, 'the profile fits the wrist camera, which keeps clear')
+        limits = pa.joint_limits(arm, arm.profile, {})
+        driver = pa.Driver(arm, limits, 0.5, -1.0, 30, live=False, clear=clear)
+        rest = dict(zip(arm.arm_joints, arm.profile['poses']['rest']), gripper=driver.goal['gripper'])
+        driver.goal, driver.goal_hits = dict(rest), clear.hits(rest)
+        want = dict(rest, wrist_roll=math.radians(-90))
+        for _ in range(120):
+            goal = driver.tick(want)
+            self.assertEqual(clear.touching(goal), {}, f'sent the camera into the arm at {goal}')
+        self.assertGreater(driver.kept_clear, 0)
+        self.assertEqual(list(driver.near), ['shoulder_link'])
+        self.assertLess(goal['wrist_roll'], math.radians(-40), 'held far short of the shoulder')
 
     def test_a_blocked_joint_holds_the_arm(self):
         rig = Rig(self, answers=[(r'Type go', 'go')])
