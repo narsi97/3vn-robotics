@@ -360,6 +360,23 @@ assumed`), and, under `measured:`, where the real arm stopped against
 it. The clamp's shapes were measured off the printed part; the files it
 was printed from are not in this repository, only a link to them.
 
+A part can instead be a mesh in place of one of the description's:
+the wrist camera mount (`fitted: wrist_cam:`), upstream's own
+one-piece replacement for the gripper's body, with a plate a 32 x 32 mm
+USB camera board screws to. Its STL is upstream's (Apache-2.0),
+fetched by `make so101-fetch` into `vendor/so101/optional/`, pinned
+and checksummed like the URDF (`./scripts/fetch_so101.sh --optional`
+fetches only it); the profile names the mesh it `replaces` and the
+file's `sha256`, and `make site` fails if either does not hold. It
+needs no offset: the printable original and the URDF's mesh share one
+frame, and the mount shares the original's. Its `camera:` (where the
+lens is, which way it looks, its field of view, in the mount's frame)
+becomes a camera on the gripper, whose picture is a second inset on
+the Lab page (View → Wrist view), movable like the overhead one. The
+lens's height off the plate, which way up the board sits, and the
+field of view are assumed until measured on the real camera. No lesson
+fits it yet: it is on the Lab page only, and off for a lesson's tasks.
+
 A lesson fits a part with `lab: fits: [clamp]`, and like a part bolted
 on it stays: every lesson after it, and the stage's finished scene,
 have it too. The Lab page has it on, with a switch in the tool bar's

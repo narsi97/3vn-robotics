@@ -40,6 +40,30 @@ sha256() {
   fi
 }
 
+# Optional parts the real arm is fitted with and the URDF does not name
+# (the profile's `fitted:` block): the wrist camera mount, which replaces
+# the gripper's body. Each is checksummed, as the URDF is. Fetched first,
+# and alone with `--optional`: a checkout that has the arm already needs
+# only these.
+OPTIONAL=(
+  "Optional/Wrist_Cam_Mount_32x32_UVC_Module/stl/Wrist_Cam_Mount_32x32_UVC_Module_SO101.stl b4345ccf23f1f2ed3f4885c205cac5afbed6ddd1b183617c4801751e3bafb7b4"
+)
+mkdir -p "$OUT/optional"
+for entry in "${OPTIONAL[@]}"; do
+  path="${entry% *}"; want="${entry##* }"
+  dest="$OUT/optional/$(basename "$path")"
+  if [ -f "$dest" ] && [ "$(sha256 "$dest")" = "$want" ]; then continue; fi
+  echo "  fetching $path"
+  curl -fsSL --proto =https --tlsv1.2 "$REPO/$path" -o "$dest.part"
+  if [ "$(sha256 "$dest.part")" != "$want" ]; then
+    rm -f "$dest.part"
+    echo "  $path does not match its pinned checksum; nothing installed." >&2
+    exit 1
+  fi
+  mv "$dest.part" "$dest"
+done
+if [ "${1:-}" = "--optional" ]; then echo "  ok -> $OUT/optional"; exit 0; fi
+
 mkdir -p "$OUT/assets"
 echo "  fetching $SIM/so101_new_calib.urdf @ ${REF:0:12}"
 # --proto =https: a redirect may never downgrade to plain HTTP. The URDF

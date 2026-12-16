@@ -104,6 +104,8 @@ FEATURES = {
     'bus': 'the inspector\'s servo bus view, the packet on the wire',
     'clamp': 'the table clamp the real arm is fitted with, under and beside its base: the '
              'base turns only as far as the clamp lets the shoulder',
+    'wrist_cam': 'the wrist camera the real arm is fitted with: upstream\'s camera mount in '
+                 'place of the gripper\'s body, and the camera\'s picture inset in the view',
     'cube': 'a cube on the bench to reach for',
     'camera': 'an overhead camera, and its picture inset in the view',
     'dataset': 'the inspector\'s dataset view: a recording as episode rows',
@@ -117,7 +119,7 @@ FINAL_ONLY = ('sort',)
 #: `lab: fits: [...]`, and like a part bolted on, it stays: that lesson's
 #: scene and every later one has it (the reader can take it off in the
 #: view, as they could the real one).
-FITTED = ('clamp',)
+FITTED = ('clamp', 'wrist_cam')
 #: The trays a `sort` prompt may send a colour to, and the colours.
 SIDES = ('left', 'right')
 COLOURS = ('red', 'blue')
@@ -581,6 +583,9 @@ def validate_fitted(profile):
         for key in ('title', 'parent'):
             if not isinstance(part.get(key), str) or not part[key].strip():
                 errors.append(f'{where}: has no `{key}`')
+        if 'mesh' in part:
+            errors += _validate_mesh_part(where, part)
+            continue
         if not _pairs(part.get('at_mm'), 3):
             errors.append(f'{where}: `at_mm` is [x, y, z], millimetres in its parent link')
         if not _number(part.get('yaw_deg')):
@@ -621,6 +626,48 @@ def validate_fitted(profile):
     return errors
 
 
+def _validate_mesh_part(where, part):
+    """
+    Problems with a fitted part that is a mesh in place of one of the
+    description's (the wrist camera mount, which replaces the gripper's
+    body), as strings.
+    """
+    errors = []
+    if not isinstance(part.get('replaces'), str) or not part['replaces'].strip():
+        errors.append(f'{where}: `replaces` names the description\'s mesh it takes the place of')
+    mesh = part.get('mesh')
+    if not isinstance(mesh, dict):
+        return errors + [f'{where}: `mesh` is a mapping: file, sha256, scale']
+    if not isinstance(mesh.get('file'), str) or not mesh['file'].startswith(VENDOR + '/'):
+        errors.append(f'{where}: mesh `file` is a fetched file under {VENDOR}/, never a committed one')
+    if not isinstance(mesh.get('sha256'), str) or not re.fullmatch(r'[0-9a-f]{64}', mesh['sha256']):
+        errors.append(f'{where}: mesh `sha256` is the fetched file\'s checksum')
+    if not _number(mesh.get('scale')) or mesh['scale'] <= 0:
+        errors.append(f'{where}: mesh `scale` turns its units into metres')
+    if part.get('placement') not in PLACEMENTS:
+        errors.append(f'{where}: `placement` is one of {", ".join(PLACEMENTS)}: '
+                      f'where it sits must say how that is known')
+    camera = part.get('camera')
+    if camera is not None:
+        if not isinstance(camera, dict):
+            return errors + [f'{where}: `camera` is a mapping']
+        for key in ('at_mm', 'look', 'up'):
+            if not _pairs(camera.get(key), 3):
+                errors.append(f'{where}: camera `{key}` is [x, y, z] in the mesh\'s own frame')
+        if _pairs(camera.get('look'), 3) and _pairs(camera.get('up'), 3):
+            look, up = camera['look'], camera['up']
+            cross = [look[1] * up[2] - look[2] * up[1], look[2] * up[0] - look[0] * up[2],
+                     look[0] * up[1] - look[1] * up[0]]
+            if math.hypot(*cross) < 1e-3:
+                errors.append(f'{where}: camera `look` and `up` cannot point the same way')
+        if not _number(camera.get('hfov_deg')) or not 10 <= camera['hfov_deg'] <= 170:
+            errors.append(f'{where}: camera `hfov_deg` is its field of view across, degrees')
+        for key in ('width', 'height'):
+            if not isinstance(camera.get(key), int) or camera[key] <= 0:
+                errors.append(f'{where}: camera `{key}` is its picture\'s size, pixels')
+    return errors
+
+
 def fitted_parts(profile):
     """
     The profile's fitted parts the lab can draw, for lab.json: metres and
@@ -630,8 +677,31 @@ def fitted_parts(profile):
     for name, part in ((profile or {}).get('fitted') or {}).items():
         if name not in FITTED or validate_fitted({'fitted': {name: part}}):
             continue
+        if 'mesh' in part:
+            camera = part.get('camera')
+            out[name] = {
+                'title': part['title'],
+                'label': part.get('label') or name.capitalize(),
+                'source': part.get('source', ''),
+                'parent': part['parent'],
+                'placement': part['placement'],
+                'replaces': part['replaces'],
+                'mesh': f'fitted_{name}',
+                'file': part['mesh']['file'],
+                'sha256': part['mesh']['sha256'],
+                'scale': float(part['mesh']['scale']),
+                'camera': ({'xyz': [round(v * part['mesh']['scale'], 6) for v in camera['at_mm']],
+                            'look': [float(v) for v in camera['look']],
+                            'up': [float(v) for v in camera['up']],
+                            'hfov_deg': float(camera['hfov_deg']),
+                            'width': camera['width'], 'height': camera['height']}
+                           if camera else None),
+                'stops': {},
+            }
+            continue
         measured = part.get('measured') or {}
         out[name] = {
+            'label': part.get('label') or name.capitalize(),
             'title': part['title'],
             'source': part.get('source', ''),
             'parent': part['parent'],
@@ -802,8 +872,22 @@ def check_fitted(root, profile):
     urdf = pathlib.Path(root) / VENDOR / ((profile or {}).get('description') or {}).get('urdf', '')
     if errors or not urdf.is_file():
         return errors
+    model_links = None
     for name, part in fitted_parts(profile).items():
         where = f'profile fitted part {name!r}'
+        if 'mesh' in part:
+            if model_links is None:
+                model_links = parse_urdf(urdf.read_text())[0]
+            visuals = (model_links.get(part['parent']) or {}).get('visuals', [])
+            if not any(v['mesh'] == part['replaces'] for v in visuals):
+                errors.append(f'{where}: {part["parent"]} has no mesh {part["replaces"]!r} to replace')
+            source = pathlib.Path(root) / part['file']
+            if source.is_file():
+                got = hashlib.sha256(source.read_bytes()).hexdigest()
+                if got != part['sha256']:
+                    errors.append(f'{where}: {part["file"]} does not match its sha256 in the '
+                                  f'profile: `make so101-fetch` fetches it again')
+            continue
         try:
             stops = part_stops(root, profile, part)
         except (ValueError, OSError, KeyError, struct.error) as error:
@@ -850,7 +934,13 @@ MESH_VERSION = 1
 def pack_stl(data):
     """Return (packed bytes, triangles) for a binary STL's bytes."""
     if data[:5].lower() == b'solid' and b'facet' in data[:512]:
-        raise ValueError('ASCII STL: only binary STLs are packed')
+        # ASCII (upstream's optional parts come so): its corners, in order.
+        corners = [tuple(float(v) for v in line.split()[1:4])
+                   for line in data.decode('ascii', 'replace').splitlines()
+                   if line.strip().startswith('vertex')]
+        if not corners or len(corners) % 3 or b'endsolid' not in data[-256:]:
+            raise ValueError('an ASCII STL cut off part-way')
+        return _pack_corners(corners), len(corners) // 3
     if len(data) < 84:
         raise ValueError('shorter than an STL header: the download was cut off')
     count = struct.unpack_from('<I', data, 80)[0]
@@ -863,6 +953,11 @@ def pack_stl(data):
         corners.append(record[3:6])
         corners.append(record[6:9])
         corners.append(record[9:12])
+    return _pack_corners(corners), count
+
+
+def _pack_corners(corners):
+    """The packed mesh for triangle corners, three a triangle, in order."""
     low = [min(c[i] for c in corners) for i in range(3)]
     high = [max(c[i] for c in corners) for i in range(3)]
     step = [(high[i] - low[i]) / 65535 or 1e-9 for i in range(3)]
@@ -884,7 +979,7 @@ def pack_stl(data):
         out += b'\0' * (4 - len(out) % 4)
     wide = vertices > 65535
     out += struct.pack(f'<{len(indices)}{"I" if wide else "H"}', *indices)
-    return bytes(out), count
+    return bytes(out)
 
 
 # ------------------------------------------------------------------ code
@@ -2117,6 +2212,8 @@ ICONS = {
     'pad': '<path d="M8 7h8a5 5 0 0 1 5 5v3.5a2.5 2.5 0 0 1-4.6 1.4L15 15H9l-1.4 1.9A2.5 2.5 0 0 1 3 15.5V12'
            'a5 5 0 0 1 5-5z"/><circle cx="9" cy="11.5" r="1.7"/><circle cx="15" cy="11.5" r="1.7"/>',
     'clamp': '<path d="M18 5H7v14h5"/><path d="M18 5v4M15 13v7M12 13h6"/>',
+    'wrist_cam': '<rect x="4" y="8" width="12" height="10" rx="2"/><circle cx="10" cy="13" r="2.5"/>'
+                 '<path d="M16 11l4-2v8l-4-2"/><path d="M8 8V5h4v3"/>',
     # Reach: an arc swept from a pivot, as the arm sweeps its workspace.
     'reach': '<path d="M5 19a14 14 0 0 1 14-14"/><path d="M5 19l9.5-9.5"/><circle cx="5" cy="19" r="1.6"/>',
     # The Show menu: what the 3D view shows, in layers.
@@ -2313,9 +2410,12 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                         f'title="The overhead camera\'s picture">{icon("camera")}<span>Top view</span></button>')
         for name, part in fitted_shown(model, have).items():
             show.append(f'<button data-fitted="{esc(name)}" aria-pressed="true" '
-                        f'aria-label="{esc(name.capitalize())}" title="{esc(part["title"])}: '
-                        f'on the arm, or taken off">{icon(name)}<span>{esc(name.capitalize())}</span>'
+                        f'aria-label="{esc(part["label"])}" title="{esc(part["title"])}: '
+                        f'on the arm, or taken off">{icon(name)}<span>{esc(part["label"])}</span>'
                         f'</button>')
+            if (part.get('camera') and name == 'wrist_cam'):
+                show.append(f'<button data-wrist-view aria-pressed="false" aria-label="Wrist view" '
+                            f'title="The wrist camera\'s picture">{icon("camera")}<span>Wrist view</span></button>')
         view = (f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">'
                 f'{icon("view")}<span>Reset view</span>{key_hint("V")}</button>')
         tools.append(dock_menu('show', 'View', 'layers', 'The controls card and what the 3D view shows', show + [view]))
@@ -2694,6 +2794,9 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
                     source = mesh_path(urdf_dir, visual['file'])
                     if not source.exists():
                         missing.append(shown(source, root))
+            for part in model['fitted'].values():
+                if 'mesh' in part and not (root / part['file']).exists():
+                    missing.append(part['file'])
     missing += [f'{THREE}/{name}' for name in THREE_FILES + (THREE_LICENSE,)
                 if not (root / THREE / name).exists()]
     if not (root / APACHE_LICENSE).exists():
@@ -2728,6 +2831,8 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
     # here, once, so the page only narrows the joint. `make site` has
     # already compared it with where the real arm stopped (check_fitted).
     for part in model['fitted'].values():
+        if 'mesh' in part:
+            continue
         try:
             part['stops'] = part_stops(root, profile, part)
         except (ValueError, OSError, KeyError, struct.error):
@@ -2758,6 +2863,30 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
             before += len(data)
             after += len(blob)
             triangles += count
+    # A fitted part that is a mesh (the wrist camera mount): packed as the
+    # description's are, once its checksum is the profile's.
+    for part in model['fitted'].values():
+        if 'mesh' not in part:
+            continue
+        source = root / part.pop('file')
+        data = source.read_bytes()
+        if hashlib.sha256(data).hexdigest() != part.pop('sha256'):
+            shutil.rmtree(lab, ignore_errors=True)
+            return refuse(f'<code>{esc(shown(source, root))}</code> is not the file the profile '
+                          f'names (its checksum differs). Run <code>{esc(fetch)}</code>.',
+                          f'{shown(source, root)}: checksum'), None
+        try:
+            blob, count = pack_stl(data)
+        except (ValueError, struct.error) as error:
+            shutil.rmtree(lab, ignore_errors=True)
+            return refuse(f'<code>{esc(shown(source, root))}</code> is not a whole STL '
+                          f'({esc(str(error))}). Run <code>{esc(fetch)}</code>.',
+                          f'{shown(source, root)}: {error}'), None
+        (meshes / f'{part["mesh"]}.bin').write_bytes(blob)
+        packed[part['mesh']] = f'meshes/{part["mesh"]}.bin'
+        before += len(data)
+        after += len(blob)
+        triangles += count
     model['meshes'] = packed
     model['tasks'] = tasks
     model['code'] = code_json(root, load_traces(root))

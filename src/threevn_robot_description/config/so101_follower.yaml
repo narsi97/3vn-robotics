@@ -487,3 +487,48 @@ fitted:
       # One run lands within about 1.5 deg of the next (an earlier run
       # stopped at -1.756).
       within_deg: 3
+  # The wrist camera, fitted 2026-12-16: upstream's own "Wrist Cam Mount
+  # 32x32 UVC Module" (SO-ARM100 repository, Optional/), a one-piece
+  # replacement for the gripper's body (the wrist roll follower, the
+  # fixed jaw) with a plate under it that a 32 x 32 mm USB camera board
+  # screws to. Not an add-on: the lab draws it IN PLACE of the mesh it
+  # replaces. Apache-2.0, like the rest of the arm; fetched by make
+  # so101-fetch, pinned and checksummed, never committed.
+  wrist_cam:
+    title: Wrist camera mount
+    label: Wrist cam
+    source: https://github.com/TheRobotStudio/SO-ARM100/tree/5f6d2b876a53a4872e405b991dd925556c9e38a4/Optional/Wrist_Cam_Mount_32x32_UVC_Module
+    parent: gripper_link
+    # The upstream mesh it takes the place of, on `parent`, and drawn with
+    # that mesh's origin. `measured`: the printable original
+    # (STL/SO101/Individual/Wrist_Roll_Follower_SO101.stl) and the URDF's
+    # wrist_roll_follower_so101_v1.stl lie in one frame (median gap
+    # 0.37 mm, millimetres against metres), and this part shares the
+    # printable original's frame: its servo pocket and jaw are the
+    # original's, to the vertex. So the replacement needs no offset.
+    replaces: wrist_roll_follower_so101_v1
+    mesh:
+      file: vendor/so101/optional/Wrist_Cam_Mount_32x32_UVC_Module_SO101.stl
+      sha256: b4345ccf23f1f2ed3f4885c205cac5afbed6ddd1b183617c4801751e3bafb7b4
+      scale: 0.001  # its STL is in millimetres
+    placement: measured
+    # THE CAMERA, in the mount's own frame (millimetres, the STL's axes:
+    # +z runs out along the fixed jaw to its tip). The board's plate is
+    # tilted 25 deg in toward the jaw; its four M2 holes, 27 mm apart,
+    # are centred at (2.5, 71.85, -3.2), on the plate's top face. `look`
+    # is the plate's normal, out of that face, toward the jaws; `up` is
+    # the picture's up, away from the jaw, so the jaws are at the foot of
+    # the picture. Measured off the mesh, except: `at_mm` puts the lens
+    # 10 mm out from the plate (the board and its lens, assumed), and
+    # which way up the board was screwed on, and the lens's field of
+    # view, are assumed: put your camera's in (make camera-calibrate
+    # gives the field of view). 640 x 480 is upstream's advice for
+    # training.
+    camera:
+      at_mm: [2.5, 67.6, 5.9]
+      look: [0.0, -0.42262, 0.90631]
+      up: [0.0, 0.90631, 0.42262]
+      hfov_deg: 80
+      width: 640
+      height: 480
+      provenance: assumed
