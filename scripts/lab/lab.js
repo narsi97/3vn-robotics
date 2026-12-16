@@ -3439,8 +3439,8 @@ async function main() {
 
   // The wrist camera's picture: an inset like the overhead camera's, which
   // the person can move and size the same way, kept apart (KEY). By
-  // default to the right of the overhead's, or under it where there is no
-  // room. Only with the mount on: taken off, there is no camera.
+  // default in the overhead's place, or under it while that one shows.
+  // Only with the mount on: taken off, there is no camera.
   const wristButton = $('[data-wrist-view]');
   if (wristCam) {
     const KEY = '3vn-lab:inset-wrist';
@@ -3468,9 +3468,10 @@ async function main() {
         const topY = Math.round(Math.min(Math.max(0, at.y), Math.max(0, h - ih)));
         return { x: left, y: h - topY - ih, w: iw, h: ih };
       }
+      // The overhead's place when that picture is off; under it when on
+      // (beside it would run under the Lab page's side panels).
       const top = insetBox();
-      const right = top.x + top.w + 8;
-      return right + top.w <= w - 8 ? { ...top, x: right } : { ...top, y: Math.max(0, top.y - top.h - 8) };
+      return cameraOn ? { ...top, y: Math.max(0, top.y - top.h - 8) } : top;
     };
     label.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || phone()) return;
