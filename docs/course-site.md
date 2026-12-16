@@ -631,14 +631,18 @@ order:
    direction drives a joint the wrong way the first time anything moves
    (*Find zero*). With the arm limp: **Record zero** in the zero pose,
    then each joint's **±?** and a small move by hand the way its arrow
-   points. The numbers are kept in the browser, per robot, and printed as
-   the profile's `joints:` lines, because measured numbers belong in the
-   profile.
-3. **Arming is a typed word, MOVE**, as the deploy gate is `DEPLOY`. The
-   first goal is where the arm already is, then torque on. The arm then
-   follows the sim, every goal clamped to the URDF's limits and to
-   0.5 rad/s a joint, whatever the sim does.
-4. **Anything else holds.** Esc, the Hold button, the tab hidden, the
+   points. Calibrations are saved in the browser under a name, per robot
+   (one arm on two mounts, or two arms), picked from a menu beside the
+   profile's own, and **Copy for the profile** gives the `joints:` lines,
+   because measured numbers belong in the profile.
+3. **Arming is an on/off switch**, locked until every check passes, with
+   the reason on it. (It was a typed word, MOVE, until 2026-12-16: the
+   checks were already the gate, and the word only slowed every arming.)
+   The first goal is where the arm already is, then torque on. The arm
+   then follows the sim, every goal clamped to the URDF's limits and to
+   the panel's speed (0.5 rad/s a joint until changed, up to 1.5, and
+   0.5 again after any hold), whatever the sim does.
+4. **Anything else holds.** Esc, turning the switch off, the tab hidden, the
    window losing focus, a servo silent for three cycles, or a servo more
    than 0.25 rad behind its goal for 0.6 s (blocked, or turning the wrong
    way): it stops following and holds where the arm is, torque on.

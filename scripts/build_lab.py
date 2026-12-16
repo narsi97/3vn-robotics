@@ -1621,15 +1621,37 @@ span.jname { cursor: default; }
 .poses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chip { border: 1px solid var(--line); background: var(--panel); color: var(--ink);
         border-radius: 999px; padding: 3px 11px; font: 550 12.5px/1.6 var(--sans); cursor: pointer; }
-.chip:hover { border-color: var(--accent); color: var(--accent); }
+.chip:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+/* One look for anything that cannot be pressed yet, everywhere in the lab:
+   greyed, no hover, and a title saying why. A greyed control with no
+   reason reads as broken. */
+#lab .chip:disabled, #lab select:disabled, #lab input:disabled {
+  opacity: .45; cursor: not-allowed; }
+.chip:disabled { border-style: dashed; }
 /* The real arm (Lab page): its gate, its table, and the banner while it follows. */
 .arm-state { margin: 0 0 8px; font-weight: 600; }
 .arm-step { margin: 14px 0 4px; font-weight: 700; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .arm-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; }
 .arm-buttons input { width: 7em; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px;
                      background: var(--panel); color: var(--ink); font: inherit; letter-spacing: .08em; }
-.arm-hold:not(:disabled) { background: var(--warn); border-color: var(--warn); color: var(--bg); font-weight: 700; }
+.arm-buttons input.arm-name { width: 16em; max-width: 100%; letter-spacing: normal; }
+.arm-buttons label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.arm-buttons label select { min-width: 0; max-width: 100%; flex: 1 1 auto; }
+/* The Arm switch: a track and a knob. On, it is the warning colour, as
+   the banner is while the real arm follows. */
+.arm-switch { display: inline-flex; align-items: center; gap: 8px; padding: 3px 12px 3px 4px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink);
+  font: 650 12.5px/1.6 var(--sans); cursor: pointer; }
+.arm-switch .knob { width: 34px; height: 18px; border-radius: 999px; background: var(--sunken);
+  border: 1px solid var(--line); position: relative; transition: background .15s; }
+.arm-switch .knob::after { content: ''; position: absolute; top: 1px; left: 1px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--dim); transition: left .15s, background .15s; }
+.arm-switch[aria-checked="true"] { border-color: var(--warn); }
+.arm-switch[aria-checked="true"] .knob { background: var(--warn); border-color: var(--warn); }
+.arm-switch[aria-checked="true"] .knob::after { left: 17px; background: var(--bg); }
+.arm-switch:hover:not(:disabled) { border-color: var(--accent); }
+.arm-switch:disabled { opacity: .45; cursor: not-allowed; }
 .arm-scroll { overflow-x: auto; }
 .webcam { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000;
   border-radius: 8px; margin: 8px 0 4px; }
@@ -1640,6 +1662,19 @@ span.jname { cursor: default; }
 .rec-views { display: flex; gap: 8px; flex-wrap: wrap; }
 .rec-views video { width: 160px; aspect-ratio: 4 / 3; object-fit: fill; border-radius: 8px; background: #000; }
 .rec-views video[hidden] { display: none; }
+.rec-views figure { margin: 0; }
+.rec-views figure[hidden] { display: none; }
+.rec-views figure img { display: block; width: 160px; aspect-ratio: 4 / 3; object-fit: fill; border-radius: 8px; background: #000; }
+.rec-views figcaption { font-size: 11px; color: var(--dim); text-align: center; }
+/* The Dataset panel's episodes: one row each, newest first; the open one marked. */
+.ds-list { display: flex; flex-direction: column; gap: 4px; max-height: 14em; overflow-y: auto; margin: 6px 0; }
+.ds-ep { text-align: left; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  border-radius: 8px; padding: 4px 8px; font: 12px/1.5 var(--sans); cursor: pointer; }
+.ds-ep span { color: var(--dim); }
+.ds-ep:hover:not(:disabled), .ds-ep[aria-current="true"] { border-color: var(--accent); }
+.ds-ep:disabled { opacity: .45; cursor: not-allowed; }
+.ds-view input[type="range"] { width: 100%; margin: 6px 0; }
+.ds-row { font-size: 11.5px; margin: 6px 0 0; white-space: pre; overflow-x: auto; }
 .pad-live { display: grid; grid-template-columns: 72px 72px 1fr; gap: 10px; align-items: center; margin: 6px 0; }
 .pad-live[hidden] { display: none; }
 .pad-stick { position: relative; width: 72px; height: 72px; border-radius: 50%; border: 1px solid var(--line, #888); }

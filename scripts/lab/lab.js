@@ -29,6 +29,14 @@ const HERE = new URL('./', import.meta.url);
 // else in lab/ is fetched with it too, so a cached week-old copy of any
 // one file is never mixed with a new page.
 const V = new URL(import.meta.url).search;
+// Every control that cannot be used yet says why, in one way: greyed (the
+// stylesheet's :disabled) and its tooltip starting "Locked:". `why` is the
+// reason or falsy; `ok` is the tooltip when it can be used.
+function gate(node, why, ok = '') {
+  if (!node) return;
+  node.disabled = !!why;
+  node.title = why ? `Locked: ${why}` : ok;
+}
 const lab = $('#lab');
 lab.classList.add('js');
 // The front page: a card per stage under the simulation, each swapping in
@@ -3353,7 +3361,8 @@ async function main() {
   const realRec = { armed: () => false, running: () => false, start: null, stop: null, paint: () => {} };
   function recPaint() {
     for (const b of $$('[data-record]')) b.setAttribute('aria-pressed', String(!!recording));
-    if (playButton) playButton.disabled = !recorded || !!recording;
+    gate(playButton, recording ? 'recording' : !recorded ? 'record something first, or open an episode in the Dataset panel' : '',
+      'Replay the recording on the sim');
     realRec.paint();
   }
   function recBegin() {
@@ -3389,8 +3398,10 @@ async function main() {
   function recToggle() { if (recording) recEnd(); else recBegin(); }
   padHooks.record = recToggle;
   if (recButton) recButton.addEventListener('click', recToggle);
-  if (playButton) playButton.addEventListener('click', () => {
-    if (!recorded) return;
+  // Replay `recorded` on the sim. A recording from disk (the Dataset
+  // panel) is put in `recorded` first, so the Inspector shows it too.
+  function replay() {
+    if (!recorded || recording) return;
     // Drive to where the recording starts, at the speed limit, rather
     // than jump there: the real arm could not jump either.
     const first = recorded[0].q;
@@ -3401,7 +3412,14 @@ async function main() {
     cue = recorded;
     events.set('replay', performance.now());
     say('replaying: to the start first');
-  });
+  }
+  if (playButton) playButton.addEventListener('click', replay);
+  // From the Dataset panel: an episode's motion as the sim's recording.
+  function replayEpisode(samples) {
+    recorded = samples;
+    recPaint();
+    replay();
+  }
 
   // ----------------------------------------------------------- inspector
   const firstPane = $('.itabs [data-pane]');
@@ -3471,11 +3489,10 @@ async function main() {
         `Frames to see it, and every joint's own axes.`;
     } else if (pane === 'dataset') {
       ipane.innerHTML = datasetText();
-      inote.innerHTML = 'Your last recording, as the rows of one episode, resampled ' +
-        'to 30 frames a second: what the dataset lesson\'s collector writes, with the ' +
-        'camera\'s picture beside each row. In the browser the pictures are not kept. ' +
-        '<b>Planned:</b> a policy that turns rows like these back into motion; it waits ' +
-        'on the model in <em>Learn from demonstration</em>.' +
+      inote.innerHTML = 'The last recording, or the episode last replayed from the Dataset panel, as ' +
+        'the rows of one episode, resampled to 30 frames a second: what the dataset lesson\'s collector writes. ' +
+        ($('#p-record') ? 'Saved episodes, with their camera pictures, are in the tool bar\'s <b>Dataset</b> panel.'
+          : 'A sim recording keeps no pictures.') +
         (recorded ? ' <button class="chip" data-download>Download the episode (JSON)</button>' : '');
       const dl = $('[data-download]', inote);
       if (dl) dl.addEventListener('click', downloadEpisode);
@@ -3829,8 +3846,9 @@ async function main() {
   //      profile's numbers are labelled assumed, and a wrong direction
   //      drives a joint the wrong way at full speed the first time
   //      anything moves, so the page will not drive on them.
-  //   3. Arm: type MOVE, a word not a checkbox, as the deploy gate does.
-  //      The first goal is where the arm already is. Then the arm follows
+  //   3. Arm: an on/off switch, locked (with the reason on it) until every
+  //      check passes: calibrated, every servo answering, every joint in
+  //      reach. Off is always allowed and holds. The first goal is where the arm already is. Then the arm follows
   //      the sim, slowly: every goal is clamped to the URDF's limits and
   //      to the speed chosen in the panel (0.5 rad/s until changed, and again after a hold),
   //      whatever the sim does.
@@ -3960,6 +3978,21 @@ async function main() {
     const toCount = (n, rad) => clamp(Math.round(calOf(n).zero_count + (calOf(n).direction * rad) / per),
                                       0, model.counts_per_turn - 1);
     const saveCal = () => { try { localStorage.setItem(CAL_KEY, JSON.stringify(cal)); } catch (e) { /* off */ } };
+    // Saved calibrations, by name, for this profile: one arm on two mounts,
+    // or two arms, each keep their own. `cal` is the one in use (kept under
+    // CAL_KEY as before); cal.name says which saved one it came from, and
+    // cal.dirty that it changed since. The profile's own is not stored
+    // here: it is offered from the profile itself.
+    const LIB_KEY = `3vn-lab:calibrations:${model.profile}`;
+    let library = {};
+    try { library = JSON.parse(localStorage.getItem(LIB_KEY) || '{}') || {}; } catch (e) { library = {}; }
+    const checkedCal = (c) => !!(c && c.joints && named.every((n) => c.joints[n] &&
+      isCount(c.joints[n].zero_count) && isDir(c.joints[n].direction)));
+    for (const k of Object.keys(library)) if (!checkedCal(library[k])) delete library[k];
+    const saveLibrary = () => { try { localStorage.setItem(LIB_KEY, JSON.stringify(library)); } catch (e) { /* off */ } };
+    const copyCal = (c) => JSON.parse(JSON.stringify(c));
+    // A change to the calibration in use: it no longer matches what it was loaded from.
+    const calChanged = () => { if (cal) cal.dirty = true; };
     // The profile's own numbers, when its `calibration:` block says they
     // were measured on an arm (make find-zero, or this panel, written
     // into the profile). Then they are offered as a calibration, on a
@@ -4023,28 +4056,33 @@ async function main() {
         '<td class="p">–</td><td class="o">–</td><td class="z"></td>' +
         `<td><button class="tiny" data-dir="${escHTML(n)}" disabled title="Check which way is positive">±?</button></td></tr>`).join('') +
       '</tbody></table></div>' +
-      '<p class="arm-step">1 · Calibrate, with the arm limp</p>' +
+      '<p class="arm-step">1 · Calibration</p>' +
+      '<p class="sub">Which numbers turn servo counts into joint angles. Pick a saved one, or measure ' +
+      'a new one below and save it under a name.</p>' +
+      '<div class="arm-buttons"><label class="sub">In use <select id="arm-cal-pick" aria-label="Calibration in use"></select></label>' +
+      '<button class="chip" id="arm-cal-delete" disabled>Delete</button></div>' +
+      '<div class="arm-buttons"><input id="arm-cal-name" class="arm-name" aria-label="Name to save the calibration as" ' +
+      'autocomplete="off" spellcheck="false" placeholder="name, e.g. arm 1 on the clamp" maxlength="40">' +
+      '<button class="chip" id="arm-cal-save" disabled>Save</button>' +
+      '<button class="chip" id="arm-cal-copy" disabled>Copy for the profile</button></div>' +
+      '<p class="sub" id="arm-cal"></p>' +
+      '<p class="arm-step">Measure a calibration, with the arm limp</p>' +
       '<p class="sub">Hold the arm in the zero pose -- the sim at <b>home</b>, jaw closed: upper arm ' +
       'vertical, forearm and wrist level -- and press <b>Record zero</b>. Then, for each joint, press its ' +
       '<b>±?</b> and move that joint by hand a little the way its ring\'s arrow points (turn on ' +
       '<b>Frames</b> to see the arrows): the page reads which way the count went.</p>' +
       '<div class="arm-buttons"><button class="chip" id="arm-zero" disabled>Record zero</button>' +
-      '<button class="chip" id="arm-forget" disabled>Forget calibration</button>' +
-      (profileCal
-        ? `<button class="chip" id="arm-use-profile" disabled>Use the profile's (measured ${escHTML(profileCal.date)})</button>`
-        : '') +
+      '<button class="chip" id="arm-forget" disabled>Start over</button>' +
       '</div>' +
-      '<p class="sub" id="arm-cal"></p>' +
       '<details><summary>For the profile</summary><p class="sub">Measured numbers belong in the ' +
       'profile, never in code: these lines replace the <code>joints:</code> block\'s.</p>' +
       '<pre class="code" id="arm-yaml"></pre></details>' +
       '<p class="arm-step">2 · Drive</p>' +
       '<p class="sub">The arm then follows the sim, at most the speed below a joint, inside the URDF\'s limits. ' +
       'Nothing here stops it hitting the bench, or you. Clear the space around it, keep a hand on the ' +
-      'power switch, and type <b>MOVE</b> to arm.</p>' +
-      '<div class="arm-buttons"><input id="arm-word" aria-label="Type MOVE to arm" autocomplete="off" ' +
-      'spellcheck="false" placeholder="MOVE" maxlength="8"><button class="chip" id="arm-arm" disabled>Arm</button>' +
-      '<button class="chip arm-hold" id="arm-hold" disabled>Hold (Esc)</button>' +
+      'power switch, then turn the arm on. Esc, leaving the tab, or a fault turns it off and holds.</p>' +
+      '<div class="arm-buttons"><button class="arm-switch" id="arm-arm" role="switch" aria-checked="false" disabled>' +
+      '<span class="knob"></span><span class="arm-switch-text">Arm off</span></button>' +
       '<label class="sub">Speed <select id="arm-speed" aria-label="Fastest a joint moves">' +
       SPEEDS.map((v) => `<option value="${v}">${v.toFixed(1)} rad/s</option>`).join('') +
       '</select></label>' +
@@ -4081,21 +4119,20 @@ async function main() {
     // Looked up inside the panel, never the whole document: an element
     // elsewhere on the page (lesson prose is markdown, which can carry
     // HTML) with the same id would otherwise be found first, and the
-    // Arm button and the MOVE word are the safety gate.
+    // Arm switch is the safety gate.
     const el = (id) => armBody.querySelector(`#${id}`);
     function show(text) { el('arm-state').textContent = text; }
     // The gate, as one test. paint() uses it to enable the Arm button and
     // the click handler checks it again, so the button's disabled
     // attribute is a display of the gate, not the gate itself.
-    const mayArm = () => !!(bus && !armed && measured() && !watching &&
-      ids.every((id) => Number.isFinite(lastCounts[id])) && !outOfReach().length &&
-      el('arm-word').value.trim() === 'MOVE');
+    const mayArm = () => !!(bus && !armed && !arming && measured() && !watching &&
+      ids.every((id) => Number.isFinite(lastCounts[id])) && !outOfReach().length);
     // What still stands between the reader and the Arm button, in the
     // order they will meet it: the same tests as mayArm(), said in words.
     function armLock() {
       if (!bus) return 'connect first';
       const zeroless = named.filter((n) => !(cal && cal.joints && cal.joints[n] && isCount(cal.joints[n].zero_count)));
-      if (zeroless.length) return 'record the zero first (step 1)';
+      if (zeroless.length) return 'pick a calibration, or measure one (step 1)';
       const dirless = named.filter((n) => !isDir(cal.joints[n].direction));
       if (dirless.length) return `check the direction (±?) of ${dirless.join(', ')}`;
       if (watching) return `finish the direction check of ${watching.name}: move it, or Forget`;
@@ -4105,8 +4142,44 @@ async function main() {
         return `with this calibration ${out.join(', ')} ${out.length > 1 ? 'read' : 'reads'} outside ` +
           'its limits: the first goal would snap it there. Check the calibration is this arm\'s';
       }
-      if (el('arm-word').value.trim() !== 'MOVE') return 'type MOVE in the box';
       return 'wait';
+    }
+    // The calibration menu: what is in use, and what could be.
+    const today = () => new Date().toISOString().slice(0, 10);
+    const calChoice = () => (!cal ? 'none'
+      : cal.dirty || (!cal.name && cal.source !== 'profile') ? 'current'
+        : cal.source === 'profile' && !cal.name ? 'profile' : `lib:${cal.name}`);
+    function paintCalPick() {
+      const pick = el('arm-cal-pick');
+      const names = Object.keys(library).sort((a, b) => a.localeCompare(b));
+      const opt = (v, text) => `<option value="${escHTML(v)}">${escHTML(text)}</option>`;
+      const choice = calChoice();
+      const html = [
+        choice === 'none' ? opt('none', profileCal ? 'None: watch only' : 'None: the profile\'s assumed numbers, watch only') : '',
+        choice === 'current' ? opt('current', cal.name ? `${cal.name} (changed, not saved)`
+          : measured() ? `Measured here ${cal.measured || ''} (not saved)` : 'Being measured…') : '',
+        profileCal ? opt('profile', `The profile's (measured ${profileCal.date})`) : '',
+        ...names.map((n) => opt(`lib:${n}`, `${n} (saved ${library[n].saved || library[n].measured || ''})`)),
+      ].join('');
+      if (pick.dataset.html !== html) { pick.innerHTML = html; pick.dataset.html = html; }
+      pick.value = choice;
+      pick.disabled = busy() || !!watching;
+      pick.title = busy() ? 'Not while the arm is on' : watching ? 'Finish the direction check first' : '';
+      const del = el('arm-cal-delete');
+      del.disabled = busy() || !choice.startsWith('lib:');
+      del.title = choice.startsWith('lib:') ? `Delete the saved ${choice.slice(4)}` : 'Pick a saved calibration to delete it';
+      const nameBox = el('arm-cal-name');
+      if (document.activeElement !== nameBox && !nameBox.value && cal && cal.name) nameBox.value = cal.name;
+      const save = el('arm-cal-save');
+      const wanted = nameBox.value.trim();
+      const unchanged = !!cal && wanted === cal.name && !cal.dirty;
+      save.disabled = busy() || !measured() || !wanted || unchanged;
+      save.title = busy() ? 'Not while the arm is on' : !measured() ? 'Measure every joint\'s zero and direction first'
+        : !wanted ? 'Type a name first' : unchanged ? 'Already saved'
+          : library[wanted] && wanted !== cal.name ? `Replace the saved ${wanted}` : `Save as ${wanted}`;
+      save.textContent = library[wanted] && wanted !== (cal && cal.name) ? 'Replace' : 'Save';
+      el('arm-cal-copy').disabled = !measured();
+      el('arm-cal-copy').title = measured() ? 'Copy the joints: block for so101_follower.yaml' : 'Nothing measured to copy';
     }
     function paint() {
       const connected = !!bus;
@@ -4114,33 +4187,38 @@ async function main() {
       el('arm-disconnect').hidden = !connected;
       el('arm-zero').disabled = !connected || busy();
       el('arm-forget').disabled = !cal || busy();
-      const useProfile = el('arm-use-profile');
-      if (useProfile) {
-        // Nothing to take when this browser already holds exactly these.
-        const same = measured() && !unlikeProfile().length;
-        useProfile.disabled = busy() || same;
-        useProfile.title = busy() ? 'Not while armed' : same ? 'Already in use' : 'Take the profile\'s measured numbers';
-      }
-      el('arm-arm').disabled = !mayArm();
-      el('arm-why').textContent = armed || mayArm() ? '' : `Arm is locked: ${armLock()}.`;
-      el('arm-hold').disabled = !armed;
+      el('arm-forget').title = busy() ? 'Not while the arm is on' : !cal ? 'Nothing measured yet' : 'Clear the numbers being measured';
+      el('arm-zero').title = !connected ? 'Connect first' : busy() ? 'Not while the arm is on' : 'Take every joint\'s count now as its zero';
+      paintCalPick();
+      // The switch: on while armed (or arming), and only turned on when
+      // the gate passes. Off is always allowed.
+      const sw = el('arm-arm');
+      const on = armed || arming;
+      sw.setAttribute('aria-checked', String(on));
+      sw.disabled = !on && !mayArm();
+      $('.arm-switch-text', sw).textContent = arming ? 'Arming…' : armed ? 'Arm on' : 'Arm off';
+      sw.title = on ? 'Turn off: the arm holds where it is, torque on (Esc does the same)' : mayArm() ? 'Turn on: the arm follows the sim' : `Locked: ${armLock()}`;
+      el('arm-why').textContent = on || mayArm() ? '' : `Arm is locked: ${armLock()}.`;
       paintRec();
       if (gainJoints.length) {
         const off = !connected || arming || gainBusy || !R;
-        el('arm-p-low').disabled = off;
-        el('arm-p-profile').disabled = off;
+        const pWhy = !connected ? 'connect first' : arming ? 'arming' : gainBusy ? 'writing a gain' : !R ? 'connecting' : '';
+        gate(el('arm-p-low'), pWhy, `P ${LEROBOT_P} on ${gainJoints.join(' and ')}, until power-off`);
+        gate(el('arm-p-profile'), pWhy, `P ${profileP.join('/')} on ${gainJoints.join(' and ')}, until power-off`);
       }
       if (otherJoints.length) {
         // Not while recording: an episode keeps one P, saved in its episode.json.
         const pick = el('arm-p-other');
-        pick.disabled = !connected || arming || gainBusy || !R || !!rec;
+        gate(pick, !connected ? 'connect first' : arming ? 'arming' : gainBusy ? 'writing a gain' : !R ? 'connecting'
+          : rec ? 'recording: an episode keeps one P' : '', 'Position gain on these joints, until power-off or disconnect');
         if (!gainBusy) pick.value = otherP === null ? '' : String(otherP);
       }
       if (gainJoints.length) {
         const now = gainJoints.map((n) => `${n} ${Number.isInteger(gains[n]) ? gains[n] : '?'}`).join(', ');
         el('arm-gain').textContent = connected ? `P now: ${now}.` : '';
       }
-      el('arm-release').disabled = !connected || armed;
+      gate(el('arm-release'), !connected ? 'connect first' : armed ? 'turn the arm off first: limp, it falls' : '',
+        'Torque off: the arm goes limp and falls, so support it');
       el('arm-release').textContent = releaseAsk > performance.now() ? 'The arm will fall: press again' : 'Release torque';
       for (const b of $$('[data-dir]', armBody)) {
         b.disabled = !connected || busy() || !(cal && cal.joints);
@@ -4171,26 +4249,26 @@ async function main() {
       const differ = unlikeProfile();
       el('arm-cal').textContent = (measured()
         ? (cal.source === 'profile'
-          ? `Calibration from the profile, measured ${cal.measured || ''}. Check it: at home, every rad reads about 0.`
+          ? `The profile's calibration, measured ${cal.measured || ''}. Check it: at home, every rad reads about 0.`
           : cal.source === 'profile-edited'
-            ? `Calibration from the profile, measured ${cal.measured || ''}, with directions re-checked here ${cal.edited || ''}.`
-            : `Calibration measured in this browser, ${cal.measured || ''}.`)
-        : cal ? 'Calibration started: every joint needs its zero and its direction.'
+            ? `The profile's calibration, measured ${cal.measured || ''}, with directions re-checked here ${cal.edited || ''}: not saved.`
+            : cal.name && !cal.dirty ? `${cal.name}, measured ${cal.measured || ''}.`
+              : `Measured here ${cal.measured || ''}, not saved: name it and press Save to keep it.`)
+        : cal ? 'Being measured: every joint needs its zero and its direction.'
           : profileCal
-            ? `The profile's calibration was measured ${profileCal.date}, but the page does not drive on it until you ` +
-              'choose it: press Use the profile\'s, or Record zero to measure your own.'
-            : 'Using the profile\'s calibration, labelled assumed: the sim can follow the arm, but the page will not drive it. ' +
+            ? `No calibration in use: the page will not drive the arm. Pick the profile's (measured ${profileCal.date}) ` +
+              'or a saved one, or Record zero to measure.'
+            : 'The profile\'s calibration is labelled assumed: the sim can follow the arm, but the page will not drive it. ' +
               'Start with Record zero: the ±? buttons unlock after it.') +
-        (measured() && differ.length
-          ? ` The profile's (measured ${profileCal.date}) differs for ${differ.join(', ')}: ` +
-            differ.map((n) => {
-              const here = cal.joints[n] || {};
-              const there = model.servos[n];
-              const sign = (d) => (d > 0 ? '+1' : d < 0 ? '−1' : '?');
-              return `${n} ${here.zero_count} ${sign(here.direction)} here, ` +
-                `${there.zero_count} ${sign(there.direction)} there`;
-            }).join('; ') + '.'
+        (measured() && differ.length && cal.source !== 'profile'
+          ? ` Unlike the profile's (measured ${profileCal.date}) for ${differ.length === named.length ? 'every joint' : differ.join(', ')}: hover for the numbers.`
           : '');
+      el('arm-cal').title = measured() && differ.length ? differ.map((n) => {
+        const here = cal.joints[n] || {};
+        const there = model.servos[n];
+        const sign = (d) => (d > 0 ? '+1' : d < 0 ? '−1' : '?');
+        return `${n}: ${here.zero_count} ${sign(here.direction)} here, ${there.zero_count} ${sign(there.direction)} in the profile`;
+      }).join('\n') : '';
       el('arm-yaml').textContent = named.map((n) => {
         const s = calOf(n);
         return `  ${(n + ':').padEnd(15)}{servo: ${model.servo.toLowerCase()}, id: ${model.servos[n].id}, ` +
@@ -4206,7 +4284,6 @@ async function main() {
         (hot ? ` · hottest ${nameOf(hot.id)}, ${hot.celsius} °C` : '') +
         (gripping ? ` · gripping, squeeze ${squeeze.toFixed(2)} rad` : '');
     }
-    el('arm-word').addEventListener('input', paint);
 
     // The sim takes the arm's pose: read-only, connected and not armed.
     function mirror() {
@@ -4347,8 +4424,8 @@ async function main() {
       ('showDirectoryPicker' in window ? '' : '<p class="sub">This browser cannot write to a folder: it needs Chrome or Edge.</p>') +
       '<div class="arm-buttons"><button class="chip" id="rec-folder">Choose folder…</button>' +
       '<span class="sub" id="rec-where"></span></div>' +
-      '<div class="arm-buttons rec-fields"><label class="sub">Dataset <input id="rec-name" value="teleop" ' +
-      'spellcheck="false" autocomplete="off" maxlength="48"></label>' +
+      '<div class="arm-buttons rec-fields"><label class="sub">Dataset <input id="rec-name" value="teleop" list="rec-names" ' +
+      'spellcheck="false" autocomplete="off" maxlength="48"></label><datalist id="rec-names"></datalist>' +
       '<label class="sub">Task <input id="rec-task" placeholder="move the blocks from the left to the right" ' +
       'autocomplete="off" maxlength="120"></label></div>' +
       '<div class="arm-buttons rec-fields"><label class="sub">Front <select id="rec-front"></select></label>' +
@@ -4359,7 +4436,20 @@ async function main() {
       '<video id="rec-wrist-view" muted playsinline hidden title="wrist"></video></div>' +
       '<div class="arm-buttons"><button class="chip" id="rec-go" disabled>Record (✕)</button>' +
       '<button class="chip" id="rec-drop" disabled>Throw the last away</button></div>' +
-      '<p class="sub" id="rec-state" role="status"></p>';
+      '<p class="sub" id="rec-state" role="status"></p>' +
+      '<p class="arm-step">Episodes</p>' +
+      '<p class="sub" id="ds-note">Choose the folder above to see the episodes in it, from any session.</p>' +
+      '<div class="ds-list" id="ds-list" role="list"></div>' +
+      '<div class="ds-view" id="ds-view" hidden>' +
+      '<p class="sub" id="ds-title"></p>' +
+      '<div class="rec-views"><figure><img id="ds-front" alt="front camera"><figcaption>front</figcaption></figure>' +
+      '<figure id="ds-wrist-fig"><img id="ds-wrist" alt="wrist camera"><figcaption>wrist</figcaption></figure></div>' +
+      '<input type="range" id="ds-frame" min="0" max="0" value="0" aria-label="Frame">' +
+      '<div class="arm-buttons"><button class="chip" id="ds-play">Play</button>' +
+      '<button class="chip" id="ds-replay">Replay on the sim</button>' +
+      '<button class="chip" id="ds-delete">Throw away…</button>' +
+      '<button class="chip" id="ds-close">Close</button></div>' +
+      '<pre class="code ds-row" id="ds-row"></pre></div>';
     const rel = (id) => recBody.querySelector(`#${id}`);
     function recShow(text) { rel('rec-state').textContent = text; say(text.toLowerCase()); }
     const REC = { fps: 30, width: 320, height: 240, seconds: 180, movedDeg: 5 };
@@ -4376,16 +4466,28 @@ async function main() {
     function paintRec() {
       const go = rel('rec-go');
       go.textContent = recording ? 'Stop (✕)' : recSaving ? 'Saving…' : armed ? 'Record an episode (✕)' : 'Record the sim (✕)';
-      go.disabled = recSaving || (!recording && armed && !(recDir && recCams.front));
-      go.title = recording ? '' : !armed ? 'Unarmed: the sim\'s motion, kept in this page'
-        : !recDir ? 'Choose a folder first' : !recCams.front ? 'Start the cameras first' : '';
+      // The same reasons recStart() refuses with, shown before the press.
+      const why = recording ? '' : recSaving ? 'still saving the last episode' : !armed ? ''
+        : !recDir ? (recDirAsk ? `reopen ${recDirAsk.name} first` : 'choose a folder first')
+          : !recCams.front ? 'start the cameras first' : !recName() ? 'name the dataset' : !recTask() ? 'say what the episodes do, in Task' : '';
+      go.disabled = recSaving || !!why;
+      go.title = recording ? 'Stop: the episode is saved' : why ? `Locked: ${why}` : !armed ? 'Unarmed: the sim\'s motion, kept in this page'
+        : 'Record an episode: cameras, joints and goals';
+      rel('rec-folder').textContent = recDirAsk && !recDir ? `Reopen ${recDirAsk.name}` : recDir ? 'Change folder…' : 'Choose folder…';
+      const busyRec = rec ? 'recording' : recSaving ? 'saving the last episode' : '';
+      gate(rel('rec-folder'), busyRec, 'Where episodes are written, and read from');
+      gate(rel('rec-name'), busyRec, 'The dataset: a folder of episodes. Pick one to see its episodes below');
+      gate(rel('rec-task'), busyRec, 'What the episodes show the arm doing: training reads it');
+      rel('rec-drop').title = !recLast ? 'No episode saved this session' : rec || recSaving ? 'Not while recording or saving' : `Delete ${recLast.name}`;
+      paintEpisodes();
+      paintViewer();
       rel('rec-drop').disabled = !recLast || !!rec || recSaving;
       const camsOn = !!recCams.front;
       rel('rec-cams').textContent = camsOn ? 'Restart cameras' : 'Start cameras';
       rel('rec-cams-off').hidden = !camsOn;
-      for (const id of ['rec-cams', 'rec-cams-off', 'rec-front', 'rec-wrist']) rel(id).disabled = !!rec || recSaving;
+      for (const id of ['rec-cams', 'rec-cams-off', 'rec-front', 'rec-wrist']) gate(rel(id), busyRec ? `${busyRec}: an episode keeps its cameras` : '');
       // An episode is recorded at one speed: it is in its episode.json.
-      el('arm-speed').disabled = !!rec;
+      gate(el('arm-speed'), rec ? 'recording: an episode keeps one speed' : '', 'Fastest a joint moves; back to 0.5 after any hold');
       rel('rec-where').textContent = recDir ? `writing to ${recDir.name}/${recName() || '…'}` : '';
       if (rec) {
         const t = (performance.now() - rec.start) / 1000;
@@ -4585,11 +4687,16 @@ async function main() {
           recorded: new Date().toISOString(), driven_by: r.by,
           // The fastest a goal could move while this was recorded, rad/s a joint.
           max_speed: r.speed,
+          // The calibration the counts were recorded with: what turns them
+          // back into angles (the Dataset panel's replay; import uses the profile's).
+          calibration: { name: cal && cal.name ? cal.name : null, measured: cal ? cal.measured || null : null,
+            joints: Object.fromEntries(named.map((n) => [n, { zero_count: calOf(n).zero_count, direction: calOf(n).direction }])) },
           columns: 't in seconds, then each joint\'s present position and the goal this page sent it, in servo counts',
           p_gain: Object.fromEntries(named.map((n) => [n, Number.isInteger(gains[n]) ? gains[n] : null])),
         }, null, 2) + '\n');
         recLast = { parent, name: epName };
         recKept += 1;
+        listDatasets().catch(() => {});
         rumble(0.3, 0.3, 120);
         recShow(`Episode saved: ${rows.length} samples in ${seconds.toFixed(1)} s, ${name}/${epName}` +
              (rate < REC.fps * 0.9 ? ` (only ${rate.toFixed(0)} a second: worth throwing away)` : '') +
@@ -4604,7 +4711,11 @@ async function main() {
     rel('rec-folder').addEventListener('click', async () => {
       if (!('showDirectoryPicker' in window)) { recShow('This browser cannot write to a folder: use Chrome or Edge.'); return; }
       try {
-        recDir = await window.showDirectoryPicker({ id: '3vn-teleop', mode: 'readwrite' });
+        if (recDirAsk && (await recDirAsk.requestPermission({ mode: 'readwrite' })) === 'granted') {
+          await useFolder(recDirAsk);
+        } else {
+          await useFolder(await window.showDirectoryPicker({ id: '3vn-teleop', mode: 'readwrite' }));
+        }
         recShow(`Episodes go to ${recDir.name}/${recName() || '…'}.`);
       } catch (e) {
         if (!(e && e.name === 'AbortError')) recShow(`No folder: ${e.message || e}.`);
@@ -4618,7 +4729,7 @@ async function main() {
       if (recCams.front) startCams();  // on already: switch to the new pick
     });
     window.addEventListener('pagehide', () => stopCams());
-    rel('rec-name').addEventListener('input', paint);
+    rel('rec-name').addEventListener('input', () => { closeEpisode(); paint(); });
     rel('rec-task').addEventListener('input', paint);
     rel('rec-go').addEventListener('click', recToggle);
     rel('rec-drop').addEventListener('click', async () => {
@@ -4627,12 +4738,214 @@ async function main() {
         await recLast.parent.removeEntry(recLast.name, { recursive: true });
         recShow(`Thrown away: ${recLast.name}.`);
         recKept -= 1;
+        if (viewing && viewing.ep.name === recLast.name) closeEpisode();
         recLast = null;
+        await listDatasets();
       } catch (e) {
         recShow(`Not thrown away: ${e.message || e}.`);
       }
       paint();
     });
+    // ---------------- the folder, remembered, and the episodes in it
+    // The folder's handle is kept in IndexedDB (a handle cannot go in
+    // localStorage). On the next visit Chrome still asks once before the
+    // page may use it again: the Choose button then says Reopen.
+    const HANDLE_DB = '3vn-lab', HANDLE_STORE = 'handles', HANDLE_KEY = `rec-dir:${model.profile}`;
+    function handleDB() {
+      return new Promise((done, fail) => {
+        const open = indexedDB.open(HANDLE_DB, 1);
+        open.onupgradeneeded = () => open.result.createObjectStore(HANDLE_STORE);
+        open.onsuccess = () => done(open.result);
+        open.onerror = () => fail(open.error);
+      });
+    }
+    async function handleKeep(handle) {
+      const db = await handleDB();
+      await new Promise((done) => { const t = db.transaction(HANDLE_STORE, 'readwrite'); t.objectStore(HANDLE_STORE).put(handle, HANDLE_KEY); t.oncomplete = done; t.onerror = done; });
+    }
+    async function handleGet() {
+      const db = await handleDB();
+      return new Promise((done) => { const r = db.transaction(HANDLE_STORE).objectStore(HANDLE_STORE).get(HANDLE_KEY); r.onsuccess = () => done(r.result || null); r.onerror = () => done(null); });
+    }
+    let recDirAsk = null;            // a remembered folder waiting for permission
+    async function useFolder(handle) {
+      recDir = handle;
+      recDirAsk = null;
+      handleKeep(handle).catch(() => {});
+      await listDatasets();
+      paint();
+    }
+    // Reopening needs only the stored handle, not the picker that made it.
+    if (window.indexedDB) {
+      handleGet().then(async (h) => {
+        if (!h || recDir || typeof h.queryPermission !== 'function') return;
+        if ((await h.queryPermission({ mode: 'readwrite' })) === 'granted') await useFolder(h);
+        else { recDirAsk = h; paint(); }
+      }).catch(() => {});
+    }
+    // Every dataset (a folder of episode-* folders) under the chosen folder.
+    let datasets = {};               // name -> [{name, meta, dir}], newest first
+    async function listDatasets() {
+      datasets = {};
+      if (!recDir) return;
+      for await (const [name, h] of recDir.entries()) {
+        if (h.kind !== 'directory') continue;
+        const eps = [];
+        for await (const [epName, ep] of h.entries()) {
+          if (ep.kind !== 'directory' || !epName.startsWith('episode-')) continue;
+          try {
+            const meta = JSON.parse(await (await (await ep.getFileHandle('episode.json')).getFile()).text());
+            eps.push({ name: epName, meta, dir: ep, parent: h });
+          } catch (e) { eps.push({ name: epName, meta: null, dir: ep, parent: h }); }
+        }
+        if (eps.length) datasets[name] = eps.sort((a, b) => b.name.localeCompare(a.name));
+      }
+      rel('rec-names').innerHTML = Object.keys(datasets).map((n) => `<option value="${escHTML(n)}">`).join('');
+      paintEpisodes();
+    }
+    let viewing = null;              // {ep, rows, pics: {cam: [Blob]}, k, timer}
+    function paintEpisodes() {
+      const list = rel('ds-list');
+      const name = recName();
+      const eps = datasets[name] || [];
+      rel('ds-note').textContent = !recDir
+        ? (recDirAsk ? `Reopen ${recDirAsk.name} (above) to see its episodes.` : 'Choose the folder above to see the episodes in it, from any session.')
+        : !eps.length ? `No episodes in ${recDir.name}/${name || '…'} yet` +
+            (Object.keys(datasets).length ? `: pick a dataset (${Object.keys(datasets).join(', ')}) in the Dataset box.` : '.')
+          : `${eps.length} episode(s) in ${recDir.name}/${name}, newest first.`;
+      const html = eps.map((ep, k) => {
+        const m = ep.meta;
+        const facts = !m ? 'half written (no episode.json)'
+          : [`${(m.seconds || 0).toFixed(1)} s`, (m.cameras || []).join('+') || 'no camera',
+            m.max_speed ? `${m.max_speed} rad/s` : '', m.calibration && m.calibration.name ? m.calibration.name : '',
+            m.task ? `“${m.task}”` : ''].filter(Boolean).join(' · ');
+        return `<button class="ds-ep" role="listitem" data-ep="${k}"${viewing && viewing.ep === ep ? ' aria-current="true"' : ''}>` +
+          `<b>${escHTML(ep.name.replace('episode-', ''))}</b> <span>${escHTML(facts)}</span></button>`;
+      }).join('');
+      if (list.dataset.html !== html) { list.innerHTML = html; list.dataset.html = html; }
+      for (const b of $$('.ds-ep', list)) gate(b, rec ? 'recording' : recSaving ? 'saving' : '', 'Open: its pictures and rows');
+    }
+    // The calibration an episode's counts were recorded with: its own, or,
+    // for one recorded before episodes kept it, the one in use here.
+    const epCal = (m) => (m.calibration && m.calibration.joints ? m.calibration.joints : null);
+    async function openEpisode(ep) {
+      closeEpisode();
+      const m = ep.meta;
+      if (!m) { recShow(`${ep.name} has no episode.json: half written. Throw it away.`); return; }
+      try {
+        const text = await (await (await ep.dir.getFileHandle('samples.csv')).getFile()).text();
+        const rows = text.trim().split('\n').slice(1).map((line) => line.split(',').map(Number));
+        const pics = {};
+        for (const cam of m.cameras || []) {
+          const sizes = (m.frame_bytes || {})[cam];
+          if (!sizes) continue;
+          const all = await (await ep.dir.getFileHandle(`${cam}.jpgs`)).getFile();
+          let at = 0;
+          pics[cam] = sizes.map((n) => { const b = all.slice(at, at + n, 'image/jpeg'); at += n; return b; });
+        }
+        viewing = { ep, rows, pics, k: 0, timer: null, urls: {} };
+        rel('ds-view').hidden = false;
+        rel('ds-frame').max = String(Math.max(0, rows.length - 1));
+        rel('ds-wrist-fig').hidden = !pics.wrist;
+        rel('ds-title').textContent = `${ep.name} · ${rows.length} samples · ${(m.seconds || 0).toFixed(1)} s · ` +
+          `${m.driven_by || ''}${m.task ? ` · ${m.task}` : ''}` +
+          (epCal(m) ? '' : ' · recorded before episodes kept their calibration: replay uses the one in use here');
+        showFrame(0);
+      } catch (e) {
+        recShow(`Could not open ${ep.name}: ${e.message || e}.`);
+      }
+      paint();
+    }
+    function closeEpisode() {
+      if (!viewing) return;
+      clearInterval(viewing.timer);
+      for (const u of Object.values(viewing.urls)) URL.revokeObjectURL(u);
+      viewing = null;
+      rel('ds-view').hidden = true;
+    }
+    function showFrame(k) {
+      const v = viewing;
+      if (!v) return;
+      v.k = Math.max(0, Math.min(v.rows.length - 1, k));
+      rel('ds-frame').value = String(v.k);
+      for (const cam of ['front', 'wrist']) {
+        const pic = v.pics[cam] && v.pics[cam][v.k];
+        if (v.urls[cam]) URL.revokeObjectURL(v.urls[cam]);
+        v.urls[cam] = pic ? URL.createObjectURL(pic) : '';
+        rel(`ds-${cam}`).src = v.urls[cam];
+      }
+      const m = v.ep.meta;
+      const joints = m.joints || named;
+      const row = v.rows[v.k];
+      const c = epCal(m);
+      const deg = (n, count) => { const j = c && c[n] ? c[n] : calOf(n); return (j.direction * (count - j.zero_count) * per * 180 / Math.PI).toFixed(1); };
+      rel('ds-row').textContent = `t ${row[0].toFixed(2)} s   frame ${v.k + 1}/${v.rows.length}\n` +
+        joints.map((n, i) => `${n.padEnd(14)} at ${deg(n, row[1 + i]).padStart(7)}°   told ${deg(n, row[1 + joints.length + i]).padStart(7)}°`).join('\n');
+    }
+    // The episode's present positions, as the sim's recording: radians in
+    // ALL's order, a joint the episode lacks kept where the sim has it.
+    function episodeSamples(v) {
+      const m = v.ep.meta;
+      const joints = m.joints || named;
+      const c = epCal(m);
+      return v.rows.map((row) => ({ t: row[0] - v.rows[0][0], q: ALL.map((n) => {
+        const i = joints.indexOf(n);
+        if (i < 0) return J[n].q;
+        const j = c && c[n] ? c[n] : calOf(n);
+        return clamp(j.direction * (row[1 + i] - j.zero_count) * per, J[n].lower, J[n].upper);
+      }) }));
+    }
+    rel('ds-list').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ep]');
+      if (!b || b.disabled) return;
+      openEpisode((datasets[recName()] || [])[Number(b.dataset.ep)]);
+    });
+    rel('ds-frame').addEventListener('input', (e) => showFrame(Number(e.target.value)));
+    rel('ds-play').addEventListener('click', () => {
+      const v = viewing;
+      if (!v) return;
+      if (v.timer) { clearInterval(v.timer); v.timer = null; paint(); return; }
+      if (v.k >= v.rows.length - 1) showFrame(0);
+      const fps = v.ep.meta.fps || 30;
+      v.timer = setInterval(() => {
+        if (v.k >= v.rows.length - 1) { clearInterval(v.timer); v.timer = null; paint(); return; }
+        showFrame(v.k + 1);
+      }, 1000 / fps);
+      paint();
+    });
+    rel('ds-replay').addEventListener('click', () => {
+      if (!viewing || armed || arming || recording) return;
+      replayEpisode(episodeSamples(viewing));
+      recShow(`Replaying ${viewing.ep.name} on the sim.`);
+    });
+    rel('ds-delete').addEventListener('click', async () => {
+      const v = viewing;
+      if (!v || rec || recSaving) return;
+      if (!confirm(`Throw away ${v.ep.name}? Its folder is deleted from ${recDir.name}/${recName()}, and cannot be brought back.`)) return;
+      try {
+        await v.ep.parent.removeEntry(v.ep.name, { recursive: true });
+        if (recLast && recLast.name === v.ep.name) { recLast = null; recKept -= 1; }
+        recShow(`Thrown away: ${v.ep.name}.`);
+        closeEpisode();
+        await listDatasets();
+      } catch (e) {
+        recShow(`Not thrown away: ${e.message || e}.`);
+      }
+      paint();
+    });
+    rel('ds-close').addEventListener('click', () => { closeEpisode(); paint(); });
+    function paintViewer() {
+      const v = viewing;
+      if (!v) return;
+      rel('ds-play').textContent = v.timer ? 'Pause' : 'Play';
+      const replayWhy = armed || arming ? 'Not while the real arm is on: it would follow the replay'
+        : recording ? 'Not while recording' : '';
+      rel('ds-replay').disabled = !!replayWhy;
+      rel('ds-replay').title = replayWhy || 'Play the arm\'s motion on the 3D arm';
+      rel('ds-delete').disabled = !!rec || recSaving;
+      rel('ds-delete').title = rec || recSaving ? 'Not while recording or saving' : 'Delete this episode\'s folder';
+    }
+
     // Until the page has been allowed a camera once, the browser lists at
     // most one camera, with no name, so a second (wrist) camera cannot be
     // picked. Opening a menu asks once, then lists every camera by name;
@@ -4709,6 +5022,7 @@ async function main() {
         const c = counts[model.servos[watching.name].id];
         if (Number.isFinite(c) && Math.abs(c - watching.from) > 60) {
           cal.joints[watching.name].direction = Math.sign(c - watching.from);
+          calChanged();
           const today = new Date().toISOString().slice(0, 10);
           // Changed here, so no longer exactly the profile's numbers; its
           // zeros and its measured date still are, so say both.
@@ -4833,7 +5147,7 @@ async function main() {
         if (!Number.isFinite(c)) { show(`${n} is silent: no zero recorded.`); return; }
         joints[n] = { zero_count: c, direction: null };
       }
-      cal = { joints, measured: null };
+      cal = { joints, measured: null, name: null, dirty: true };
       saveCal();
       show('Zero recorded. Now each joint\'s direction: its ±? button, then move it by hand the way its arrow points.');
       paint();
@@ -4852,31 +5166,73 @@ async function main() {
       show(`Move ${n} by hand a little the way its ring's arrow points.`);
       paint();
     });
-    const useProfileButton = el('arm-use-profile');
-    if (useProfileButton) useProfileButton.addEventListener('click', () => {
-      if (busy() || !profileCal) return;
-      const joints = {};
-      for (const n of named) {
-        joints[n] = { zero_count: model.servos[n].zero_count, direction: model.servos[n].direction };
+    el('arm-cal-pick').addEventListener('change', (e) => {
+      const v = e.target.value;
+      if (busy() || watching) { paint(); return; }
+      if (cal && cal.dirty && v !== 'current' &&
+          !confirm('The calibration in use has changes that are not saved. Switch anyway, and lose them?')) { paint(); return; }
+      if (v === 'profile' && profileCal) {
+        const joints = {};
+        for (const n of named) joints[n] = { zero_count: model.servos[n].zero_count, direction: model.servos[n].direction };
+        cal = { joints, measured: profileCal.date, source: 'profile', name: null, dirty: false };
+        show(`Using the profile's calibration, measured ${profileCal.date}. Hold the arm at home: every rad should read about 0.`);
+      } else if (v.startsWith('lib:') && library[v.slice(4)]) {
+        cal = { ...copyCal(library[v.slice(4)]), name: v.slice(4), dirty: false, source: 'saved' };
+        show(`Using ${cal.name}. Hold the arm at home: every rad should read about 0.`);
+      } else if (v === 'none') {
+        cal = null;
       }
-      cal = { joints, measured: profileCal.date, source: 'profile' };
-      watching = null;
-      saveCal();
-      show(`Using the profile's calibration, measured ${profileCal.date}. Hold the arm at home: every rad should read about 0. ` +
-           'Arming still takes MOVE.');
+      el('arm-cal-name').value = cal && cal.name ? cal.name : '';
+      if (cal) saveCal(); else { try { localStorage.removeItem(CAL_KEY); } catch (err) { /* off */ } }
       paint();
+    });
+    el('arm-cal-name').addEventListener('input', paint);
+    el('arm-cal-name').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !el('arm-cal-save').disabled) el('arm-cal-save').click(); });
+    el('arm-cal-save').addEventListener('click', () => {
+      const name = el('arm-cal-name').value.trim();
+      if (busy() || !measured() || !name) return;
+      if (library[name] && name !== cal.name && !confirm(`Replace the saved calibration ${name}?`)) return;
+      const joints = Object.fromEntries(named.map((n) => [n, { zero_count: cal.joints[n].zero_count, direction: cal.joints[n].direction }]));
+      library[name] = { joints, measured: cal.measured || today(), saved: today() };
+      saveLibrary();
+      cal = { ...cal, name, dirty: false, source: 'saved' };
+      saveCal();
+      show(`Saved as ${name}.`);
+      paint();
+    });
+    el('arm-cal-delete').addEventListener('click', () => {
+      const v = calChoice();
+      if (busy() || !v.startsWith('lib:')) return;
+      const name = v.slice(4);
+      if (!confirm(`Delete the saved calibration ${name}? Its numbers stay in use, not saved, until you pick another.`)) return;
+      delete library[name];
+      saveLibrary();
+      cal = { ...cal, name: null, dirty: true };
+      saveCal();
+      el('arm-cal-name').value = '';
+      show(`${name} deleted. Its numbers are still in use, not saved.`);
+      paint();
+    });
+    el('arm-cal-copy').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(el('arm-yaml').textContent + '\n');
+        show('Copied: paste it over the joints: block of the profile (so101_follower.yaml).');
+      } catch (e) {
+        show('Could not copy: open For the profile, below, and copy it from there.');
+      }
     });
     el('arm-forget').addEventListener('click', () => {
       if (busy()) return;
       watching = null;
+      if (cal && cal.dirty && !confirm('Throw away the calibration being measured? It is not saved.')) return;
       cal = null;
       try { localStorage.removeItem(CAL_KEY); } catch (e) { /* off */ }
-      show('Calibration forgotten: back to the profile\'s assumed numbers.');
+      show('Cleared: no calibration in use. Pick one, or Record zero to measure.');
       paint();
     });
     el('arm-arm').addEventListener('click', async () => {
-      if (arming || !mayArm()) return;
-      el('arm-word').value = '';
+      if (armed || arming) { hold('the Arm switch was turned off'); return; }
+      if (!mayArm()) return;
       arming = true;
       holdAsked = null;
       const calAtArm = cal;
@@ -4930,7 +5286,6 @@ async function main() {
       say('real arm armed');
       paint();
     });
-    el('arm-hold').addEventListener('click', () => hold('Hold pressed'));
     el('arm-release').addEventListener('click', async () => {
       // Never while armed or arming: limp mid-motion, the arm falls.
       if (!bus || armed || arming) return;
@@ -5014,15 +5369,15 @@ async function main() {
       const on = !!bus;
       el('leader-connect').hidden = on;
       el('leader-disconnect').hidden = !on;
-      el('leader-zero').disabled = !on;
-      el('leader-forget').disabled = !cal;
+      gate(el('leader-zero'), on ? '' : 'connect the leader first', 'Take every joint\'s count now as its zero');
+      gate(el('leader-forget'), cal ? '' : 'nothing calibrated', 'Clear the leader\'s calibration');
       for (const n of named) {
         const row = $(`tr[data-leader="${n}"]`, leaderBody);
         const c = counts[model.servos[n].id];
         $('.c', row).textContent = c === null || c === undefined ? (on ? 'silent' : '–') : String(c);
         $('.r', row).textContent = Number.isFinite(c) ? fmt(toRad(n, c), 2) : '–';
         const b = $('[data-ldir]', row);
-        b.disabled = !on || !zeroed();
+        gate(b, !on ? 'connect the leader first' : !zeroed() ? 'record zero first' : '', 'Check which way is positive');
         const d = cal && cal.joints && cal.joints[n] && cal.joints[n].direction;
         b.textContent = watching && watching.name === n ? 'move it…' : d === 1 ? '+1' : d === -1 ? '−1' : '±?';
       }
