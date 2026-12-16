@@ -436,8 +436,95 @@ async function main() {
   // Added after the view is framed, so the frame stays the arm's.
   const fullRange = Object.fromEntries(Object.keys(J).map((n) => [n, [J[n].lower, J[n].upper]]));
   const fitted = {};
+  // A fitted part that is a mesh in place of one of the description's:
+  // the wrist camera mount, upstream's one-piece replacement for the
+  // gripper's body. Drawn where the mesh it replaces is (build_lab.py
+  // checked the two share a frame), with the camera board on its plate,
+  // and the camera itself (wristCam) looking out of the lens. On, the
+  // replaced mesh is hidden and the bench feels the mount instead.
+  let wristCam = null;
+  let wristInset = null;     // its picture in the view: set up with the overhead's, below
+  let wristViewOn = false;
+  function fitMesh(part) {
+    const link = links[part.parent];
+    const old = linkMeshes[part.parent].find((m) => m.geometry === geometries[part.replaces]);
+    const geometry = geometries[part.mesh];
+    if (!old || !geometry) return null;
+    const group = new THREE.Group();
+    // Grey, as the clamp is: a part fitted to the arm, not one of its own.
+    const solid = new THREE.MeshStandardMaterial({ color: 0x8b94a3, roughness: 0.7, metalness: 0 });
+    const mount = new THREE.Mesh(geometry, solid);
+    mount.position.copy(old.position);
+    mount.quaternion.copy(old.quaternion);
+    mount.scale.setScalar(part.scale);
+    mount.castShadow = mount.receiveShadow = true;
+    group.add(mount);
+    // The mount's own frame, in metres: where the board and the camera go.
+    const rig = new THREE.Group();
+    rig.position.copy(old.position);
+    rig.quaternion.copy(old.quaternion);
+    group.add(rig);
+    link.add(group);
+    const cam = part.camera;
+    if (cam) {
+      const look = new THREE.Vector3().fromArray(cam.look).normalize();
+      const at = new THREE.Vector3().fromArray(cam.xyz);
+      // The board (32 x 32 x 1.6 mm) on the plate, and its lens up to
+      // where the camera sees from: drawn so the arm looks like the real
+      // one, behind the camera's near plane so its picture is clear.
+      const up = new THREE.Vector3().fromArray(cam.up);
+      const back = look.clone().negate();
+      const y = up.clone().addScaledVector(back, -up.dot(back)).normalize();
+      const x = new THREE.Vector3().crossVectors(y, back);
+      const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, back));
+      const dark = new THREE.MeshStandardMaterial({ color: 0x1f2a24, roughness: 0.5, metalness: 0.1 });
+      const board = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.0016), dark);
+      board.position.copy(at).addScaledVector(look, -0.0092);
+      board.quaternion.copy(turn);
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.005, 0.0084, 20),
+                                  new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.3, metalness: 0.3 }));
+      lens.position.copy(at).addScaledVector(look, -0.0042);
+      lens.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), look);
+      for (const m of [board, lens]) { m.castShadow = true; rig.add(m); }
+      // A three.js camera looks along its own -Z with +Y up: `back` and `y`.
+      const aspect = cam.width / cam.height;
+      const vfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.hfov_deg) / 2) / aspect);
+      wristCam = new THREE.PerspectiveCamera(THREE.MathUtils.radToDeg(vfov), aspect, 0.005, 1.7 * REACH);
+      wristCam.position.copy(at);
+      wristCam.quaternion.copy(turn);
+      rig.add(wristCam);
+    }
+    // The bench's sample points for the link, with the mount on and off.
+    const without = samples[part.parent];
+    let withMount = null;
+    if (without) {
+      mount.updateMatrix();
+      const pos = geometry.attributes.position;
+      const stride = Math.max(1, Math.floor(pos.count / 1500));
+      withMount = [];
+      for (const m of linkMeshes[part.parent]) {
+        if (m === old) continue;
+        m.updateMatrix();
+        const mp = m.geometry.attributes.position;
+        const st = Math.max(1, Math.floor(mp.count / 500));
+        for (let i = 0; i < mp.count; i += st) withMount.push(new THREE.Vector3().fromBufferAttribute(mp, i).applyMatrix4(m.matrix));
+      }
+      for (let i = 0; i < pos.count; i += stride) withMount.push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(mount.matrix));
+    }
+    const onChange = (on) => {
+      old.visible = !on;
+      if (without) samples[part.parent] = on ? withMount : without;
+      if (wristInset) setWristView(wristViewOn);
+    };
+    return { part, group, solid, on: true, pending: false, onChange };
+  }
   for (const [name, part] of Object.entries(model.fitted || {})) {
     if (!has(name) || !links[part.parent]) continue;
+    if (part.mesh) {
+      const f = fitMesh(part);
+      if (f) { fitted[name] = f; f.onChange(true); }
+      continue;
+    }
     const group = new THREE.Group();
     group.position.fromArray(part.xyz);
     group.rotation.z = part.yaw;
@@ -2525,6 +2612,7 @@ async function main() {
     }
     f.on = on && !f.pending;
     f.group.visible = f.on;
+    if (f.onChange) f.onChange(f.on);
     fitLimits();
     for (const b of $$(`button[data-fitted="${name}"]`)) b.setAttribute('aria-pressed', String(on));
     for (const el of $$(`.rng.fit[data-fitted="${name}"]`)) el.classList.toggle('off', !on);
@@ -3340,6 +3428,101 @@ async function main() {
     return INLINE ? { x: w - iw - 10, y: h - ih - 10, w: iw, h: ih }
                   : { x: Math.round((w - iw) / 2), y: h - ih - 64, w: iw, h: ih };
   }
+
+  // The wrist camera's picture: an inset like the overhead camera's, which
+  // the person can move and size the same way, kept apart (KEY). By
+  // default to the right of the overhead's, or under it where there is no
+  // room. Only with the mount on: taken off, there is no camera.
+  const wristButton = $('[data-wrist-view]');
+  if (wristCam) {
+    const KEY = '3vn-lab:inset-wrist';
+    let at = null;
+    try {
+      const got = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (got && [got.x, got.y, got.w].every(Number.isFinite)) at = got;
+    } catch (e) { at = null; }
+    const label = document.createElement('div');
+    label.className = 'cam-label movable';
+    label.setAttribute('aria-hidden', 'true');
+    label.textContent = 'wrist camera';
+    label.title = 'Drag to move the wrist camera\'s picture; drag its corner to size it; double-click to put it back';
+    const corner = document.createElement('div');
+    corner.className = 'cam-size';
+    label.appendChild(corner);
+    host.parentElement.appendChild(label);
+    const box = () => {
+      const w = host.clientWidth;
+      const h = host.clientHeight;
+      if (at && !phone()) {
+        const iw = Math.round(Math.min(Math.max(INSET_MIN, at.w), Math.max(INSET_MIN, w - 8, 0), 720));
+        const ih = Math.round((iw * 3) / 4);
+        const left = Math.round(Math.min(Math.max(0, at.x), Math.max(0, w - iw)));
+        const topY = Math.round(Math.min(Math.max(0, at.y), Math.max(0, h - ih)));
+        return { x: left, y: h - topY - ih, w: iw, h: ih };
+      }
+      const top = insetBox();
+      const right = top.x + top.w + 8;
+      return right + top.w <= w - 8 ? { ...top, x: right } : { ...top, y: Math.max(0, top.y - top.h - 8) };
+    };
+    label.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || phone()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const sizing = e.target === corner;
+      const b = box();
+      const start = { x: b.x, y: host.clientHeight - b.y - b.h, w: b.w };
+      const x0 = e.clientX;
+      const y0 = e.clientY;
+      document.body.classList.add(sizing ? 'resizing-se' : 'moving');
+      const follow = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        const dx = ev.clientX - x0;
+        const dy = ev.clientY - y0;
+        at = sizing ? { ...start, w: Math.max(INSET_MIN, start.w + Math.max(dx, (dy * 4) / 3)) }
+          : { ...start, x: start.x + dx, y: start.y + dy };
+        const fit = box();
+        at = { x: fit.x, y: host.clientHeight - fit.y - fit.h, w: fit.w };
+        dirty = true;
+      };
+      const up = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        window.removeEventListener('pointermove', follow);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
+        document.body.classList.remove('resizing-se', 'moving');
+        if (at) { try { localStorage.setItem(KEY, JSON.stringify(at)); } catch (err) { /* off */ } }
+      };
+      window.addEventListener('pointermove', follow);
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+    });
+    label.addEventListener('dblclick', () => {
+      at = null;
+      try { localStorage.removeItem(KEY); } catch (e) { /* off */ }
+      dirty = true;
+    });
+    wristInset = { label, box, camera: wristCam };
+  }
+  // Shown: asked for, and the mount (so the camera) on the arm.
+  const wristMounted = () => Object.values(fitted).some((f) => f.on && f.part.camera);
+  function setWristView(on) {
+    wristViewOn = on;
+    const shown = !!wristInset && on && wristMounted();
+    if (wristInset) wristInset.label.hidden = !shown;
+    if (wristButton) {
+      wristButton.setAttribute('aria-pressed', String(shown));
+      wristButton.disabled = !wristMounted();
+      wristButton.title = wristMounted() ? 'The wrist camera\'s picture' : 'Put the wrist camera mount on first';
+    }
+    dirty = true;
+  }
+  if (wristButton) {
+    if (!wristInset) wristButton.hidden = true;
+    else wristButton.addEventListener('click', () => setWristView(!wristViewOn));
+  }
+  // On the Lab page with the mount on, the picture starts shown: it is
+  // what the mount is for.
+  setWristView(!!wristInset);
 
   // Record and replay: one recorder. It always keeps the arm's setpoints,
   // sampled as they happen, for Replay and the Inspector's Dataset view.
@@ -5457,6 +5640,25 @@ async function main() {
           Object.assign(cameraLabel.style, { left: `${b.x}px`, bottom: `${b.y}px`,
                                              width: `${b.w}px`, height: `${b.h}px` });
         }
+      }
+      if (wristInset && !wristInset.label.hidden) {
+        // The wrist camera's picture, drawn the same way: what a policy
+        // trained on the real wrist camera would see from here.
+        const box = wristInset.box();
+        renderer.setScissorTest(true);
+        renderer.setScissor(box.x, box.y, box.w, box.h);
+        renderer.setViewport(box.x, box.y, box.w, box.h);
+        renderer.setClearColor(scene.fog ? scene.fog.color : 0x000000, 1);
+        renderer.clear();
+        const glassOn = reachMesh && reachMesh.visible;
+        if (glassOn) reachMesh.visible = false;
+        renderer.render(scene, wristInset.camera);
+        if (glassOn) reachMesh.visible = true;
+        renderer.setClearColor(0x000000, 0);
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, host.clientWidth, host.clientHeight);
+        Object.assign(wristInset.label.style, { left: `${box.x}px`, bottom: `${box.y}px`,
+                                                width: `${box.w}px`, height: `${box.h}px` });
       }
       dirty = false;
     }
