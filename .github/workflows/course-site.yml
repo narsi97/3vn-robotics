@@ -99,6 +99,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/docker-hub-mirror
 
       # Every lesson's YAML parses, and every Make target a lesson names exists.
       - name: make course-check

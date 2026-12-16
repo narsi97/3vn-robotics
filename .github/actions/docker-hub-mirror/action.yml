@@ -1,0 +1,28 @@
+name: Pull Docker Hub images through a mirror
+description: >-
+  Points this runner's Docker daemon at Google's Docker Hub mirror
+  (mirror.gcr.io), so `docker pull`, `docker run` and `docker build` stop
+  failing on Docker Hub's rate limit. The daemon falls back to Docker Hub
+  for an image the mirror does not have. BuildKit (setup-buildx-action)
+  needs the same mirror in its own config: see `buildkitd-config-inline`
+  where it is used.
+
+# Why: GitHub's hosted runners share IP addresses, and Docker Hub limits
+# pulls per address. On 2026-12-16 every Docker job on PR #55 failed in
+# its first seconds with "429 Too Many Requests" from auth.docker.io,
+# pulling python:3.12-alpine and moby/buildkit, with no change to either.
+
+runs:
+  using: composite
+  steps:
+    - name: Use mirror.gcr.io for Docker Hub
+      shell: bash
+      run: |
+        set -euo pipefail
+        conf=/etc/docker/daemon.json
+        current=$(sudo cat "$conf" 2>/dev/null || echo '{}')
+        echo "$current" | jq '."registry-mirrors" = ((."registry-mirrors" // []) + ["https://mirror.gcr.io"] | unique)' \
+          | sudo tee "$conf" > /dev/null
+        sudo systemctl restart docker
+        for _ in $(seq 30); do docker info > /dev/null 2>&1 && break; sleep 1; done
+        docker info --format 'registry mirrors: {{.RegistryConfig.Mirrors}}'
