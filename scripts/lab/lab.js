@@ -3832,7 +3832,8 @@ async function main() {
   //   3. Arm: type MOVE, a word not a checkbox, as the deploy gate does.
   //      The first goal is where the arm already is. Then the arm follows
   //      the sim, slowly: every goal is clamped to the URDF's limits and
-  //      to SLOW rad/s, whatever the sim does.
+  //      to the speed chosen in the panel (0.5 rad/s until changed, and again after a hold),
+  //      whatever the sim does.
   //   4. Hold: Esc, the Hold button, leaving the tab, or a servo that
   //      falls behind its goal (blocked, or turning the wrong way) stops
   //      following and holds where the arm is, torque on. Releasing the
@@ -3843,7 +3844,13 @@ async function main() {
   let leaderLive = false;
   const armBody = $('#arm-body');
   if (armBody) {
-    const SLOW = 0.5;          // rad/s: the first motions are small and slow
+    // rad/s a joint: the fastest a goal may move. 0.5 is what the real arm
+    // first moved at, and every arming starts there; 1.0 and 1.5 are for
+    // driving it once it is known to behave. The derated servo does about
+    // 1.7 (the profile's limit_derate), so 1.5 is the top. A hold puts it
+    // back to 0.5, and an episode keeps the speed it was recorded at.
+    const SPEEDS = [0.5, 1.0, 1.5];
+    let armSpeed = SPEEDS[0];
     const BEHIND = 0.25;       // rad between goal and arm before it is a fault ...
     const BEHIND_FOR = 600;    // ... for this long, in ms
     // A jaw that stops short while closing has closed on something: a
@@ -3914,6 +3921,14 @@ async function main() {
     const gainJoints = named.filter((n) => Number.isInteger(model.servos[n].p_gain));
     const profileGains = () => Object.fromEntries(gainJoints.map((n) => [n, model.servos[n].p_gain]));
     const profileP = [...new Set(gainJoints.map((n) => model.servos[n].p_gain))];
+    // The joints the profile leaves at the servo's own P (LeRobot's 16), and
+    // that the Drive step may raise to the factory's 32 for faster driving:
+    // at 16 a joint trails its goal further the faster the goal moves. Not
+    // the jaw: it squeezes, and its squeeze is tuned at the P it has.
+    const P_CHOICES = [16, 32];
+    const otherJoints = named.filter((n) => !gainJoints.includes(n) && n !== GRIP);
+    let connectGains = {};     // P each servo held when connected: put back on disconnect
+    let otherP = null;         // the P chosen for otherJoints, or null: left alone
     const per = (2 * Math.PI) / model.counts_per_turn;
     let bus = null;
     let armed = false;
@@ -3973,7 +3988,7 @@ async function main() {
     // Joints the calibration in use reads outside where they may be sent.
     // Arming starts from where the arm is, clamped into its limits, so a
     // joint read outside them would be driven to the limit at once, faster
-    // than SLOW: what numbers from another arm (a horn a tooth round) or a
+    // than the speed cap: what numbers from another arm (a horn a tooth round) or a
     // wrong zero look like. REACH_SLACK covers a jaw squeezed a little past
     // closed, which upstream's -10 degrees of slack allows for.
     const REACH_SLACK = 0.05;   // rad
@@ -4024,12 +4039,16 @@ async function main() {
       'profile, never in code: these lines replace the <code>joints:</code> block\'s.</p>' +
       '<pre class="code" id="arm-yaml"></pre></details>' +
       '<p class="arm-step">2 · Drive</p>' +
-      '<p class="sub">The arm then follows the sim, at most ' + SLOW + ' rad/s a joint, inside the URDF\'s limits. ' +
+      '<p class="sub">The arm then follows the sim, at most the speed below a joint, inside the URDF\'s limits. ' +
       'Nothing here stops it hitting the bench, or you. Clear the space around it, keep a hand on the ' +
       'power switch, and type <b>MOVE</b> to arm.</p>' +
       '<div class="arm-buttons"><input id="arm-word" aria-label="Type MOVE to arm" autocomplete="off" ' +
       'spellcheck="false" placeholder="MOVE" maxlength="8"><button class="chip" id="arm-arm" disabled>Arm</button>' +
-      '<button class="chip arm-hold" id="arm-hold" disabled>Hold (Esc)</button></div>' +
+      '<button class="chip arm-hold" id="arm-hold" disabled>Hold (Esc)</button>' +
+      '<label class="sub">Speed <select id="arm-speed" aria-label="Fastest a joint moves">' +
+      SPEEDS.map((v) => `<option value="${v}">${v.toFixed(1)} rad/s</option>`).join('') +
+      '</select></label>' +
+      '</div>' +
       '<p class="sub" id="arm-why"></p>' +
       '<div class="arm-buttons"><button class="chip" id="arm-release" disabled>Release torque</button></div>' +
       (gainJoints.length
@@ -4042,6 +4061,15 @@ async function main() {
           `<button class="chip" id="arm-p-low" disabled>P ${LEROBOT_P} (LeRobot's)</button>` +
           `<button class="chip" id="arm-p-profile" disabled>P ${profileP.join('/')} (the profile's)</button></div>` +
           '<p class="sub" id="arm-gain"></p>'
+        : '') +
+      (otherJoints.length
+        ? '<p class="sub">The profile leaves ' + otherJoints.map(escHTML).join(', ') + ' at the servos\' own P. ' +
+          'Driving faster, 32 keeps them closer to their goals: watch <b>load</b> and <b>°C</b>, and go back if a joint buzzes.</p>' +
+          '<div class="arm-buttons"><label class="sub">P on ' + otherJoints.map(escHTML).join(', ') +
+          ' <select id="arm-p-other" aria-label="Position gain on the joints the profile leaves alone">' +
+          '<option value="">as the servos are</option>' +
+          P_CHOICES.map((v) => `<option value="${v}">${v}${v === LEROBOT_P ? ' (LeRobot\'s)' : ' (factory)'}</option>`).join('') +
+          '</select></label></div>'
         : '') +
       '<p class="sub">Recording episodes is in the Record panel (the tool bar\'s Dataset).</p>';
     const live = document.createElement('div');
@@ -4101,6 +4129,14 @@ async function main() {
         const off = !connected || arming || gainBusy || !R;
         el('arm-p-low').disabled = off;
         el('arm-p-profile').disabled = off;
+      }
+      if (otherJoints.length) {
+        // Not while recording: an episode keeps one P, saved in its episode.json.
+        const pick = el('arm-p-other');
+        pick.disabled = !connected || arming || gainBusy || !R || !!rec;
+        if (!gainBusy) pick.value = otherP === null ? '' : String(otherP);
+      }
+      if (gainJoints.length) {
         const now = gainJoints.map((n) => `${n} ${Number.isInteger(gains[n]) ? gains[n] : '?'}`).join(', ');
         el('arm-gain').textContent = connected ? `P now: ${now}.` : '';
       }
@@ -4228,8 +4264,42 @@ async function main() {
       }
       return null;
     }
-    // The learner's P back to the profile's, if they changed it.
+    // P on the pan and wrist joints, chosen in the Drive step: RAM only, as
+    // every gain here, and put back as the servos held it on disconnect.
+    async function chooseOtherP(p) {
+      if (!bus || !R || arming || gainBusy || rec) return;
+      gainBusy = true;
+      paint();
+      try {
+        const want = Object.fromEntries(otherJoints.map((n) =>
+          [n, p === null ? connectGains[n] : p]).filter(([, v]) => Number.isInteger(v)));
+        const why = await setGains(want);
+        if (!why) otherP = p;
+        show(why ? `P not changed: ${why}.`
+          : p === null ? `P on ${otherJoints.join(', ')} back to what the servos held.`
+            : `P ${p} on ${otherJoints.join(', ')}, until power-off or disconnect.`);
+      } catch (e) {
+        show(`P not changed: ${e.message || e}.`);
+      } finally {
+        gainBusy = false;
+        paint();
+      }
+    }
+    if (otherJoints.length) {
+      el('arm-p-other').addEventListener('change', (e) =>
+        chooseOtherP(e.target.value === '' ? null : Number(e.target.value)));
+    }
+    // The learner's P back to the profile's, if they changed it, and the
+    // pan and wrist joints' back to what the servos held.
     async function gainsBack() {
+      if (bus && R && otherP !== null) {
+        otherP = null;
+        try {
+          const why = await setGains(Object.fromEntries(otherJoints.map((n) => [n, connectGains[n]])
+            .filter(([, v]) => Number.isInteger(v))));
+          if (why) say(`real arm: pan and wrist gain not put back: ${why}`);
+        } catch (e) { /* the bus is going: power-off puts the servo's own back */ }
+      }
       if (!bus || !R || !learnerP) return;
       learnerP = false;
       try {
@@ -4283,9 +4353,10 @@ async function main() {
       'autocomplete="off" maxlength="120"></label></div>' +
       '<div class="arm-buttons rec-fields"><label class="sub">Front <select id="rec-front"></select></label>' +
       '<label class="sub">Wrist <select id="rec-wrist"><option value="">none</option></select></label>' +
-      '<button class="chip" id="rec-cams">Start cameras</button></div>' +
-      '<div class="rec-views"><video id="rec-front-view" muted playsinline hidden></video>' +
-      '<video id="rec-wrist-view" muted playsinline hidden></video></div>' +
+      '<button class="chip" id="rec-cams">Start cameras</button>' +
+      '<button class="chip" id="rec-cams-off" hidden>Stop cameras</button></div>' +
+      '<div class="rec-views"><video id="rec-front-view" muted playsinline hidden title="front"></video>' +
+      '<video id="rec-wrist-view" muted playsinline hidden title="wrist"></video></div>' +
       '<div class="arm-buttons"><button class="chip" id="rec-go" disabled>Record (✕)</button>' +
       '<button class="chip" id="rec-drop" disabled>Throw the last away</button></div>' +
       '<p class="sub" id="rec-state" role="status"></p>';
@@ -4309,6 +4380,12 @@ async function main() {
       go.title = recording ? '' : !armed ? 'Unarmed: the sim\'s motion, kept in this page'
         : !recDir ? 'Choose a folder first' : !recCams.front ? 'Start the cameras first' : '';
       rel('rec-drop').disabled = !recLast || !!rec || recSaving;
+      const camsOn = !!recCams.front;
+      rel('rec-cams').textContent = camsOn ? 'Restart cameras' : 'Start cameras';
+      rel('rec-cams-off').hidden = !camsOn;
+      for (const id of ['rec-cams', 'rec-cams-off', 'rec-front', 'rec-wrist']) rel(id).disabled = !!rec || recSaving;
+      // An episode is recorded at one speed: it is in its episode.json.
+      el('arm-speed').disabled = !!rec;
       rel('rec-where').textContent = recDir ? `writing to ${recDir.name}/${recName() || '…'}` : '';
       if (rec) {
         const t = (performance.now() - rec.start) / 1000;
@@ -4327,16 +4404,31 @@ async function main() {
     async function listCams() {
       const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
       for (const [id, none] of [['rec-front', false], ['rec-wrist', true]]) {
-        const pick = el(id);
+        const pick = rel(id);
         const was = pick.value;
         pick.innerHTML = (none ? '<option value="">none</option>' : '') + all.map((d, k) =>
           `<option value="${escHTML(d.deviceId)}">${escHTML(d.label || `camera ${k + 1}`)}</option>`).join('');
-        if ([...pick.options].some((o) => o.value === was)) pick.value = was;
+        const saved = localStorage.getItem(`lab.${id}`);
+        const has = (v) => v !== null && [...pick.options].some((o) => o.value === v);
+        if (has(was) && was) pick.value = was;
+        else if (has(saved)) pick.value = saved;
+      }
+      // Two named cameras and no wrist chosen yet: the wrist is the other one.
+      const front = rel('rec-front'), wrist = rel('rec-wrist');
+      if (!wrist.value && localStorage.getItem('lab.rec-wrist') === null && all.length === 2 && all.every((d) => d.label)) {
+        wrist.value = all.find((d) => d.deviceId !== front.value).deviceId;
       }
     }
-    async function startCams() {
+    function stopCams(why) {
       for (const c of Object.values(recCams)) for (const t of c.stream.getTracks()) t.stop();
       for (const k of Object.keys(recCams)) delete recCams[k];
+      for (const cam of ['front', 'wrist']) { const v = rel(`rec-${cam}-view`); v.srcObject = null; v.hidden = true; }
+      if (why) recShow(why);
+      paint();
+    }
+    async function startCams() {
+      if (rec) return;               // a running episode keeps its cameras
+      stopCams();
       const want = { front: rel('rec-front').value, wrist: rel('rec-wrist').value };
       try {
         for (const cam of ['front', 'wrist']) {
@@ -4345,7 +4437,7 @@ async function main() {
             audio: false,
             video: { ...(want[cam] ? { deviceId: { exact: want[cam] } } : {}), width: { ideal: 640 }, height: { ideal: 480 } },
           });
-          const video = el(`rec-${cam}-view`);
+          const video = rel(`rec-${cam}-view`);
           video.srcObject = stream;
           video.hidden = false;
           await video.play().catch(() => {});
@@ -4353,14 +4445,24 @@ async function main() {
           canvas.width = REC.width;
           canvas.height = REC.height;
           recCams[cam] = { stream, video, canvas, ctx: canvas.getContext('2d') };
+          const track = stream.getVideoTracks()[0];
+          if (track) track.addEventListener('ended', () => {
+            if (recCams[cam] && recCams[cam].stream === stream) stopCams(`The ${cam} camera went away (unplugged?). Start the cameras again.`);
+          });
         }
         rel('rec-wrist-view').hidden = !recCams.wrist;
         await listCams();
         const label = (cam) => recCams[cam].stream.getVideoTracks()[0].label || cam;
-        recShow(`Cameras on: front ${label('front')}` + (recCams.wrist ? `, wrist ${label('wrist')}` : ', no wrist camera') +
+        const size = (cam) => { const t = recCams[cam].stream.getVideoTracks()[0].getSettings(); return `${t.width}x${t.height}`; };
+        recShow(`Cameras on: front ${label('front')} (${size('front')})` +
+             (recCams.wrist ? `, wrist ${label('wrist')} (${size('wrist')})`
+               : want.wrist && want.wrist === want.front ? ', no wrist camera: it was the same as the front one' : ', no wrist camera') +
              '. A dataset keeps the cameras it starts with.');
       } catch (e) {
-        recShow(`The cameras did not start: ${e.message || e}.`);
+        stopCams();
+        recShow(e && e.name === 'NotReadableError'
+          ? 'A camera is there but would not start: another app or the Webcam panel may be holding it.'
+          : `The cameras did not start: ${e.message || e}.`);
       }
       paint();
     }
@@ -4376,11 +4478,42 @@ async function main() {
       // which moves on when a sample is late.
       rec = { start: performance.now(), t0: performance.now(), k: 0, rows: [], gaps: 0, timer: null,
               cams: Object.keys(recCams), frames: Object.fromEntries(Object.keys(recCams).map((c) => [c, []])),
-              by: padIndex !== null ? 'controller' : 'keys' };
+              by: padIndex !== null ? 'controller' : 'keys', speed: armSpeed };
       rumble(0.2, 0.6, 120);
       say('recording an episode');
       recTick();
       return null;
+    }
+    // One picture from a camera as a JPEG Blob (null if none came). The
+    // encoding runs in capture.js, a worker: on this thread, two cameras
+    // at 30 a second took about a third of the real arm's cycles, and the
+    // arm followed the controller in steps. Only the shrink to the
+    // episode's size happens here, and createImageBitmap does that off
+    // the thread too. A browser without OffscreenCanvas encodes here.
+    let capture = null;
+    const pending = new Map();
+    let grabs = 0;
+    function grab(cam) {
+      const c = recCams[cam];
+      if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') {
+        c.ctx.drawImage(c.video, 0, 0, REC.width, REC.height);
+        return new Promise((done) => c.canvas.toBlob(done, 'image/jpeg', 0.9));
+      }
+      if (!capture) {
+        capture = new Worker(`./capture.js${V}`, { type: 'module' });
+        capture.onmessage = ({ data }) => {
+          const done = pending.get(data.n);
+          pending.delete(data.n);
+          if (done) done(data.blob || null);
+        };
+      }
+      const n = grabs++;
+      return new Promise((done) => {
+        pending.set(n, done);
+        createImageBitmap(c.video, { resizeWidth: REC.width, resizeHeight: REC.height, resizeQuality: 'medium' })
+          .then((bitmap) => capture.postMessage({ cam, n, bitmap, width: REC.width, height: REC.height, quality: 0.9 }, [bitmap]))
+          .catch(() => { pending.delete(n); done(null); });
+      });
     }
     function recTick() {
       const r = rec;
@@ -4392,11 +4525,7 @@ async function main() {
       const goal = ids.map((id) => (lastGoals ? lastGoals[id] : undefined));
       if (state.every(Number.isFinite) && goal.every(Number.isFinite)) {
         r.rows.push([t, ...state, ...goal]);
-        for (const cam of r.cams) {
-          const c = recCams[cam];
-          c.ctx.drawImage(c.video, 0, 0, REC.width, REC.height);
-          r.frames[cam].push(new Promise((done) => c.canvas.toBlob(done, 'image/jpeg', 0.9)));
-        }
+        for (const cam of r.cams) r.frames[cam].push(grab(cam));
       } else {
         r.gaps += 1;
       }
@@ -4437,7 +4566,11 @@ async function main() {
         // writes, and with a file per picture it saved 90 pictures a minute.
         const frameBytes = {};
         for (const cam of r.cams) {
+          // A picture that did not come (the camera between frames) is
+          // the one before it again, so every sample keeps a picture.
           const blobs = await Promise.all(r.frames[cam]);
+          for (let k = 0; k < blobs.length; k++) if (!blobs[k]) blobs[k] = blobs[k - 1] || blobs.find(Boolean);
+          if (!blobs.every(Boolean)) throw new Error(`no picture came from the ${cam} camera`);
           frameBytes[cam] = blobs.map((b) => b.size);
           await writeFile(ep, `${cam}.jpgs`, new Blob(blobs, { type: 'application/octet-stream' }));
         }
@@ -4450,6 +4583,8 @@ async function main() {
           width: REC.width, height: REC.height, joints: named, ids, cameras: r.cams,
           samples: rows.length, seconds: Number(seconds.toFixed(3)), gaps: r.gaps, frame_bytes: frameBytes,
           recorded: new Date().toISOString(), driven_by: r.by,
+          // The fastest a goal could move while this was recorded, rad/s a joint.
+          max_speed: r.speed,
           columns: 't in seconds, then each joint\'s present position and the goal this page sent it, in servo counts',
           p_gain: Object.fromEntries(named.map((n) => [n, Number.isInteger(gains[n]) ? gains[n] : null])),
         }, null, 2) + '\n');
@@ -4477,6 +4612,12 @@ async function main() {
       paint();
     });
     rel('rec-cams').addEventListener('click', startCams);
+    rel('rec-cams-off').addEventListener('click', () => stopCams('Cameras off.'));
+    for (const id of ['rec-front', 'rec-wrist']) rel(id).addEventListener('change', () => {
+      localStorage.setItem(`lab.${id}`, rel(id).value);
+      if (recCams.front) startCams();  // on already: switch to the new pick
+    });
+    window.addEventListener('pagehide', () => stopCams());
     rel('rec-name').addEventListener('input', paint);
     rel('rec-task').addEventListener('input', paint);
     rel('rec-go').addEventListener('click', recToggle);
@@ -4492,14 +4633,44 @@ async function main() {
       }
       paint();
     });
-    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) listCams().catch(() => {});
+    // Until the page has been allowed a camera once, the browser lists at
+    // most one camera, with no name, so a second (wrist) camera cannot be
+    // picked. Opening a menu asks once, then lists every camera by name;
+    // a camera plugged in later appears by itself.
+    async function unlockCams() {
+      const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      if (all.length && all.every((d) => d.label)) return;
+      const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+      for (const t of s.getTracks()) t.stop();
+      await listCams();
+    }
+    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+      listCams().catch(() => {});
+      for (const id of ['rec-front', 'rec-wrist']) {
+        rel(id).addEventListener('pointerdown', () => { unlockCams().catch(() => {}); });
+        rel(id).addEventListener('focus', () => { unlockCams().catch(() => {}); });
+      }
+      if (navigator.mediaDevices.addEventListener) {
+        navigator.mediaDevices.addEventListener('devicechange', () => { listCams().catch(() => {}); });
+      }
+    }
     padHooks.hold = (why) => hold(why);
     realRec.start = recStart;
     realRec.stop = recStop;
     realRec.running = () => !!rec;
     realRec.armed = () => armed;
     realRec.paint = () => paint();
-    padHooks.speed = () => (armed ? SLOW : Infinity);
+    padHooks.speed = () => (armed ? armSpeed : Infinity);
+    const speedPick = el('arm-speed');
+    function setSpeed(v, why) {
+      armSpeed = SPEEDS.includes(v) ? v : SPEEDS[0];
+      speedPick.value = String(armSpeed);
+      if (why !== undefined) say(`real arm speed ${armSpeed} rad/s${why}`);
+    }
+    speedPick.addEventListener('change', () => {
+      setSpeed(Number(speedPick.value), '');
+      if (armed) show(`The arm follows the sim at up to ${armSpeed} rad/s. Esc holds.`);
+    });
 
     // Stop following, and hold where the arm is now: torque stays on.
     async function hold(why) {
@@ -4508,6 +4679,7 @@ async function main() {
       armed = false;
       sent = null;
       lastGoals = null;
+      if (armSpeed !== SPEEDS[0]) setSpeed(SPEEDS[0], ': back to the first speed after a hold');
       const dropped = rec ? ' The episode being recorded was thrown away.' : '';
       if (rec) recEnd(`the arm was held (${why})`);
       try {
@@ -4564,7 +4736,7 @@ async function main() {
             capped.add(n);
             say(`real ${n} stops at ${fmt(want, 2)} rad: its servo's encoder ends there with this zero`);
           }
-          sent[n] += clamp(want - sent[n], -SLOW * dt, SLOW * dt);
+          sent[n] += clamp(want - sent[n], -armSpeed * dt, armSpeed * dt);
           const at = toRad(n, counts[model.servos[n].id]);
           // The jaw closed on something: hold it there, squeezing.
           // Free, the jaw keeps within a few hundredths of its goal, so this
@@ -4628,6 +4800,8 @@ async function main() {
         learnerP = false;
         // What the servos hold now: another tool (LeRobot) may have changed it.
         for (const n of named) gains[n] = await bus.readValue(model.servos[n].id, R.pGain);
+        connectGains = { ...gains };
+        otherP = null;
         show(`Connected at ${model.bus.baud} baud. Read only: ` +
              (leaderLive ? 'the sim follows the leader arm' : 'the sim follows the arm') + ', nothing is written.');
         paint();
@@ -4752,7 +4926,7 @@ async function main() {
       // measured from.
       supplyAtArm = Number.isFinite(lowest(lastStates)) ? lowest(lastStates) : null;
       armed = true;
-      show(`Armed: the arm follows the sim at up to ${SLOW} rad/s. Esc holds.`);
+      show(`Armed: the arm follows the sim at up to ${armSpeed} rad/s. Esc holds.`);
       say('real arm armed');
       paint();
     });

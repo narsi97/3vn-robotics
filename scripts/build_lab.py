@@ -56,6 +56,8 @@ THREE = 'vendor/three'
 LAB_JS = 'scripts/lab/lab.js'
 # The real arm over Web Serial: loaded by lab.js only when it is opened.
 LAB_SERIAL = 'scripts/lab/serial.js'
+# The recorder's picture encoder, a worker: off the real arm's thread.
+LAB_CAPTURE = 'scripts/lab/capture.js'
 THREE_FILES = ('three.module.min.js', 'OrbitControls.js')
 #: three.js's MIT licence, fetched and pinned with it. MIT's one condition
 #: is that the permission notice travels with every copy, and neither
@@ -2781,6 +2783,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
     shutil.copy(root / APACHE_LICENSE, meshes / 'LICENSE')
     shutil.copy(root / LAB_JS, lab / 'lab.js')
     shutil.copy(root / LAB_SERIAL, lab / 'serial.js')
+    shutil.copy(root / LAB_CAPTURE, lab / 'capture.js')
 
     write(lab_body(meta, model, tasks, esc, inline, built=True, flow_href=flow_href), True)
     return (f'lab: {len(packed)} meshes, {triangles:,} triangles, '
