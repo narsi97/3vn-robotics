@@ -46,7 +46,8 @@ VERBOSE = bool(os.environ.get('VERBOSE'))
 COUNT = 2 * math.pi / 4096
 NAMES = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper']
 ID = {n: i for i, n in enumerate(NAMES, 1)}
-#: The real arm folded at its rest, limp (2026-12-09); roll and jaw at their zeros.
+#: The real arm folded at its rest, limp (2026-12-09); the jaw at its zero, the roll at
+#: count 2089, its zero until 2026-12-16 (+86.5 deg through the measured 1105).
 REST = {1: 1966, 2: 885, 3: 2904, 4: 3014, 5: 2089, 6: 2046}
 
 # The harness's own reading of the profile and the URDF: the physics below
@@ -435,7 +436,11 @@ class Bench:
     SIZE = (0.050, 0.025)      # m: the part's long side (along x) and short side
     HEIGHT = 0.012             # m
     PINCH_Z = 0.008            # m: the middle of the pinch, where a hand holds the jaws
-    CLOSING = math.pi / 2      # the jaws close along y, across the part's short side
+    # The jaws close along y, across the part's short side, the fixed jaw on
+    # the -y side: through the wrist roll's measured zero (1105, 2026-12-16)
+    # the roll cannot put it on the +y side at the spots in +y (it would be
+    # at the servo's own end), and teach wants one side for every spot.
+    CLOSING = -math.pi / 2
     GRIP = 0.25                # rad: where the jaw stops, closed on the part
     JAW_OPEN = 1.2             # rad: how far the hand opens the jaw around it
     TABLE, PART, ARM = 24, 232, 214
@@ -821,8 +826,8 @@ class Port(unittest.TestCase):
         self.assertEqual(rig.opened, [], 'the port was opened anyway')
 
 
-def synthetic_teach(arm, spots, place_xy, grasp_z=0.008, closing=math.pi / 2):
-    """A teach record as mode_teach writes it, from held poses the IK makes."""
+def synthetic_teach(arm, spots, place_xy, grasp_z=0.008, closing=Bench.CLOSING):
+    """A teach record as mode_teach writes it, from held poses the IK makes (jaws as Bench's)."""
     record = {'homography_pixel_to_xy': [[1e-3, 0, 0], [0, 1e-3, 0], [0, 0, 1]],  # pixel = mm
               'jaw_deg': math.degrees(closing), 'grasp_z': grasp_z, 'spots': [],
               'camera': {'index': 0}, 'rest_joints': arm.positions(),
@@ -910,6 +915,7 @@ class EndToEnd(unittest.TestCase):
             bench.spot = k
             bench.fold(rig)
             bench.part = spots[k - 1]
+            log['holds'] = 0
             return ''
 
         def outline(_prompt):
@@ -919,6 +925,13 @@ class EndToEnd(unittest.TestCase):
             return ''
 
         def hold_spot(_prompt):
+            # Teach asks again for a hold it turns down, and this hand holds
+            # the same way every time: give up rather than ask forever.
+            log['holds'] = log.get('holds', 0) + 1
+            if log['holds'] > 3:
+                said = [s.strip() for s in rig.said if 'Not that one' in s]
+                raise AssertionError(f'teach turned down every hold of spot {bench.spot}: '
+                                     f'{said[-1] if said else "?"}')
             bench.hold(rig, spots[bench.spot - 1], bench.PINCH_Z)
             return ''
 

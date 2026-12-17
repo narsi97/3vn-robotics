@@ -29,6 +29,14 @@ const HERE = new URL('./', import.meta.url);
 // else in lab/ is fetched with it too, so a cached week-old copy of any
 // one file is never mixed with a new page.
 const V = new URL(import.meta.url).search;
+// Every control that cannot be used yet says why, in one way: greyed (the
+// stylesheet's :disabled) and its tooltip starting "Locked:". `why` is the
+// reason or falsy; `ok` is the tooltip when it can be used.
+function gate(node, why, ok = '') {
+  if (!node) return;
+  node.disabled = !!why;
+  node.title = why ? `Locked: ${why}` : ok;
+}
 const lab = $('#lab');
 lab.classList.add('js');
 // The front page: a card per stage under the simulation, each swapping in
@@ -329,6 +337,9 @@ async function main() {
   let framesOn = false;
   let game = false;
   let cardShown = true;
+  // The floor card shows the controller's map instead of the keys while a
+  // controller is the last thing used; it shows outside game mode too.
+  let padCard = false;
   const framesShown = () => has('frames') && (game ? cardShown : framesOn);
   function showFrames() {
     for (const f of frames) f.visible = framesShown();
@@ -433,8 +444,98 @@ async function main() {
   // Added after the view is framed, so the frame stays the arm's.
   const fullRange = Object.fromEntries(Object.keys(J).map((n) => [n, [J[n].lower, J[n].upper]]));
   const fitted = {};
+  // A fitted part that is a mesh in place of one of the description's:
+  // the wrist camera mount, upstream's one-piece replacement for the
+  // gripper's body. Drawn where the mesh it replaces is (build_lab.py
+  // checked the two share a frame), with the camera board on its plate,
+  // and the camera itself (wristCam) looking out of the lens. On, the
+  // replaced mesh is hidden and the bench feels the mount instead.
+  let wristCam = null;
+  let wristInset = null;     // its picture in the view: set up with the overhead's, below
+  let wristViewOn = false;
+  function fitMesh(part) {
+    const link = links[part.parent];
+    const old = linkMeshes[part.parent].find((m) => m.geometry === geometries[part.replaces]);
+    const geometry = geometries[part.mesh];
+    if (!old || !geometry) return null;
+    const group = new THREE.Group();
+    // Grey, as the clamp is: a part fitted to the arm, not one of its own.
+    const solid = new THREE.MeshStandardMaterial({ color: 0x8b94a3, roughness: 0.7, metalness: 0 });
+    const mount = new THREE.Mesh(geometry, solid);
+    mount.position.copy(old.position);
+    mount.quaternion.copy(old.quaternion);
+    mount.scale.setScalar(part.scale);
+    mount.castShadow = mount.receiveShadow = true;
+    group.add(mount);
+    // The mount's own frame, in metres: where the board and the camera go.
+    const rig = new THREE.Group();
+    rig.position.copy(old.position);
+    rig.quaternion.copy(old.quaternion);
+    group.add(rig);
+    link.add(group);
+    const cam = part.camera;
+    if (cam) {
+      const look = new THREE.Vector3().fromArray(cam.look).normalize();
+      const at = new THREE.Vector3().fromArray(cam.xyz);
+      // The board (32 x 32 x 1.6 mm) on the plate, and its lens up to
+      // where the camera sees from: drawn so the arm looks like the real
+      // one, behind the camera's near plane so its picture is clear.
+      const up = new THREE.Vector3().fromArray(cam.up);
+      const back = look.clone().negate();
+      const y = up.clone().addScaledVector(back, -up.dot(back)).normalize();
+      const x = new THREE.Vector3().crossVectors(y, back);
+      const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, back));
+      const dark = new THREE.MeshStandardMaterial({ color: 0x1f2a24, roughness: 0.5, metalness: 0.1 });
+      const board = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.0016), dark);
+      board.position.copy(at).addScaledVector(look, -0.0092);
+      board.quaternion.copy(turn);
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.005, 0.0084, 20),
+                                  new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.3, metalness: 0.3 }));
+      lens.position.copy(at).addScaledVector(look, -0.0042);
+      lens.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), look);
+      for (const m of [board, lens]) { m.castShadow = true; rig.add(m); }
+      // A three.js camera looks along its own -Z with +Y up: `back` and `y`.
+      const aspect = cam.width / cam.height;
+      const vfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.hfov_deg) / 2) / aspect);
+      wristCam = new THREE.PerspectiveCamera(THREE.MathUtils.radToDeg(vfov), aspect, 0.005, 1.7 * REACH);
+      wristCam.position.copy(at);
+      wristCam.quaternion.copy(turn);
+      rig.add(wristCam);
+    }
+    // The bench's sample points for the link, with the mount on and off.
+    const without = samples[part.parent];
+    let withMount = null;
+    if (without) {
+      mount.updateMatrix();
+      const pos = geometry.attributes.position;
+      const stride = Math.max(1, Math.floor(pos.count / 1500));
+      withMount = [];
+      for (const m of linkMeshes[part.parent]) {
+        if (m === old) continue;
+        m.updateMatrix();
+        const mp = m.geometry.attributes.position;
+        const st = Math.max(1, Math.floor(mp.count / 500));
+        for (let i = 0; i < mp.count; i += st) withMount.push(new THREE.Vector3().fromBufferAttribute(mp, i).applyMatrix4(m.matrix));
+      }
+      for (let i = 0; i < pos.count; i += stride) withMount.push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(mount.matrix));
+    }
+    const onChange = (on) => {
+      old.visible = !on;
+      if (without) samples[part.parent] = on ? withMount : without;
+      if (wristInset) setWristView(wristViewOn);
+      // On or off, it keeps the arm out of a different set of poses.
+      reachStale = true;
+      if (reachOn) buildReach();
+    };
+    return { part, group, solid, on: true, pending: false, onChange, mount, rig };
+  }
   for (const [name, part] of Object.entries(model.fitted || {})) {
     if (!has(name) || !links[part.parent]) continue;
+    if (part.mesh) {
+      const f = fitMesh(part);
+      if (f) { fitted[name] = f; f.onChange(true); }
+      continue;
+    }
     const group = new THREE.Group();
     group.position.fromArray(part.xyz);
     group.rotation.z = part.yaw;
@@ -464,6 +565,224 @@ async function main() {
     }
     fitted[name] = { part, group, solid, on: true, pending: false };
   }
+
+  // ------------------------------------------------------- keep clear
+  // A fitted part that must keep clear of the arm it is on: the wrist
+  // camera mount, whose bracket a folded arm drives into its own
+  // shoulder (the stock gripper is clear there). The profile's
+  // `keep_clear:` names the links (`of`) and the clearance; the part's
+  // link and every link after it are the moving side. As in
+  // scripts/keep_clear.py, which policy_arm.py uses on the real arm:
+  // each link in `of` is a grid of cells, a clearance on a side, marking
+  // its surface, grown by one cell; the moving side is points no farther
+  // apart than half a cell. A point in a marked cell is within reach.
+  // A move that raises how many are is refused (frame(), below), so a
+  // pose already in contact can still be left.
+  const keepClear = (() => {
+    const entry = Object.entries(fitted).find(([, f]) => f.part.keep_clear && f.mount);
+    if (!entry) return null;
+    const [, f] = entry;
+    const rule = f.part.keep_clear;
+    const cell = rule.clearance;
+    const half = cell / 2;
+    if (!rule.of.every((n) => links[n])) return null;
+    // Every triangle of a geometry, placed by `matrix`, split n x n by its
+    // longest edge; `put(x, y, z)` takes each point.
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    function spread(geometry, matrix, step, put) {
+      const pos = geometry.attributes.position;
+      const index = geometry.index;
+      const count = index ? index.count : pos.count;
+      for (let t = 0; t + 2 < count; t += 3) {
+        a.fromBufferAttribute(pos, index ? index.getX(t) : t).applyMatrix4(matrix);
+        b.fromBufferAttribute(pos, index ? index.getX(t + 1) : t + 1).applyMatrix4(matrix);
+        c.fromBufferAttribute(pos, index ? index.getX(t + 2) : t + 2).applyMatrix4(matrix);
+        const n = Math.max(1, Math.ceil(Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)) / step));
+        const bx = b.x - a.x, by = b.y - a.y, bz = b.z - a.z;
+        const cx = c.x - a.x, cy = c.y - a.y, cz = c.z - a.z;
+        for (let i = 0; i <= n; i++) {
+          for (let j = 0; j <= n - i; j++) {
+            const s = i / n, u = j / n;
+            put(a.x + s * bx + u * cx, a.y + s * by + u * cy, a.z + s * bz + u * cz);
+          }
+        }
+      }
+    }
+    const meshesOf = (name) => linkMeshes[name]
+      .filter((m) => !(name === f.part.parent && m.geometry === geometries[f.part.replaces]))
+      .map((m) => { m.updateMatrix(); return [m.geometry, m.matrix]; });
+    // The moving side, in each link's own frame.
+    const movers = [];
+    const order = [f.part.parent];
+    for (let k = 0; k < order.length; k++) {
+      for (const j of model.joints) if (j.parent === order[k] && !order.includes(j.child)) order.push(j.child);
+    }
+    function buildMover(name) {
+      const seen = new Set();
+      const pts = [];
+      const put = (x, y, z) => {
+        const key = (Math.floor(x / half) + 2048) * 16777216 + (Math.floor(y / half) + 2048) * 4096 +
+                    (Math.floor(z / half) + 2048);
+        if (seen.has(key)) return;
+        seen.add(key);
+        pts.push(x, y, z);
+      };
+      const parts = meshesOf(name);
+      if (name === f.part.parent) {
+        f.mount.updateMatrix();
+        parts.push([f.mount.geometry, f.mount.matrix]);
+      }
+      for (const [g, m] of parts) spread(g, m, half, put);
+      // The camera board and its lens, where fitMesh() draws them.
+      if (name === f.part.parent && f.part.camera) {
+        const cam = f.part.camera;
+        f.rig.updateMatrix();
+        const at = new THREE.Vector3().fromArray(cam.xyz);
+        const look = new THREE.Vector3().fromArray(cam.look).normalize();
+        const up = new THREE.Vector3().fromArray(cam.up).addScaledVector(look, -new THREE.Vector3().fromArray(cam.up).dot(look)).normalize();
+        const side = new THREE.Vector3().crossVectors(up, look.clone().negate());
+        const p = new THREE.Vector3();
+        const add = () => { p.applyMatrix4(f.rig.matrix); put(p.x, p.y, p.z); };
+        for (const depth of [-0.01, -0.0084]) {
+          for (let i = 0; i <= 32; i++) {
+            for (let k = 0; k <= 32; k++) {
+              p.copy(at).addScaledVector(side, -0.016 + i * 0.001).addScaledVector(up, -0.016 + k * 0.001)
+                .addScaledVector(look, depth);
+              add();
+            }
+          }
+        }
+        for (let i = 0; i <= 8; i++) {
+          const t = -0.0084 + (i * 0.0084) / 8;
+          const r = 0.005 + ((0.0045 - 0.005) * (t + 0.0084)) / 0.0084;
+          for (let k = 0; k < 16; k++) {
+            const turn = (2 * Math.PI * k) / 16;
+            p.copy(at).addScaledVector(look, t).addScaledVector(side, r * Math.cos(turn)).addScaledVector(up, r * Math.sin(turn));
+            add();
+          }
+        }
+      }
+      if (!pts.length) return;
+      // Every 128th point too, for the reach's thousands of poses: it is
+      // only drawn, and a contact is hundreds of points.
+      const coarse = [];
+      for (let i = 0; i < pts.length; i += 384) coarse.push(pts[i], pts[i + 1], pts[i + 2]);
+      // A sphere round them all, to pass over a link it is nowhere near.
+      const mid = [0, 0, 0];
+      for (let i = 0; i < pts.length; i += 3) for (let k = 0; k < 3; k++) mid[k] += pts[i + k] / (pts.length / 3);
+      let radius = 0;
+      for (let i = 0; i < pts.length; i += 3) {
+        radius = Math.max(radius, Math.hypot(pts[i] - mid[0], pts[i + 1] - mid[1], pts[i + 2] - mid[2]));
+      }
+      movers.push({ link: links[name], pts: Float32Array.from(pts), coarse: Float32Array.from(coarse), mid, radius });
+    }
+    // The links to keep clear of: a box of cells each, marked, grown by one.
+    const grids = [];
+    function buildGrid(name) {
+      const parts = meshesOf(name);
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (const [g, m] of parts) {
+        const pos = g.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          a.fromBufferAttribute(pos, i).applyMatrix4(m);
+          lo[0] = Math.min(lo[0], a.x); lo[1] = Math.min(lo[1], a.y); lo[2] = Math.min(lo[2], a.z);
+          hi[0] = Math.max(hi[0], a.x); hi[1] = Math.max(hi[1], a.y); hi[2] = Math.max(hi[2], a.z);
+        }
+      }
+      const o = lo.map((v) => Math.floor(v / cell) - 2);
+      const n = hi.map((v, k) => Math.floor(v / cell) - o[k] + 3);
+      const marked = new Uint8Array(n[0] * n[1] * n[2]);
+      const put = (x, y, z) => {
+        marked[((Math.floor(x / cell) - o[0]) * n[1] + (Math.floor(y / cell) - o[1])) * n[2] + (Math.floor(z / cell) - o[2])] = 1;
+      };
+      for (const [g, m] of parts) spread(g, m, half, put);
+      const bits = new Uint8Array(marked.length);
+      for (let x = 0; x < n[0]; x++) {
+        for (let y = 0; y < n[1]; y++) {
+          for (let z = 0; z < n[2]; z++) {
+            if (!marked[(x * n[1] + y) * n[2] + z]) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              for (let dy = -1; dy <= 1; dy++) {
+                for (let dz = -1; dz <= 1; dz++) {
+                  const X = x + dx, Y = y + dy, Z = z + dz;
+                  if (X >= 0 && Y >= 0 && Z >= 0 && X < n[0] && Y < n[1] && Z < n[2]) bits[(X * n[1] + Y) * n[2] + Z] = 1;
+                }
+              }
+            }
+          }
+        }
+      }
+      grids.push({ name, link: links[name], o, n, bits });
+    }
+    const into = new THREE.Matrix4();
+    const rel = new THREE.Matrix4();
+    // {link in `of`: points within reach} with the links as they are drawn
+    // now (their world matrices up to date); `coarse` for the reach.
+    function touching(coarse) {
+      const out = {};
+      for (const g of grids) {
+        into.copy(g.link.matrixWorld).invert();
+        let count = 0;
+        for (const m of movers) {
+          const e = rel.multiplyMatrices(into, m.link.matrixWorld).elements;
+          const [mx, my, mz] = m.mid;
+          const cx = (e[0] * mx + e[4] * my + e[8] * mz + e[12]) / cell;
+          const cy = (e[1] * mx + e[5] * my + e[9] * mz + e[13]) / cell;
+          const cz = (e[2] * mx + e[6] * my + e[10] * mz + e[14]) / cell;
+          const r = m.radius / cell + 1;
+          if (cx + r < g.o[0] || cx - r > g.o[0] + g.n[0] || cy + r < g.o[1] || cy - r > g.o[1] + g.n[1] ||
+              cz + r < g.o[2] || cz - r > g.o[2] + g.n[2]) continue;
+          const p = coarse ? m.coarse : m.pts;
+          for (let i = 0; i < p.length; i += 3) {
+            const x = Math.floor((e[0] * p[i] + e[4] * p[i + 1] + e[8] * p[i + 2] + e[12]) / cell) - g.o[0];
+            if (x < 0 || x >= g.n[0]) continue;
+            const y = Math.floor((e[1] * p[i] + e[5] * p[i + 1] + e[9] * p[i + 2] + e[13]) / cell) - g.o[1];
+            if (y < 0 || y >= g.n[1]) continue;
+            const z = Math.floor((e[2] * p[i] + e[6] * p[i + 1] + e[10] * p[i + 2] + e[14]) / cell) - g.o[2];
+            if (z < 0 || z >= g.n[2]) continue;
+            if (g.bits[(x * g.n[1] + y) * g.n[2] + z]) count++;
+          }
+        }
+        if (count) out[g.name] = count;
+      }
+      return out;
+    }
+    // The same at a pose ({joint: q}, the rest where they are drawn); the
+    // arm is drawn back as it was.
+    // Only the links it reads brought up to date (and their parents):
+    // cheaper than the whole arm, for the reach's thousands of poses.
+    function refresh() {
+      for (const m of movers) m.link.updateWorldMatrix(true, false);
+      for (const g of grids) g.link.updateWorldMatrix(true, false);
+    }
+    function touchingAt(q) {
+      for (const [n, v] of Object.entries(q)) if (J[n]) J[n].motion.quaternion.setFromAxisAngle(J[n].axisV, v);
+      refresh();
+      const out = touching(false);
+      pose();
+      return out;
+    }
+    const count = (t) => Object.values(t).reduce((s, v) => s + v, 0);
+    const kc = { f, touching, touchingAt, refresh, count, hits: 0, against: [], at: 0, ready: false };
+    // Built a link at a time, each in a task of its own (most of a second,
+    // all told, on a laptop), so the page is drawn and answers between
+    // them; the rule holds from when the last link is done, long before
+    // an arm can be connected and armed.
+    const steps = [...order.map((n) => () => buildMover(n)), ...rule.of.map((n) => () => buildGrid(n))];
+    const next = () => {
+      const step = steps.shift();
+      if (step) { step(); setTimeout(next, 0); return; }
+      kc.ready = true;
+      reachStale = true;
+      if (reachOn) buildReach();
+      dirty = true;
+    };
+    setTimeout(next, 0);
+    return kc;
+  })();
+  // 'upper_arm_link' -> 'upper arm'.
+  const plainLink = (name) => name.replace(/_link$/, '').replace(/_/g, ' ');
+  const keepClearOn = () => !!(keepClear && keepClear.ready && keepClear.f.on);
   // Your own limits, set in the Joints panel: an arm joint's range made
   // narrower still, say short of where it touches the clamp. Radians,
   // either end may be null; kept in this browser, per profile. A limit set
@@ -550,6 +869,12 @@ async function main() {
         tool.updateWorldMatrix(true, false);
         tool.getWorldPosition(p);
         if (p.z < 0) return;
+        // Not where a part that keeps clear (the wrist camera mount) would
+        // be into the arm: the reach it leaves is the reach.
+        if (keepClearOn()) {
+          keepClear.refresh();
+          if (keepClear.count(keepClear.touching(true))) return;
+        }
         p.sub(panAt);
         pts.push([p.dot(fwd), p.dot(up)]);
         return;
@@ -954,30 +1279,59 @@ async function main() {
   const gizmo = new THREE.Group();
   gizmo.visible = false;
   scene.add(gizmo);
-  function label(text, colour) {
+  // Each axis's tag: its keys, or, while a controller is in use, the
+  // stick and the way to push it (a stick drawn as a ring with L or R).
+  function label(text, colour, stickText) {
     const c = document.createElement('canvas');
     c.width = 256; c.height = 72;
     const g = c.getContext('2d');
-    g.font = '600 40px ui-monospace, Menlo, monospace';
-    g.fillStyle = 'rgba(10, 16, 28, 0.78)';
-    g.beginPath();
-    g.roundRect(2, 2, 252, 68, 16);
-    g.fill();
-    g.fillStyle = colour;
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(text, 128, 38);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    const draw = (pad) => {
+      g.clearRect(0, 0, c.width, c.height);
+      g.fillStyle = 'rgba(10, 16, 28, 0.78)';
+      g.beginPath();
+      g.roundRect(2, 2, 252, 68, 16);
+      g.fill();
+      g.fillStyle = colour;
+      g.strokeStyle = colour;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      if (pad) {
+        const [side, rest] = stickText;
+        g.lineWidth = 4;
+        g.beginPath();
+        g.arc(48, 37, 25, 0, 2 * Math.PI);
+        g.stroke();
+        g.font = '700 30px ui-monospace, Menlo, monospace';
+        g.fillText(side, 48, 39);
+        g.font = '600 40px ui-monospace, Menlo, monospace';
+        g.fillText(rest, 160, 38);
+      } else {
+        g.font = '600 40px ui-monospace, Menlo, monospace';
+        g.fillText(text, 128, 38);
+      }
+      tex.needsUpdate = true;
+    };
+    draw(false);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
     sprite.scale.set(0.085 * SCALE, 0.024 * SCALE, 1);
     sprite.renderOrder = 5;
+    sprite.userData.draw = draw;
     return sprite;
   }
-  for (const [dir, colour, css, text] of [
-    [[1, 0, 0], 0xff5a52, '#ff7a72', '↑ X+  ↓'],
-    [[0, 1, 0], 0x46d17a, '#5fe08e', '← Y+  →'],
-    [[0, 0, 1], 0x4f8cff, '#7aa8ff', 'W Z+  S'],
+  const axisTags = [];
+  let axisTagsPad = false;
+  function markAxisTags(pad) {
+    if (pad === axisTagsPad) return;
+    axisTagsPad = pad;
+    for (const t of axisTags) t.userData.draw(pad);
+    dirty = true;
+  }
+  for (const [dir, colour, css, text, stickText] of [
+    [[1, 0, 0], 0xff5a52, '#ff7a72', '↑ X+  ↓', ['L', '↕ X+']],
+    [[0, 1, 0], 0x46d17a, '#5fe08e', '← Y+  →', ['L', '↔ Y+']],
+    [[0, 0, 1], 0x4f8cff, '#7aa8ff', 'W Z+  S', ['R', '↕ Z+']],
   ]) {
     const v = new THREE.Vector3(...dir);
     const arrow = new THREE.ArrowHelper(v, new THREE.Vector3(), 0.095 * SCALE, colour,
@@ -985,7 +1339,8 @@ async function main() {
     for (const m of [arrow.line.material, arrow.cone.material]) { m.depthTest = false; m.transparent = true; }
     arrow.line.renderOrder = arrow.cone.renderOrder = 4;
     gizmo.add(arrow);
-    const tag = label(text, css);
+    const tag = label(text, css, stickText);
+    axisTags.push(tag);
     tag.position.copy(v.clone().multiplyScalar(0.14 * SCALE));
     gizmo.add(tag);
   }
@@ -1007,13 +1362,14 @@ async function main() {
 
   function setGame(on) {
     game = on && has('teleop');
+    if (!game) for (const k of Object.keys(padWant)) padWant[k] = 0;
     if (game && policy) takeBack();
     held.clear();
     boost = false;
     toolV.x = toolV.y = toolV.z = 0;
     wristV[0] = wristV[1] = 0;
     gizmo.visible = drop.visible = ring.visible = game;
-    floorCard.visible = game;
+    floorCard.visible = game || padCard;
     showFrames();
     if (game) placeGizmo();
     // Home is the arm at full stretch, where the tool cannot go straight
@@ -1104,7 +1460,7 @@ async function main() {
     if (dragging && e.pointerId === dragging.id) {
       const at = ray.ray.intersectPlane(benchPlane, new THREE.Vector3());
       if (at) {
-        floorCard.position.set(at.x + dragging.dx, at.y + dragging.dy, 0.0015);
+        floorCard.position.set(at.x + dragging.dx, at.y + dragging.dy, CARD_Z);
         keepCard();
         faceCamera();
         dirty = true;
@@ -1155,6 +1511,7 @@ async function main() {
     }
     event.preventDefault();
     if (event.repeat || held.has(code)) return true;
+    if (padCard) { padCard = false; floorCard.visible = game; }
     dbgDrop();   // game mode moves the joints itself, past command()
     held.set(code, map);
     player = null;
@@ -1165,30 +1522,38 @@ async function main() {
   }
   const KEY_CODES = { '↑': 'ArrowUp', '↓': 'ArrowDown', '←': 'ArrowLeft', '→': 'ArrowRight',
                       Shift: 'Shift', Space: 'Space' };
-  // The key guide lies on the bench, in the empty patch of floor in front
-  // of the arm and to its right as the camera first sees it, turned to read
-  // from there: a keyboard drawn on the floor, its keys lighting as they are
-  // held. (The same words are in the page for a screen reader: #game-hud.)
+  // The controls card stands on the bench behind the arm, tilted up, turned
+  // to read from the first view: the keys, or a controller, drawn on it and
+  // lighting as they are held. (The keys' words are in the page for a
+  // screen reader too: #game-hud.)
   const card = document.createElement('canvas');
   card.width = 1024;
   card.height = 560;
   const cardTex = new THREE.CanvasTexture(card);
   cardTex.colorSpace = THREE.SRGBColorSpace;
   cardTex.anisotropy = 8;
+  // Tilted up 45° toward the reader, like a music stand, its lower edge on
+  // the bench: easier to read than lying flat. Turned about Z (to face the
+  // camera) after the tilt, so the order is ZXY.
+  const CARD_TILT = Math.PI / 4;
+  const CARD_Z = 0.0015 + 0.082 * SCALE * Math.sin(CARD_TILT);
   const floorCard = new THREE.Mesh(
     new THREE.PlaneGeometry(0.3 * SCALE, 0.164 * SCALE),
     new THREE.MeshBasicMaterial({ map: cardTex, transparent: true, depthWrite: false, toneMapped: false }));
   {
     // Turned so its text runs left to right across the first view, and
-    // placed toward the camera and to the left of the arm in that view.
+    // placed behind the arm and to its left in that view, like a board at
+    // the back of the bench: out of the way of the jaw and the arrows.
     const fx = -from.x;
     const fy = -from.y;
     const angle = Math.atan2(-fx, fy);
     const toward = new THREE.Vector2(from.x, from.y).normalize();
     const right = new THREE.Vector2(fy, -fx).normalize();
+    floorCard.rotation.order = 'ZXY';
+    floorCard.rotation.x = CARD_TILT;
     floorCard.rotation.z = angle;
-    floorCard.position.set(homeBase.x + (0.2 * toward.x - 0.05 * right.x) * SCALE,
-                           homeBase.y + (0.2 * toward.y - 0.05 * right.y) * SCALE, 0.0015);
+    floorCard.position.set(homeBase.x + (-0.12 * toward.x - 0.2 * right.x) * SCALE,
+                           homeBase.y + (-0.12 * toward.y - 0.2 * right.y) * SCALE, CARD_Z);
   }
   // Where the reader put it, and whether they hid it, kept for next time.
   const CARD_KEY = `3vn-lab:keycard:${model.profile}`;
@@ -1197,7 +1562,7 @@ async function main() {
     const saved = JSON.parse(localStorage.getItem(CARD_KEY) || 'null');
     if (saved) {
       cardShown = saved.shown !== false;
-      if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) floorCard.position.set(saved.x, saved.y, 0.0015);
+      if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) floorCard.position.set(saved.x, saved.y, CARD_Z);
       if (Number.isFinite(saved.r)) floorCard.rotation.z = saved.r;
     }
   } catch (e) { /* storage off: defaults */ }
@@ -1207,7 +1572,7 @@ async function main() {
     const dy = floorCard.position.y - homeBase.y;
     const far = Math.hypot(dx, dy);
     const most = 1.5 * REACH;
-    if (far > most) floorCard.position.set(homeBase.x + (dx * most) / far, homeBase.y + (dy * most) / far, 0.0015);
+    if (far > most) floorCard.position.set(homeBase.x + (dx * most) / far, homeBase.y + (dy * most) / far, CARD_Z);
   };
   keepCard();
   const saveCard = () => {
@@ -1219,7 +1584,7 @@ async function main() {
   floorCard.renderOrder = 1;
   floorCard.visible = false;
   scene.add(floorCard);
-  function drawCard(on = new Set()) {
+  function drawCard(on = new Set(), pad = null) {
     const css = getComputedStyle(document.documentElement);
     const v = (n) => css.getPropertyValue(n).trim();
     const g = card.getContext('2d');
@@ -1241,10 +1606,10 @@ async function main() {
     g.textAlign = 'left';
     g.textBaseline = 'middle';
     if (cardShown) {
-      g.fillText('GAME MODE · move the gripper', 44, 60);
+      g.fillText(pad ? `CONTROLLER · ${padMode()} mode` : 'CONTROLS · keys move the gripper', 44, 60);
       g.fillStyle = v('--dim') || '#9ba6bc';
       g.font = `500 24px ${mono}`;
-      g.fillText('hold to move · let go to stop', 44, 100);
+      g.fillText(pad ? 'push to move · let go to stop' : 'hold to move · let go to stop', 44, 100);
     } else {
       // A joystick, to say what the block is: a base, a stick, a ball.
       const jx = 772;
@@ -1303,6 +1668,12 @@ async function main() {
       dirty = true;
       return;
     }
+    if (pad) {
+      drawPadBody(g, v, mono, pad);
+      cardTex.needsUpdate = true;
+      dirty = true;
+      return;
+    }
     const key = (x, y, w, label, code, colour) => {
       const lit = on.has(code);
       g.fillStyle = lit ? (colour || v('--accent')) : (v('--sunken') || '#0a101c');
@@ -1355,10 +1726,101 @@ async function main() {
     cardTex.needsUpdate = true;
     dirty = true;
   }
+  // The controller's half of the card: two sticks, their dots where the
+  // sticks are, what each axis does in this mode, and the buttons, lit
+  // while pressed.
+  function drawPadBody(g, v, mono, p) {
+    const X = '#ff6b62';
+    const Y = '#3fcf75';
+    const Z = '#5b8fff';
+    const tip = padMode() === 'tip';
+    const ax = (i) => clamp(p.axes[i] || 0, -1, 1);
+    const val = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
+    const down = (i) => !!(p.buttons[i] && p.buttons[i].pressed);
+    const text = (x, y, t, colour, size = 22, align = 'center') => {
+      g.fillStyle = colour || v('--dim') || '#9ba6bc';
+      g.font = `600 ${size}px ${mono}`;
+      g.textAlign = align;
+      g.fillText(t, x, y);
+    };
+    const stick = (cx, cy, x, y, name, lines) => {
+      const r = 74;
+      g.strokeStyle = v('--line') || '#26324b';
+      g.lineWidth = 3;
+      g.fillStyle = v('--sunken') || '#0a101c';
+      g.beginPath();
+      g.arc(cx, cy, r, 0, 2 * Math.PI);
+      g.fill();
+      g.stroke();
+      g.beginPath();
+      g.moveTo(cx - r + 12, cy); g.lineTo(cx + r - 12, cy);
+      g.moveTo(cx, cy - r + 12); g.lineTo(cx, cy + r - 12);
+      g.stroke();
+      const lit = Math.hypot(x, y) > PAD.dead;
+      g.fillStyle = lit ? (v('--accent') || '#8ab4ff') : (v('--dim') || '#9ba6bc');
+      g.beginPath();
+      g.arc(cx + x * (r - 18), cy + y * (r - 18), 16, 0, 2 * Math.PI);
+      g.fill();
+      text(cx, cy - r - 18, name, v('--ink') || '#e8ecf4', 22);
+      lines.forEach(([t, c], k) => text(cx, cy + r + 34 + 34 * k, t, c));
+    };
+    stick(175, 262, ax(0), ax(1), 'LEFT STICK',
+          tip ? [['↕ X fwd / back', X], ['↔ Y left / right', Y]] : [['↕ elbow out / in'], ['↔ swing the base']]);
+    stick(455, 262, ax(2), ax(3), 'RIGHT STICK',
+          tip ? [['↕ Z up / down', Z], ['↔ tilt the wrist']] : [['↕ shoulder up / down'], ['↔ curl the wrist']]);
+    // The buttons, in the face buttons' own colours.
+    const chip = (x, y, w, label, lit, colour, fill) => {
+      g.fillStyle = v('--sunken') || '#0a101c';
+      g.strokeStyle = colour || v('--line') || '#26324b';
+      g.lineWidth = lit ? 5 : 3;
+      g.beginPath();
+      g.roundRect(x, y, w, 44, 10);
+      g.fill();
+      if (fill > 0 || lit) {
+        g.save();
+        g.clip();
+        g.fillStyle = colour || v('--accent') || '#8ab4ff';
+        g.fillRect(x, y, w * (fill > 0 ? fill : 1), 44);
+        g.restore();
+      }
+      g.stroke();
+      text(x + w / 2, y + 23, label, lit || fill > 0.5 ? (v('--bg') || '#0d1322') : (v('--ink') || '#e8ecf4'), 22);
+    };
+    const rows = [
+      [[['L1', BTN.l1], ['R1', BTN.r1]], 'roll the wrist'],
+      [[['L2', BTN.l2, true], ['R2', BTN.r2, true]], 'open / close jaw'],
+      [[['△', BTN.triangle, false, '#3fcf75']], tip ? 'excavator mode' : 'tip mode'],
+      [[['□', BTN.square, false, '#e86fc4']], 'hold: faster'],
+      [[['○', BTN.circle, false, '#ff6b62']], 'hold the real arm'],
+      [[['✕', BTN.cross, false, '#5b8fff']], 'record on / off'],
+    ];
+    rows.forEach(([chips, what], k) => {
+      const y = 138 + 56 * k;
+      chips.forEach(([label, i, analog, colour], j) => {
+        const w = chips.length > 1 ? 56 : 116;
+        chip(626 + j * 60, y, w, label, down(i) && !analog, colour, analog ? val(i) : 0);
+      });
+      text(758, y + 23, what, null, 22, 'left');
+    });
+    text(64, 508, 'Options: start pose · K or the eye: hide · drag to move', null, 24, 'left');
+  }
+  // What the card last showed for the controller, to draw it only on a change.
+  let padCardSeen = '';
+  function markPadCard(p, force) {
+    markAxisTags(padCard);
+    if (!p || !padCard || !floorCard.visible) return;
+    const seen = [padMode(), cardShown, ...p.axes.map((a) => Math.round(a * 20)),
+      ...p.buttons.map((b) => Math.round(b.value * 10))].join(',');
+    if (!force && seen === padCardSeen) return;
+    padCardSeen = seen;
+    drawCard(new Set(), p);
+  }
   function markKeys() {
+    markAxisTags(padCard);
     const on = new Set(held.keys());
     if (boost) on.add('Shift');
-    if (game) drawCard(on);
+    if (padCard && padNow) markPadCard(padNow, true);
+    else if (game) drawCard(on);
     if (!hud) return;
     for (const k of $$('kbd', hud)) {
       const label = k.textContent;
@@ -1408,6 +1870,261 @@ async function main() {
   const DIRECT = (LAB.direct_joints || (ARM.length >= 5 ? ARM.slice(-2) : ARM.length === 4 ? ARM.slice(-1) : []))
     .filter((n) => ARM.includes(n));
   const SOLVE = ARM.filter((n) => !DIRECT.includes(n));
+  // ------------------------------------------------------------ a gamepad
+  // A PlayStation controller, or any the browser maps as "standard", read
+  // every frame. Two ways to drive; Triangle switches:
+  //   excavator: each stick axis turns one joint, as an excavator's levers
+  //     do. Left stick: swing the base, and the elbow (the stick) out and
+  //     in. Right stick: the shoulder (the boom) up and down, and curl the
+  //     wrist (the bucket). L1 / R1 roll the wrist.
+  //   tip: game mode, the sticks for the arrows and W / S: the jaw's tip
+  //     moves straight along X, Y and Z.
+  // In both, R2 closes the jaw and L2 opens it, as far as they are
+  // pressed; Square held is Shift (faster); Circle holds the real arm, as
+  // Esc does; Cross starts and stops the recorder (an episode too,
+  // when the real arm is armed); Options sends the arm to its start pose.
+  // Velocity control, as the keys are: let go and it stops. A browser
+  // shows a controller to the page only after one of its buttons is
+  // pressed with the page in front.
+  const PAD = { dead: 0.12, jaw: 1.2 };   // stick dead zone; rad/s of the jaw at a full trigger
+  const BTN = { cross: 0, circle: 1, square: 2, triangle: 3, l1: 4, r1: 5, l2: 6, r2: 7, options: 9 };
+  let padIndex = null;
+  let padNow = null;
+  // Tip mode is game mode itself, so the two can never disagree: the Game
+  // button, G and Triangle all switch it.
+  const padMode = () => (game ? 'tip' : 'excavator');
+  let padPrev = [];
+  let padBoost = false;
+  let padMoving = false;
+  let padSigns = null;
+  const padAt = {};            // joint -> the end it is pressing on
+  const padWant = { x: 0, y: 0, z: 0, w0: 0, w1: 0 };
+  // The Arm panel fills these: hold the real arm, start or stop an
+  // episode, and the speed the real arm can follow at (none unarmed).
+  const padHooks = { hold: null, record: null, speed: () => Infinity };
+  const padSpeed = () => padHooks.speed();
+  // Tip speed is set in metres, so it is scaled down by how much slower
+  // than the sim the real arm follows.
+  const padCap = () => Math.min(1, padSpeed() / 1.0);
+  // Past the dead zone, squared: fine control near the middle, full speed
+  // at the edge.
+  const stick = (v) => (Math.abs(v) < PAD.dead ? 0
+    : Math.sign(v) * ((Math.abs(v) - PAD.dead) / (1 - PAD.dead)) ** 2);
+  const btn = (p, i) => (p.buttons[i] ? p.buttons[i].value : 0);
+  function rumble(strong, weak, ms) {
+    const a = padNow && padNow.vibrationActuator;
+    if (a && a.playEffect) a.playEffect('dual-rumble', { duration: ms, strongMagnitude: strong, weakMagnitude: weak }).catch(() => {});
+  }
+  // Which way each lever turns its joint, measured on the sim at the start
+  // pose: right swings the tip right, the boom up raises it, the stick
+  // forward reaches out. So the levers feel the same on an arm whose
+  // joints turn the other way.
+  function excavatorSigns() {
+    const keep = ALL.map((n) => J[n].q);
+    const start = model.poses[LAB.start_pose || 'ready'];
+    if (start) start.forEach((v, k) => { J[ARM[k]].q = v; });
+    pose();
+    const p0 = toolWorld();
+    const out = new THREE.Vector3(p0.x, p0.y, 0).normalize();
+    const nudge = (n) => {
+      const q = J[n].q;
+      J[n].q = q + 1e-3;
+      pose();
+      const d = toolWorld().sub(p0);
+      J[n].q = q;
+      return d;
+    };
+    const signs = {};
+    if (ARM[0]) signs[ARM[0]] = nudge(ARM[0]).y > 0 ? -1 : 1;
+    if (ARM[1]) signs[ARM[1]] = nudge(ARM[1]).z > 0 ? 1 : -1;
+    if (ARM[2]) signs[ARM[2]] = nudge(ARM[2]).dot(out) > 0 ? 1 : -1;
+    ALL.forEach((n, k) => { J[n].q = keep[k]; });
+    pose();
+    return signs;
+  }
+  function padLimit(n, end) {
+    if (padAt[n] === end) return;
+    padAt[n] = end;
+    rumble(0.6, 0.3, 140);
+    gameNote = `${n} at its ${end} limit`;
+    say(gameNote);
+  }
+  // Turn `n` at `rate` (a share of its speed, signed) for dt; true if it moved.
+  function padTurn(n, rate, dt) {
+    if (!rate) { delete padAt[n]; return false; }
+    const j = J[n];
+    const want = j.q + rate * Math.min(j.velocity, padSpeed()) * dt;
+    const next = clamp(want, j.lower, j.upper);
+    if (next !== want) padLimit(n, want > j.upper ? 'upper' : 'lower');
+    else delete padAt[n];
+    if (next === j.q) return false;
+    j.q = next;
+    target[n] = next;
+    return true;
+  }
+  function padJaw(p, dt) {
+    const close = btn(p, BTN.r2) - btn(p, BTN.l2);
+    if (Math.abs(close) < 0.05) return false;
+    const { open, closed } = model.gripper;
+    const j = J[GRIP];
+    const want = j.q + Math.sign(closed - open) * close * Math.min(PAD.jaw, padSpeed()) * dt;
+    const next = clamp(want, Math.max(j.lower, Math.min(open, closed)), Math.min(j.upper, Math.max(open, closed)));
+    if (next === j.q) return false;
+    j.q = next;
+    gripTarget = next;
+    ctl.gripper = null;
+    return true;
+  }
+  function padSwitch() {
+    for (const k of Object.keys(padWant)) padWant[k] = 0;
+    if (!game && SOLVE.length < 2) return;
+    setGame(!game);
+    rumble(0.2, 0.5, 80);
+    say(padMode() === 'tip' ? 'controller: tip mode, the sticks move the jaw\'s tip along X, Y and Z'
+                          : 'controller: excavator mode, each stick axis turns one joint');
+    paintPadPanel(true);
+  }
+  // The Hardware menu's Controller panel: whether one is connected, its
+  // mode, the sticks and triggers as the page reads them, and the map.
+  const padBody = $('#pad-body');
+  let padPainted = 0;
+  const PAD_MAP = [
+    ['Left stick', 'swing the base; elbow out and in', 'tip forward, back, left, right'],
+    ['Right stick', 'shoulder up and down; curl the wrist', 'tip up and down; tilt the wrist'],
+    ['L1 / R1', 'roll the wrist', 'roll the wrist'],
+    ['R2 / L2', 'close / open the jaw, as far as pressed', 'the same'],
+    ['Triangle', 'switch to tip mode', 'switch to excavator mode'],
+    ['Square, held', 'faster', 'faster'],
+    ['Circle', 'hold the real arm (as Esc)', 'the same'],
+    ['Cross', 'start / stop recording (an episode when armed)', 'the same'],
+    ['Options', 'back to the start pose', 'the same'],
+  ];
+  function paintPadPanel(force) {
+    if (!padBody) return;
+    const now = performance.now();
+    if (!force && now - padPainted < 100) return;
+    padPainted = now;
+    if (!padBody.dataset.built) {
+      padBody.dataset.built = '1';
+      padBody.innerHTML =
+        '<p id="pad-state" class="sub" aria-live="polite"></p>' +
+        '<p><button type="button" class="chip" id="pad-mode"></button></p>' +
+        '<div class="pad-live" id="pad-live" hidden>' +
+        '<div class="pad-stick"><i id="pad-l"></i></div><div class="pad-stick"><i id="pad-r"></i></div>' +
+        '<div class="pad-trig"><span>L2</span><b><i id="pad-l2"></i></b><span>R2</span><b><i id="pad-r2"></i></b></div>' +
+        '<p class="sub" id="pad-btns"></p></div>' +
+        '<table class="pad-map"><thead><tr><th></th><th>excavator</th><th>tip</th></tr></thead><tbody>' +
+        PAD_MAP.map(([c, e, t]) => `<tr><th>${c}</th><td>${e}</td><td>${t}</td></tr>`).join('') +
+        '</tbody></table>' +
+        '<p class="sub">A joint at its limit rumbles once. With the real arm armed, the sticks ' +
+        'are capped at its slow speed.</p>';
+      $('#pad-mode').addEventListener('click', () => padSwitch());
+    }
+    const p = padIndex !== null && navigator.getGamepads ? navigator.getGamepads()[padIndex] : null;
+    const name = p ? p.id.replace(/\s*\(.*$/, '') : '';
+    $('#pad-state').textContent = p
+      ? `${name || 'A controller'} connected${p.mapping === 'standard' ? '' : ' (not a standard layout: its sticks may be elsewhere)'}. Mode: ${padMode()}.`
+      : 'No controller yet. Plug one in, or pair it over Bluetooth, then press any button on it: the browser only shows a controller to a page after a press.';
+    $('#pad-mode').textContent = padMode() === 'tip' ? 'Switch to excavator mode' : 'Switch to tip mode';
+    $('#pad-live').hidden = !p;
+    if (!p) return;
+    const ax = (i) => clamp(p.axes[i] || 0, -1, 1);
+    const dot = (el, x, y) => { el.style.left = `${50 + 42 * x}%`; el.style.top = `${50 + 42 * y}%`; };
+    dot($('#pad-l'), ax(0), ax(1));
+    dot($('#pad-r'), ax(2), ax(3));
+    const val = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
+    $('#pad-l2').style.width = `${Math.round(100 * val(BTN.l2))}%`;
+    $('#pad-r2').style.width = `${Math.round(100 * val(BTN.r2))}%`;
+    const names = { [BTN.cross]: 'Cross', [BTN.circle]: 'Circle', [BTN.square]: 'Square', [BTN.triangle]: 'Triangle',
+      [BTN.l1]: 'L1', [BTN.r1]: 'R1', [BTN.options]: 'Options' };
+    const down = Object.entries(names).filter(([i]) => p.buttons[i] && p.buttons[i].pressed).map(([, n]) => n);
+    $('#pad-btns').textContent = down.length ? `Pressed: ${down.join(', ')}` : 'Pressed: none';
+  }
+  paintPadPanel(true);
+
+  function stepPad(dt) {
+    if (!has('teleop') || padIndex === null || !navigator.getGamepads) return;
+    const p = navigator.getGamepads()[padIndex];
+    if (!p || !p.connected) return;
+    padNow = p;
+    paintPadPanel(false);
+    // Touched: the floor card turns to the controller's map.
+    const touched = p.axes.some((a) => Math.abs(a) > PAD.dead) || p.buttons.some((b) => b.pressed || b.value > 0.1);
+    if (touched && !padCard) { padCard = true; floorCard.visible = true; showFrames(); }
+    markPadCard(p, false);
+    const pressed = p.buttons.map((b) => b.pressed);
+    const was = padPrev;
+    const edge = (i) => pressed[i] && !was[i];
+    padPrev = pressed;
+    if (edge(BTN.circle) && padHooks.hold) { padHooks.hold('Circle on the controller'); rumble(1, 1, 250); }
+    if (edge(BTN.cross) && padHooks.record) padHooks.record();
+    if (edge(BTN.triangle)) padSwitch();
+    if (edge(BTN.options)) goPose(LAB.start_pose || 'ready');
+    padBoost = pressed[BTN.square];
+    const lx = stick(p.axes[0] || 0), ly = -stick(p.axes[1] || 0);
+    const rx = stick(p.axes[2] || 0), ry = -stick(p.axes[3] || 0);
+    const roll = btn(p, BTN.r1) - btn(p, BTN.l1);
+    const share = padBoost ? 1 : 0.5;
+    let moved = padJaw(p, dt);
+    if (padMode() === 'tip') {
+      // Forward and left on the left stick, up on the right; the wrist on
+      // the right stick across and the bumpers. gameStep does the rest.
+      padWant.x = ly; padWant.y = -lx; padWant.z = ry; padWant.w0 = rx; padWant.w1 = roll;
+      moved = moved || !!(ly || lx || ry || rx || roll);
+    } else {
+      if (!padSigns) padSigns = excavatorSigns();
+      const levers = [[ARM[0], lx * (padSigns[ARM[0]] || 1)], [ARM[2], ly * (padSigns[ARM[2]] || 1)],
+                      [ARM[1], ry * (padSigns[ARM[1]] || 1)], [ARM[3], rx], [ARM[4], roll]];
+      for (const [n, rate] of levers) if (n && padTurn(n, rate * share, dt)) moved = true;
+    }
+    if (moved && !padMoving) {
+      // As a key does: the controller takes the arm from whatever had it.
+      dbgDrop();
+      if (policy) takeBack();
+      player = null;
+      cue = null;
+      message = '';
+    }
+    padMoving = moved;
+    if (moved && padMode() === 'excavator') {
+      if (ctl.arm) for (const n of ARM) target[n] = J[n].q;
+      ctl.arm = null;
+      events.set('jog', performance.now());
+      pose();
+    }
+  }
+  window.addEventListener('gamepadconnected', (e) => {
+    if (padIndex !== null) return;
+    padIndex = e.gamepad.index;
+    padPrev = e.gamepad.buttons.map((b) => b.pressed);
+    // A controller starts as an excavator: the Lab page's free play starts
+    // in game mode for the keys.
+    if (game) setGame(false);
+    padNow = e.gamepad;
+    padCard = true;
+    floorCard.visible = true;
+    showFrames();
+    markPadCard(e.gamepad, true);
+    const name = e.gamepad.id.replace(/\s*\(.*$/, '') || 'a controller';
+    say(`${name} connected: excavator mode, Triangle switches to moving the tip` +
+        (e.gamepad.mapping === 'standard' ? '' : '. Not a standard layout: its sticks and buttons may be elsewhere'));
+    paintPadPanel(true);
+  });
+  window.addEventListener('gamepaddisconnected', (e) => {
+    if (e.gamepad.index !== padIndex) return;
+    padIndex = null;
+    padNow = null;
+    padMoving = false;
+    padCard = false;
+    floorCard.visible = game;
+    showFrames();
+    markKeys();
+    for (const k of Object.keys(padWant)) padWant[k] = 0;
+    if (padHooks.hold) padHooks.hold('the controller disconnected');
+    say('the controller disconnected: the arm stops where it is');
+    paintPadPanel(true);
+  });
+
   function stepGame(dt) {
     if (!game || SOLVE.length < 2) return;
     const n = Math.min(20, Math.ceil(dt * 60));
@@ -1420,8 +2137,14 @@ async function main() {
       if (axis[0] === 'w') wristWant[Number(axis[1])] += dir;
       else want[axis] += dir;
     }
-    const speed = (boost ? 0.18 : 0.08) * SCALE;
-    for (const a of ['x', 'y', 'z']) toolV[a] = approach(toolV[a], Math.sign(want[a]) * speed, dt, 0.7, 1.8);
+    // A controller's sticks add to the keys, and say how far: half a stick
+    // is half the speed.
+    for (const a of ['x', 'y', 'z']) want[a] += padWant[a];
+    wristWant[0] += padWant.w0;
+    wristWant[1] += padWant.w1;
+    const fast = boost || padBoost;
+    const speed = (fast ? 0.18 : 0.08) * SCALE * padCap();
+    for (const a of ['x', 'y', 'z']) toolV[a] = approach(toolV[a], clamp(want[a], -1, 1) * speed, dt, 0.7, 1.8);
     let moved = false;
     if (toolV.x || toolV.y || toolV.z) {
       // The Jacobian of the tool's position in every joint of the solve:
@@ -1467,7 +2190,8 @@ async function main() {
     for (let w = 0; w < DIRECT.length && w < 2; w += 1) {
       const name = DIRECT[w];
       const j = J[name];
-      wristV[w] = approach(wristV[w], Math.sign(wristWant[w]) * j.velocity * (boost ? 1 : 0.45), dt, 6, 14);
+      wristV[w] = approach(wristV[w], clamp(wristWant[w], -1, 1) *
+                           Math.min(j.velocity * (fast ? 1 : 0.45), padSpeed()), dt, 6, 14);
       if (!wristV[w]) continue;
       const next = clamp(j.q + wristV[w] * dt, j.lower, j.upper);
       if (next !== j.q + wristV[w] * dt) {
@@ -2123,6 +2847,7 @@ async function main() {
     }
     f.on = on && !f.pending;
     f.group.visible = f.on;
+    if (f.onChange) f.onChange(f.on);
     fitLimits();
     for (const b of $$(`button[data-fitted="${name}"]`)) b.setAttribute('aria-pressed', String(on));
     for (const el of $$(`.rng.fit[data-fitted="${name}"]`)) el.classList.toggle('off', !on);
@@ -2285,6 +3010,12 @@ async function main() {
       for (const end of ['lower', 'upper']) {
         if (Math.abs(J[n].q - J[n][end]) < 0.01 && stopper(n, end)) out.push(`${n} against the ${stopper(n, end)}`);
       }
+    }
+    // Held short of the arm itself: the part's title, so showAgainst()
+    // lights the part, and the links it would have met.
+    if (keepClearOn() && keepClear.against.length) {
+      out.push(`${keepClear.f.part.title.toLowerCase()} kept clear of the ` +
+               keepClear.against.map(plainLink).join(' and '));
     }
     return out.join(', ');
   }
@@ -2939,35 +3670,156 @@ async function main() {
                   : { x: Math.round((w - iw) / 2), y: h - ih - 64, w: iw, h: ih };
   }
 
-  // Record and replay: the arm's setpoints, sampled as they happen. The
-  // germ of a dataset, which Tier 6 records from the real arm.
+  // The wrist camera's picture: an inset like the overhead camera's, which
+  // the person can move and size the same way, kept apart (KEY). By
+  // default in the overhead's place, or under it while that one shows.
+  // Only with the mount on: taken off, there is no camera.
+  const wristButton = $('[data-wrist-view]');
+  if (wristCam) {
+    const KEY = '3vn-lab:inset-wrist';
+    let at = null;
+    try {
+      const got = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (got && [got.x, got.y, got.w].every(Number.isFinite)) at = got;
+    } catch (e) { at = null; }
+    const label = document.createElement('div');
+    label.className = 'cam-label movable';
+    label.setAttribute('aria-hidden', 'true');
+    label.textContent = 'wrist camera';
+    label.title = 'Drag to move the wrist camera\'s picture; drag its corner to size it; double-click to put it back';
+    const corner = document.createElement('div');
+    corner.className = 'cam-size';
+    label.appendChild(corner);
+    host.parentElement.appendChild(label);
+    const box = () => {
+      const w = host.clientWidth;
+      const h = host.clientHeight;
+      if (at && !phone()) {
+        const iw = Math.round(Math.min(Math.max(INSET_MIN, at.w), Math.max(INSET_MIN, w - 8, 0), 720));
+        const ih = Math.round((iw * 3) / 4);
+        const left = Math.round(Math.min(Math.max(0, at.x), Math.max(0, w - iw)));
+        const topY = Math.round(Math.min(Math.max(0, at.y), Math.max(0, h - ih)));
+        return { x: left, y: h - topY - ih, w: iw, h: ih };
+      }
+      // The overhead's place when that picture is off; under it when on
+      // (beside it would run under the Lab page's side panels).
+      const top = insetBox();
+      return cameraOn ? { ...top, y: Math.max(0, top.y - top.h - 8) } : top;
+    };
+    label.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || phone()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const sizing = e.target === corner;
+      const b = box();
+      const start = { x: b.x, y: host.clientHeight - b.y - b.h, w: b.w };
+      const x0 = e.clientX;
+      const y0 = e.clientY;
+      document.body.classList.add(sizing ? 'resizing-se' : 'moving');
+      const follow = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        const dx = ev.clientX - x0;
+        const dy = ev.clientY - y0;
+        at = sizing ? { ...start, w: Math.max(INSET_MIN, start.w + Math.max(dx, (dy * 4) / 3)) }
+          : { ...start, x: start.x + dx, y: start.y + dy };
+        const fit = box();
+        at = { x: fit.x, y: host.clientHeight - fit.y - fit.h, w: fit.w };
+        dirty = true;
+      };
+      const up = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        window.removeEventListener('pointermove', follow);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
+        document.body.classList.remove('resizing-se', 'moving');
+        if (at) { try { localStorage.setItem(KEY, JSON.stringify(at)); } catch (err) { /* off */ } }
+      };
+      window.addEventListener('pointermove', follow);
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+    });
+    label.addEventListener('dblclick', () => {
+      at = null;
+      try { localStorage.removeItem(KEY); } catch (e) { /* off */ }
+      dirty = true;
+    });
+    wristInset = { label, box, camera: wristCam };
+  }
+  // Shown: asked for, and the mount (so the camera) on the arm.
+  const wristMounted = () => Object.values(fitted).some((f) => f.on && f.part.camera);
+  function setWristView(on) {
+    wristViewOn = on;
+    const shown = !!wristInset && on && wristMounted();
+    if (wristInset) wristInset.label.hidden = !shown;
+    if (wristButton) {
+      wristButton.setAttribute('aria-pressed', String(shown));
+      wristButton.disabled = !wristMounted();
+      wristButton.title = wristMounted() ? 'The wrist camera\'s picture' : 'Put the wrist camera mount on first';
+    }
+    dirty = true;
+  }
+  if (wristButton) {
+    if (!wristInset) wristButton.hidden = true;
+    else wristButton.addEventListener('click', () => setWristView(!wristViewOn));
+  }
+  // On the Lab page with the mount on, the picture starts shown: it is
+  // what the mount is for. In a lesson's page, where the view is small,
+  // it waits for the button.
+  setWristView(!!wristInset && !INLINE);
+
+  // Record and replay: one recorder. It always keeps the arm's setpoints,
+  // sampled as they happen, for Replay and the Inspector's Dataset view.
+  // With the real arm armed, the Record panel's side (realRec, filled by
+  // the Arm code) also saves a training episode: cameras, servo counts.
+  // The tool bar's Record, the panel's button and Cross all toggle it.
   let recording = null;
   let recorded = null;
   const recButton = $('[data-record]');
   const playButton = $('[data-replay]');
-  if (recButton) recButton.addEventListener('click', () => {
-    if (recording) {
-      // The state at the moment Record stops, so a recording always ends
-      // where the arm is, however few frames the motion took.
-      recording.push({ t: (performance.now() - recording.t0) / 1000, q: ALL.map((n) => J[n].q) });
-      recorded = recording.length > 1 && recording.some((r) => r.q.some((v, k) => v !== recording[0].q[k]))
-        ? recording : null;
-      const seconds = recorded ? recorded[recorded.length - 1].t : 0;
-      recording = null;
-      recButton.setAttribute('aria-pressed', 'false');
-      playButton.disabled = !recorded;
-      if (recorded) events.set('record', performance.now());
-      say(recorded ? `recorded ${seconds.toFixed(1)} s, ${recorded.length} samples` : 'nothing recorded');
-    } else {
-      // And where it starts: the first sample is the arm as Record is pressed.
-      recording = [{ t: 0, q: ALL.map((n) => J[n].q) }];
-      recording.t0 = performance.now();
-      recButton.setAttribute('aria-pressed', 'true');
-      say('recording: move the arm, then press Record again');
+  const realRec = { armed: () => false, running: () => false, start: null, stop: null, paint: () => {} };
+  function recPaint() {
+    for (const b of $$('[data-record]')) b.setAttribute('aria-pressed', String(!!recording));
+    gate(playButton, recording ? 'recording' : !recorded ? 'record something first, or open an episode in the Dataset panel' : '',
+      'Replay the recording on the sim');
+    realRec.paint();
+  }
+  function recBegin() {
+    if (recording) return;
+    if (realRec.armed() && realRec.start) {
+      const why = realRec.start();
+      if (why) { recPaint(); return; }
     }
-  });
-  if (playButton) playButton.addEventListener('click', () => {
-    if (!recorded) return;
+    // The first sample is the arm as Record is pressed.
+    recording = [{ t: 0, q: ALL.map((n) => J[n].q) }];
+    recording.t0 = performance.now();
+    if (!realRec.running()) say('recording: move the arm, then press Record again');
+    recPaint();
+  }
+  // failed: why a real episode is thrown away; the sim's motion is kept.
+  function recEnd(failed) {
+    if (!recording) return;
+    // The state at the moment Record stops, so a recording always ends
+    // where the arm is, however few frames the motion took.
+    recording.push({ t: (performance.now() - recording.t0) / 1000, q: ALL.map((n) => J[n].q) });
+    const done = recording;
+    recording = null;
+    recorded = done.length > 1 && done.some((r) => r.q.some((v, k) => v !== done[0].q[k])) ? done : recorded;
+    if (recorded === done) events.set('record', performance.now());
+    if (realRec.running()) {
+      realRec.stop(failed);  // says what became of the episode
+    } else {
+      const seconds = recorded === done ? done[done.length - 1].t : 0;
+      say(recorded === done ? `recorded ${seconds.toFixed(1)} s, ${done.length} samples` : 'nothing recorded');
+    }
+    recPaint();
+  }
+  function recToggle() { if (recording) recEnd(); else recBegin(); }
+  padHooks.record = recToggle;
+  if (recButton) recButton.addEventListener('click', recToggle);
+  // Replay `recorded` on the sim. A recording from disk (the Dataset
+  // panel) is put in `recorded` first, so the Inspector shows it too.
+  function replay() {
+    if (!recorded || recording) return;
     // Drive to where the recording starts, at the speed limit, rather
     // than jump there: the real arm could not jump either.
     const first = recorded[0].q;
@@ -2978,7 +3830,14 @@ async function main() {
     cue = recorded;
     events.set('replay', performance.now());
     say('replaying: to the start first');
-  });
+  }
+  if (playButton) playButton.addEventListener('click', replay);
+  // From the Dataset panel: an episode's motion as the sim's recording.
+  function replayEpisode(samples) {
+    recorded = samples;
+    recPaint();
+    replay();
+  }
 
   // ----------------------------------------------------------- inspector
   const firstPane = $('.itabs [data-pane]');
@@ -3048,11 +3907,10 @@ async function main() {
         `Frames to see it, and every joint's own axes.`;
     } else if (pane === 'dataset') {
       ipane.innerHTML = datasetText();
-      inote.innerHTML = 'Your last recording, as the rows of one episode, resampled ' +
-        'to 30 frames a second: what the dataset lesson\'s collector writes, with the ' +
-        'camera\'s picture beside each row. In the browser the pictures are not kept. ' +
-        '<b>Planned:</b> a policy that turns rows like these back into motion; it waits ' +
-        'on the model in <em>Learn from demonstration</em>.' +
+      inote.innerHTML = 'The last recording, or the episode last replayed from the Dataset panel, as ' +
+        'the rows of one episode, resampled to 30 frames a second: what the dataset lesson\'s collector writes. ' +
+        ($('#p-record') ? 'Saved episodes, with their camera pictures, are in the tool bar\'s <b>Dataset</b> panel.'
+          : 'A sim recording keeps no pictures.') +
         (recorded ? ' <button class="chip" data-download>Download the episode (JSON)</button>' : '');
       const dl = $('[data-download]', inote);
       if (dl) dl.addEventListener('click', downloadEpisode);
@@ -3406,10 +4264,12 @@ async function main() {
   //      profile's numbers are labelled assumed, and a wrong direction
   //      drives a joint the wrong way at full speed the first time
   //      anything moves, so the page will not drive on them.
-  //   3. Arm: type MOVE, a word not a checkbox, as the deploy gate does.
-  //      The first goal is where the arm already is. Then the arm follows
+  //   3. Arm: an on/off switch, locked (with the reason on it) until every
+  //      check passes: calibrated, every servo answering, every joint in
+  //      reach. Off is always allowed and holds. The first goal is where the arm already is. Then the arm follows
   //      the sim, slowly: every goal is clamped to the URDF's limits and
-  //      to SLOW rad/s, whatever the sim does.
+  //      to the speed chosen in the panel (0.5 rad/s until changed, and again after a hold),
+  //      whatever the sim does.
   //   4. Hold: Esc, the Hold button, leaving the tab, or a servo that
   //      falls behind its goal (blocked, or turning the wrong way) stops
   //      following and holds where the arm is, torque on. Releasing the
@@ -3420,7 +4280,13 @@ async function main() {
   let leaderLive = false;
   const armBody = $('#arm-body');
   if (armBody) {
-    const SLOW = 0.5;          // rad/s: the first motions are small and slow
+    // rad/s a joint: the fastest a goal may move. 0.5 is what the real arm
+    // first moved at, and every arming starts there; 1.0 and 1.5 are for
+    // driving it once it is known to behave. The derated servo does about
+    // 1.7 (the profile's limit_derate), so 1.5 is the top. A hold puts it
+    // back to 0.5, and an episode keeps the speed it was recorded at.
+    const SPEEDS = [0.5, 1.0, 1.5];
+    let armSpeed = SPEEDS[0];
     const BEHIND = 0.25;       // rad between goal and arm before it is a fault ...
     const BEHIND_FOR = 600;    // ... for this long, in ms
     // A jaw that stops short while closing has closed on something: a
@@ -3430,6 +4296,7 @@ async function main() {
     const SQUEEZE = 0.12;      // rad, under BEHIND
     const CLOSING = Math.sign(model.gripper.closed - model.gripper.open) || -1;
     let gripping = false;
+    let keptClear = false;     // said once, until a goal is let through again
     const capped = new Set();  // joints already told they stop at the encoder's end
     let squeeze = SQUEEZE;     // eased off while the jaw works too hard
     // What the servos say about themselves, and the profile's rules for
@@ -3491,6 +4358,14 @@ async function main() {
     const gainJoints = named.filter((n) => Number.isInteger(model.servos[n].p_gain));
     const profileGains = () => Object.fromEntries(gainJoints.map((n) => [n, model.servos[n].p_gain]));
     const profileP = [...new Set(gainJoints.map((n) => model.servos[n].p_gain))];
+    // The joints the profile leaves at the servo's own P (LeRobot's 16), and
+    // that the Drive step may raise to the factory's 32 for faster driving:
+    // at 16 a joint trails its goal further the faster the goal moves. Not
+    // the jaw: it squeezes, and its squeeze is tuned at the P it has.
+    const P_CHOICES = [16, 32];
+    const otherJoints = named.filter((n) => !gainJoints.includes(n) && n !== GRIP);
+    let connectGains = {};     // P each servo held when connected: put back on disconnect
+    let otherP = null;         // the P chosen for otherJoints, or null: left alone
     const per = (2 * Math.PI) / model.counts_per_turn;
     let bus = null;
     let armed = false;
@@ -3522,6 +4397,21 @@ async function main() {
     const toCount = (n, rad) => clamp(Math.round(calOf(n).zero_count + (calOf(n).direction * rad) / per),
                                       0, model.counts_per_turn - 1);
     const saveCal = () => { try { localStorage.setItem(CAL_KEY, JSON.stringify(cal)); } catch (e) { /* off */ } };
+    // Saved calibrations, by name, for this profile: one arm on two mounts,
+    // or two arms, each keep their own. `cal` is the one in use (kept under
+    // CAL_KEY as before); cal.name says which saved one it came from, and
+    // cal.dirty that it changed since. The profile's own is not stored
+    // here: it is offered from the profile itself.
+    const LIB_KEY = `3vn-lab:calibrations:${model.profile}`;
+    let library = {};
+    try { library = JSON.parse(localStorage.getItem(LIB_KEY) || '{}') || {}; } catch (e) { library = {}; }
+    const checkedCal = (c) => !!(c && c.joints && named.every((n) => c.joints[n] &&
+      isCount(c.joints[n].zero_count) && isDir(c.joints[n].direction)));
+    for (const k of Object.keys(library)) if (!checkedCal(library[k])) delete library[k];
+    const saveLibrary = () => { try { localStorage.setItem(LIB_KEY, JSON.stringify(library)); } catch (e) { /* off */ } };
+    const copyCal = (c) => JSON.parse(JSON.stringify(c));
+    // A change to the calibration in use: it no longer matches what it was loaded from.
+    const calChanged = () => { if (cal) cal.dirty = true; };
     // The profile's own numbers, when its `calibration:` block says they
     // were measured on an arm (make find-zero, or this panel, written
     // into the profile). Then they are offered as a calibration, on a
@@ -3550,7 +4440,7 @@ async function main() {
     // Joints the calibration in use reads outside where they may be sent.
     // Arming starts from where the arm is, clamped into its limits, so a
     // joint read outside them would be driven to the limit at once, faster
-    // than SLOW: what numbers from another arm (a horn a tooth round) or a
+    // than the speed cap: what numbers from another arm (a horn a tooth round) or a
     // wrong zero look like. REACH_SLACK covers a jaw squeezed a little past
     // closed, which upstream's -10 degrees of slack allows for.
     const REACH_SLACK = 0.05;   // rad
@@ -3585,28 +4475,37 @@ async function main() {
         '<td class="p">–</td><td class="o">–</td><td class="z"></td>' +
         `<td><button class="tiny" data-dir="${escHTML(n)}" disabled title="Check which way is positive">±?</button></td></tr>`).join('') +
       '</tbody></table></div>' +
-      '<p class="arm-step">1 · Calibrate, with the arm limp</p>' +
+      '<p class="arm-step">1 · Calibration</p>' +
+      '<p class="sub">Which numbers turn servo counts into joint angles. Pick a saved one, or measure ' +
+      'a new one below and save it under a name.</p>' +
+      '<div class="arm-buttons"><label class="sub">In use <select id="arm-cal-pick" aria-label="Calibration in use"></select></label>' +
+      '<button class="chip" id="arm-cal-delete" disabled>Delete</button></div>' +
+      '<div class="arm-buttons"><input id="arm-cal-name" class="arm-name" aria-label="Name to save the calibration as" ' +
+      'autocomplete="off" spellcheck="false" placeholder="name, e.g. arm 1 on the clamp" maxlength="40">' +
+      '<button class="chip" id="arm-cal-save" disabled>Save</button>' +
+      '<button class="chip" id="arm-cal-copy" disabled>Copy for the profile</button></div>' +
+      '<p class="sub" id="arm-cal"></p>' +
+      '<p class="arm-step">Measure a calibration, with the arm limp</p>' +
       '<p class="sub">Hold the arm in the zero pose -- the sim at <b>home</b>, jaw closed: upper arm ' +
       'vertical, forearm and wrist level -- and press <b>Record zero</b>. Then, for each joint, press its ' +
       '<b>±?</b> and move that joint by hand a little the way its ring\'s arrow points (turn on ' +
       '<b>Frames</b> to see the arrows): the page reads which way the count went.</p>' +
       '<div class="arm-buttons"><button class="chip" id="arm-zero" disabled>Record zero</button>' +
-      '<button class="chip" id="arm-forget" disabled>Forget calibration</button>' +
-      (profileCal
-        ? `<button class="chip" id="arm-use-profile" disabled>Use the profile's (measured ${escHTML(profileCal.date)})</button>`
-        : '') +
+      '<button class="chip" id="arm-forget" disabled>Start over</button>' +
       '</div>' +
-      '<p class="sub" id="arm-cal"></p>' +
       '<details><summary>For the profile</summary><p class="sub">Measured numbers belong in the ' +
       'profile, never in code: these lines replace the <code>joints:</code> block\'s.</p>' +
       '<pre class="code" id="arm-yaml"></pre></details>' +
       '<p class="arm-step">2 · Drive</p>' +
-      '<p class="sub">The arm then follows the sim, at most ' + SLOW + ' rad/s a joint, inside the URDF\'s limits. ' +
+      '<p class="sub">The arm then follows the sim, at most the speed below a joint, inside the URDF\'s limits. ' +
       'Nothing here stops it hitting the bench, or you. Clear the space around it, keep a hand on the ' +
-      'power switch, and type <b>MOVE</b> to arm.</p>' +
-      '<div class="arm-buttons"><input id="arm-word" aria-label="Type MOVE to arm" autocomplete="off" ' +
-      'spellcheck="false" placeholder="MOVE" maxlength="8"><button class="chip" id="arm-arm" disabled>Arm</button>' +
-      '<button class="chip arm-hold" id="arm-hold" disabled>Hold (Esc)</button></div>' +
+      'power switch, then turn the arm on. Esc, leaving the tab, or a fault turns it off and holds.</p>' +
+      '<div class="arm-buttons"><button class="arm-switch" id="arm-arm" role="switch" aria-checked="false" disabled>' +
+      '<span class="knob"></span><span class="arm-switch-text">Arm off</span></button>' +
+      '<label class="sub">Speed <select id="arm-speed" aria-label="Fastest a joint moves">' +
+      SPEEDS.map((v) => `<option value="${v}">${v.toFixed(1)} rad/s</option>`).join('') +
+      '</select></label>' +
+      '</div>' +
       '<p class="sub" id="arm-why"></p>' +
       '<div class="arm-buttons"><button class="chip" id="arm-release" disabled>Release torque</button></div>' +
       (gainJoints.length
@@ -3619,7 +4518,17 @@ async function main() {
           `<button class="chip" id="arm-p-low" disabled>P ${LEROBOT_P} (LeRobot's)</button>` +
           `<button class="chip" id="arm-p-profile" disabled>P ${profileP.join('/')} (the profile's)</button></div>` +
           '<p class="sub" id="arm-gain"></p>'
-        : '');
+        : '') +
+      (otherJoints.length
+        ? '<p class="sub">The profile leaves ' + otherJoints.map(escHTML).join(', ') + ' at the servos\' own P. ' +
+          'Driving faster, 32 keeps them closer to their goals: watch <b>load</b> and <b>°C</b>, and go back if a joint buzzes.</p>' +
+          '<div class="arm-buttons"><label class="sub">P on ' + otherJoints.map(escHTML).join(', ') +
+          ' <select id="arm-p-other" aria-label="Position gain on the joints the profile leaves alone">' +
+          '<option value="">as the servos are</option>' +
+          P_CHOICES.map((v) => `<option value="${v}">${v}${v === LEROBOT_P ? ' (LeRobot\'s)' : ' (factory)'}</option>`).join('') +
+          '</select></label></div>'
+        : '') +
+      '<p class="sub">Recording episodes is in the Record panel (the tool bar\'s Dataset).</p>';
     const live = document.createElement('div');
     live.className = 'arm-live';
     live.hidden = true;
@@ -3629,21 +4538,20 @@ async function main() {
     // Looked up inside the panel, never the whole document: an element
     // elsewhere on the page (lesson prose is markdown, which can carry
     // HTML) with the same id would otherwise be found first, and the
-    // Arm button and the MOVE word are the safety gate.
+    // Arm switch is the safety gate.
     const el = (id) => armBody.querySelector(`#${id}`);
     function show(text) { el('arm-state').textContent = text; }
     // The gate, as one test. paint() uses it to enable the Arm button and
     // the click handler checks it again, so the button's disabled
     // attribute is a display of the gate, not the gate itself.
-    const mayArm = () => !!(bus && !armed && measured() && !watching &&
-      ids.every((id) => Number.isFinite(lastCounts[id])) && !outOfReach().length &&
-      el('arm-word').value.trim() === 'MOVE');
+    const mayArm = () => !!(bus && !armed && !arming && measured() && !watching &&
+      ids.every((id) => Number.isFinite(lastCounts[id])) && !outOfReach().length);
     // What still stands between the reader and the Arm button, in the
     // order they will meet it: the same tests as mayArm(), said in words.
     function armLock() {
       if (!bus) return 'connect first';
       const zeroless = named.filter((n) => !(cal && cal.joints && cal.joints[n] && isCount(cal.joints[n].zero_count)));
-      if (zeroless.length) return 'record the zero first (step 1)';
+      if (zeroless.length) return 'pick a calibration, or measure one (step 1)';
       const dirless = named.filter((n) => !isDir(cal.joints[n].direction));
       if (dirless.length) return `check the direction (±?) of ${dirless.join(', ')}`;
       if (watching) return `finish the direction check of ${watching.name}: move it, or Forget`;
@@ -3653,8 +4561,44 @@ async function main() {
         return `with this calibration ${out.join(', ')} ${out.length > 1 ? 'read' : 'reads'} outside ` +
           'its limits: the first goal would snap it there. Check the calibration is this arm\'s';
       }
-      if (el('arm-word').value.trim() !== 'MOVE') return 'type MOVE in the box';
       return 'wait';
+    }
+    // The calibration menu: what is in use, and what could be.
+    const today = () => new Date().toISOString().slice(0, 10);
+    const calChoice = () => (!cal ? 'none'
+      : cal.dirty || (!cal.name && cal.source !== 'profile') ? 'current'
+        : cal.source === 'profile' && !cal.name ? 'profile' : `lib:${cal.name}`);
+    function paintCalPick() {
+      const pick = el('arm-cal-pick');
+      const names = Object.keys(library).sort((a, b) => a.localeCompare(b));
+      const opt = (v, text) => `<option value="${escHTML(v)}">${escHTML(text)}</option>`;
+      const choice = calChoice();
+      const html = [
+        choice === 'none' ? opt('none', profileCal ? 'None: watch only' : 'None: the profile\'s assumed numbers, watch only') : '',
+        choice === 'current' ? opt('current', cal.name ? `${cal.name} (changed, not saved)`
+          : measured() ? `Measured here ${cal.measured || ''} (not saved)` : 'Being measured…') : '',
+        profileCal ? opt('profile', `The profile's (measured ${profileCal.date})`) : '',
+        ...names.map((n) => opt(`lib:${n}`, `${n} (saved ${library[n].saved || library[n].measured || ''})`)),
+      ].join('');
+      if (pick.dataset.html !== html) { pick.innerHTML = html; pick.dataset.html = html; }
+      pick.value = choice;
+      pick.disabled = busy() || !!watching;
+      pick.title = busy() ? 'Not while the arm is on' : watching ? 'Finish the direction check first' : '';
+      const del = el('arm-cal-delete');
+      del.disabled = busy() || !choice.startsWith('lib:');
+      del.title = choice.startsWith('lib:') ? `Delete the saved ${choice.slice(4)}` : 'Pick a saved calibration to delete it';
+      const nameBox = el('arm-cal-name');
+      if (document.activeElement !== nameBox && !nameBox.value && cal && cal.name) nameBox.value = cal.name;
+      const save = el('arm-cal-save');
+      const wanted = nameBox.value.trim();
+      const unchanged = !!cal && wanted === cal.name && !cal.dirty;
+      save.disabled = busy() || !measured() || !wanted || unchanged;
+      save.title = busy() ? 'Not while the arm is on' : !measured() ? 'Measure every joint\'s zero and direction first'
+        : !wanted ? 'Type a name first' : unchanged ? 'Already saved'
+          : library[wanted] && wanted !== cal.name ? `Replace the saved ${wanted}` : `Save as ${wanted}`;
+      save.textContent = library[wanted] && wanted !== (cal && cal.name) ? 'Replace' : 'Save';
+      el('arm-cal-copy').disabled = !measured();
+      el('arm-cal-copy').title = measured() ? 'Copy the joints: block for so101_follower.yaml' : 'Nothing measured to copy';
     }
     function paint() {
       const connected = !!bus;
@@ -3662,24 +4606,38 @@ async function main() {
       el('arm-disconnect').hidden = !connected;
       el('arm-zero').disabled = !connected || busy();
       el('arm-forget').disabled = !cal || busy();
-      const useProfile = el('arm-use-profile');
-      if (useProfile) {
-        // Nothing to take when this browser already holds exactly these.
-        const same = measured() && !unlikeProfile().length;
-        useProfile.disabled = busy() || same;
-        useProfile.title = busy() ? 'Not while armed' : same ? 'Already in use' : 'Take the profile\'s measured numbers';
-      }
-      el('arm-arm').disabled = !mayArm();
-      el('arm-why').textContent = armed || mayArm() ? '' : `Arm is locked: ${armLock()}.`;
-      el('arm-hold').disabled = !armed;
+      el('arm-forget').title = busy() ? 'Not while the arm is on' : !cal ? 'Nothing measured yet' : 'Clear the numbers being measured';
+      el('arm-zero').title = !connected ? 'Connect first' : busy() ? 'Not while the arm is on' : 'Take every joint\'s count now as its zero';
+      paintCalPick();
+      // The switch: on while armed (or arming), and only turned on when
+      // the gate passes. Off is always allowed.
+      const sw = el('arm-arm');
+      const on = armed || arming;
+      sw.setAttribute('aria-checked', String(on));
+      sw.disabled = !on && !mayArm();
+      $('.arm-switch-text', sw).textContent = arming ? 'Arming…' : armed ? 'Arm on' : 'Arm off';
+      sw.title = on ? 'Turn off: the arm holds where it is, torque on (Esc does the same)' : mayArm() ? 'Turn on: the arm follows the sim' : `Locked: ${armLock()}`;
+      el('arm-why').textContent = on || mayArm() ? '' : `Arm is locked: ${armLock()}.`;
+      paintRec();
       if (gainJoints.length) {
         const off = !connected || arming || gainBusy || !R;
-        el('arm-p-low').disabled = off;
-        el('arm-p-profile').disabled = off;
+        const pWhy = !connected ? 'connect first' : arming ? 'arming' : gainBusy ? 'writing a gain' : !R ? 'connecting' : '';
+        gate(el('arm-p-low'), pWhy, `P ${LEROBOT_P} on ${gainJoints.join(' and ')}, until power-off`);
+        gate(el('arm-p-profile'), pWhy, `P ${profileP.join('/')} on ${gainJoints.join(' and ')}, until power-off`);
+      }
+      if (otherJoints.length) {
+        // Not while recording: an episode keeps one P, saved in its episode.json.
+        const pick = el('arm-p-other');
+        gate(pick, !connected ? 'connect first' : arming ? 'arming' : gainBusy ? 'writing a gain' : !R ? 'connecting'
+          : rec ? 'recording: an episode keeps one P' : '', 'Position gain on these joints, until power-off or disconnect');
+        if (!gainBusy) pick.value = otherP === null ? '' : String(otherP);
+      }
+      if (gainJoints.length) {
         const now = gainJoints.map((n) => `${n} ${Number.isInteger(gains[n]) ? gains[n] : '?'}`).join(', ');
         el('arm-gain').textContent = connected ? `P now: ${now}.` : '';
       }
-      el('arm-release').disabled = !connected || armed;
+      gate(el('arm-release'), !connected ? 'connect first' : armed ? 'turn the arm off first: limp, it falls' : '',
+        'Torque off: the arm goes limp and falls, so support it');
       el('arm-release').textContent = releaseAsk > performance.now() ? 'The arm will fall: press again' : 'Release torque';
       for (const b of $$('[data-dir]', armBody)) {
         b.disabled = !connected || busy() || !(cal && cal.joints);
@@ -3710,26 +4668,26 @@ async function main() {
       const differ = unlikeProfile();
       el('arm-cal').textContent = (measured()
         ? (cal.source === 'profile'
-          ? `Calibration from the profile, measured ${cal.measured || ''}. Check it: at home, every rad reads about 0.`
+          ? `The profile's calibration, measured ${cal.measured || ''}. Check it: at home, every rad reads about 0.`
           : cal.source === 'profile-edited'
-            ? `Calibration from the profile, measured ${cal.measured || ''}, with directions re-checked here ${cal.edited || ''}.`
-            : `Calibration measured in this browser, ${cal.measured || ''}.`)
-        : cal ? 'Calibration started: every joint needs its zero and its direction.'
+            ? `The profile's calibration, measured ${cal.measured || ''}, with directions re-checked here ${cal.edited || ''}: not saved.`
+            : cal.name && !cal.dirty ? `${cal.name}, measured ${cal.measured || ''}.`
+              : `Measured here ${cal.measured || ''}, not saved: name it and press Save to keep it.`)
+        : cal ? 'Being measured: every joint needs its zero and its direction.'
           : profileCal
-            ? `The profile's calibration was measured ${profileCal.date}, but the page does not drive on it until you ` +
-              'choose it: press Use the profile\'s, or Record zero to measure your own.'
-            : 'Using the profile\'s calibration, labelled assumed: the sim can follow the arm, but the page will not drive it. ' +
+            ? `No calibration in use: the page will not drive the arm. Pick the profile's (measured ${profileCal.date}) ` +
+              'or a saved one, or Record zero to measure.'
+            : 'The profile\'s calibration is labelled assumed: the sim can follow the arm, but the page will not drive it. ' +
               'Start with Record zero: the ±? buttons unlock after it.') +
-        (measured() && differ.length
-          ? ` The profile's (measured ${profileCal.date}) differs for ${differ.join(', ')}: ` +
-            differ.map((n) => {
-              const here = cal.joints[n] || {};
-              const there = model.servos[n];
-              const sign = (d) => (d > 0 ? '+1' : d < 0 ? '−1' : '?');
-              return `${n} ${here.zero_count} ${sign(here.direction)} here, ` +
-                `${there.zero_count} ${sign(there.direction)} there`;
-            }).join('; ') + '.'
+        (measured() && differ.length && cal.source !== 'profile'
+          ? ` Unlike the profile's (measured ${profileCal.date}) for ${differ.length === named.length ? 'every joint' : differ.join(', ')}: hover for the numbers.`
           : '');
+      el('arm-cal').title = measured() && differ.length ? differ.map((n) => {
+        const here = cal.joints[n] || {};
+        const there = model.servos[n];
+        const sign = (d) => (d > 0 ? '+1' : d < 0 ? '−1' : '?');
+        return `${n}: ${here.zero_count} ${sign(here.direction)} here, ${there.zero_count} ${sign(there.direction)} in the profile`;
+      }).join('\n') : '';
       el('arm-yaml').textContent = named.map((n) => {
         const s = calOf(n);
         return `  ${(n + ':').padEnd(15)}{servo: ${model.servo.toLowerCase()}, id: ${model.servos[n].id}, ` +
@@ -3745,7 +4703,6 @@ async function main() {
         (hot ? ` · hottest ${nameOf(hot.id)}, ${hot.celsius} °C` : '') +
         (gripping ? ` · gripping, squeeze ${squeeze.toFixed(2)} rad` : '');
     }
-    el('arm-word').addEventListener('input', paint);
 
     // The sim takes the arm's pose: read-only, connected and not armed.
     function mirror() {
@@ -3803,8 +4760,42 @@ async function main() {
       }
       return null;
     }
-    // The learner's P back to the profile's, if they changed it.
+    // P on the pan and wrist joints, chosen in the Drive step: RAM only, as
+    // every gain here, and put back as the servos held it on disconnect.
+    async function chooseOtherP(p) {
+      if (!bus || !R || arming || gainBusy || rec) return;
+      gainBusy = true;
+      paint();
+      try {
+        const want = Object.fromEntries(otherJoints.map((n) =>
+          [n, p === null ? connectGains[n] : p]).filter(([, v]) => Number.isInteger(v)));
+        const why = await setGains(want);
+        if (!why) otherP = p;
+        show(why ? `P not changed: ${why}.`
+          : p === null ? `P on ${otherJoints.join(', ')} back to what the servos held.`
+            : `P ${p} on ${otherJoints.join(', ')}, until power-off or disconnect.`);
+      } catch (e) {
+        show(`P not changed: ${e.message || e}.`);
+      } finally {
+        gainBusy = false;
+        paint();
+      }
+    }
+    if (otherJoints.length) {
+      el('arm-p-other').addEventListener('change', (e) =>
+        chooseOtherP(e.target.value === '' ? null : Number(e.target.value)));
+    }
+    // The learner's P back to the profile's, if they changed it, and the
+    // pan and wrist joints' back to what the servos held.
     async function gainsBack() {
+      if (bus && R && otherP !== null) {
+        otherP = null;
+        try {
+          const why = await setGains(Object.fromEntries(otherJoints.map((n) => [n, connectGains[n]])
+            .filter(([, v]) => Number.isInteger(v))));
+          if (why) say(`real arm: pan and wrist gain not put back: ${why}`);
+        } catch (e) { /* the bus is going: power-off puts the servo's own back */ }
+      }
       if (!bus || !R || !learnerP) return;
       learnerP = false;
       try {
@@ -3835,18 +4826,600 @@ async function main() {
       el('arm-p-profile').addEventListener('click', () => chooseP(false));
     }
 
+    // ---------------- step 4: episodes for training
+    // Sampled 30 times a second while armed: each servo's present position
+    // and the goal this page last sent it, in servo counts (import turns
+    // them into the profile's degrees, as the terminal recorder does), and
+    // a 320 x 240 picture from each camera, stretched from 640 x 480 as
+    // policy_arm.py's are. Written when the episode stops, episode.json
+    // last, so a folder without it is a half-written one.
+    const recBody = $('#record-body');
+    if (recBody) recBody.innerHTML =
+            '<p class="sub">One recorder for the sim and the real arm: Record in the tool bar, the button below and ✕ on the controller all start and stop it. Unarmed, it keeps the sim\'s motion in this page (Replay; the Inspector\'s Dataset view). Armed, drive the arm with a controller (or the keys). Each episode saves what the cameras ' +
+      'saw, where every joint was and where it was told to go, 30 times a second, into the folder you choose: ' +
+      'choose <code>datasets/policy/incoming</code>. Then <code>make policy-import NAME=…</code> makes the ' +
+      'training dataset. Put the pieces somewhere new each time, and keep your hands out of the picture. ' +
+      'Circle on the controller holds the arm.</p>' +
+      ('showDirectoryPicker' in window ? '' : '<p class="sub">This browser cannot write to a folder: it needs Chrome or Edge.</p>') +
+      '<div class="arm-buttons"><button class="chip" id="rec-folder">Choose folder…</button>' +
+      '<span class="sub" id="rec-where"></span></div>' +
+      '<div class="arm-buttons rec-fields"><label class="sub">Dataset <input id="rec-name" value="teleop" list="rec-names" ' +
+      'spellcheck="false" autocomplete="off" maxlength="48"></label><datalist id="rec-names"></datalist>' +
+      '<label class="sub">Task <input id="rec-task" placeholder="move the blocks from the left to the right" ' +
+      'autocomplete="off" maxlength="120"></label></div>' +
+      '<div class="arm-buttons rec-fields"><label class="sub">Front <select id="rec-front"></select></label>' +
+      '<label class="sub">Wrist <select id="rec-wrist"><option value="">none</option></select></label>' +
+      '<button class="chip" id="rec-cams">Start cameras</button>' +
+      '<button class="chip" id="rec-cams-off" hidden>Stop cameras</button></div>' +
+      '<div class="rec-views"><video id="rec-front-view" muted playsinline hidden title="front"></video>' +
+      '<video id="rec-wrist-view" muted playsinline hidden title="wrist"></video></div>' +
+      '<div class="arm-buttons"><button class="chip" id="rec-go" disabled>Record (✕)</button>' +
+      '<button class="chip" id="rec-drop" disabled>Throw the last away</button></div>' +
+      '<p class="sub" id="rec-state" role="status"></p>' +
+      '<p class="arm-step">Episodes</p>' +
+      '<p class="sub" id="ds-note">Choose the folder above to see the episodes in it, from any session.</p>' +
+      '<div class="ds-list" id="ds-list" role="list"></div>' +
+      '<div class="ds-view" id="ds-view" hidden>' +
+      '<p class="sub" id="ds-title"></p>' +
+      '<div class="rec-views"><figure><img id="ds-front" alt="front camera"><figcaption>front</figcaption></figure>' +
+      '<figure id="ds-wrist-fig"><img id="ds-wrist" alt="wrist camera"><figcaption>wrist</figcaption></figure></div>' +
+      '<input type="range" id="ds-frame" min="0" max="0" value="0" aria-label="Frame">' +
+      '<div class="arm-buttons"><button class="chip" id="ds-play">Play</button>' +
+      '<button class="chip" id="ds-replay">Replay on the sim</button>' +
+      '<button class="chip" id="ds-delete">Throw away…</button>' +
+      '<button class="chip" id="ds-close">Close</button></div>' +
+      '<pre class="code ds-row" id="ds-row"></pre></div>';
+    const rel = (id) => recBody.querySelector(`#${id}`);
+    function recShow(text) { rel('rec-state').textContent = text; say(text.toLowerCase()); }
+    const REC = { fps: 30, width: 320, height: 240, seconds: 180, movedDeg: 5 };
+    let recDir = null;
+    const recCams = {};              // camera -> {stream, video, canvas}
+    let rec = null;                  // the episode being recorded
+    let recSaving = false;
+    let recLast = null;              // {parent, name}: the last episode written
+    let recKept = 0;
+    let lastGoals = null;            // counts sent this cycle, by servo id
+    const recName = () => rel('rec-name').value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+    const recTask = () => rel('rec-task').value.trim();
+    const stampNow = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    function paintRec() {
+      const go = rel('rec-go');
+      go.textContent = recording ? 'Stop (✕)' : recSaving ? 'Saving…' : armed ? 'Record an episode (✕)' : 'Record the sim (✕)';
+      // The same reasons recStart() refuses with, shown before the press.
+      const why = recording ? '' : recSaving ? 'still saving the last episode' : !armed ? ''
+        : !recDir ? (recDirAsk ? `reopen ${recDirAsk.name} first` : 'choose a folder first')
+          : !recCams.front ? 'start the cameras first' : !recName() ? 'name the dataset' : !recTask() ? 'say what the episodes do, in Task' : '';
+      go.disabled = recSaving || !!why;
+      go.title = recording ? 'Stop: the episode is saved' : why ? `Locked: ${why}` : !armed ? 'Unarmed: the sim\'s motion, kept in this page'
+        : 'Record an episode: cameras, joints and goals';
+      rel('rec-folder').textContent = recDirAsk && !recDir ? `Reopen ${recDirAsk.name}` : recDir ? 'Change folder…' : 'Choose folder…';
+      const busyRec = rec ? 'recording' : recSaving ? 'saving the last episode' : '';
+      gate(rel('rec-folder'), busyRec, 'Where episodes are written, and read from');
+      gate(rel('rec-name'), busyRec, 'The dataset: a folder of episodes. Pick one to see its episodes below');
+      gate(rel('rec-task'), busyRec, 'What the episodes show the arm doing: training reads it');
+      rel('rec-drop').title = !recLast ? 'No episode saved this session' : rec || recSaving ? 'Not while recording or saving' : `Delete ${recLast.name}`;
+      paintEpisodes();
+      paintViewer();
+      rel('rec-drop').disabled = !recLast || !!rec || recSaving;
+      const camsOn = !!recCams.front;
+      rel('rec-cams').textContent = camsOn ? 'Restart cameras' : 'Start cameras';
+      rel('rec-cams-off').hidden = !camsOn;
+      for (const id of ['rec-cams', 'rec-cams-off', 'rec-front', 'rec-wrist']) gate(rel(id), busyRec ? `${busyRec}: an episode keeps its cameras` : '');
+      // An episode is recorded at one speed: it is in its episode.json.
+      gate(el('arm-speed'), rec ? 'recording: an episode keeps one speed' : '', 'Fastest a joint moves; back to 0.5 after any hold');
+      rel('rec-where').textContent = recDir ? `writing to ${recDir.name}/${recName() || '…'}` : '';
+      if (rec) {
+        const t = (performance.now() - rec.start) / 1000;
+        rel('rec-state').textContent = `Recording episode: ${t.toFixed(1)} s, ${rec.rows.length} samples. ` +
+          'Cross or Stop ends it; Circle or Esc holds the arm and throws it away.';
+      } else if (!recSaving && !rel('rec-state').textContent) {
+        rel('rec-state').textContent = recKept ? `${recKept} episode(s) saved this session.` : '';
+      }
+    }
+    async function writeFile(dir, name, data) {
+      const handle = await dir.getFileHandle(name, { create: true });
+      const out = await handle.createWritable();
+      await out.write(data);
+      await out.close();
+    }
+    async function listCams() {
+      const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      for (const [id, none] of [['rec-front', false], ['rec-wrist', true]]) {
+        const pick = rel(id);
+        const was = pick.value;
+        pick.innerHTML = (none ? '<option value="">none</option>' : '') + all.map((d, k) =>
+          `<option value="${escHTML(d.deviceId)}">${escHTML(d.label || `camera ${k + 1}`)}</option>`).join('');
+        const saved = localStorage.getItem(`lab.${id}`);
+        const has = (v) => v !== null && [...pick.options].some((o) => o.value === v);
+        if (has(was) && was) pick.value = was;
+        else if (has(saved)) pick.value = saved;
+      }
+      // Two named cameras and no wrist chosen yet: the wrist is the other one.
+      const front = rel('rec-front'), wrist = rel('rec-wrist');
+      if (!wrist.value && localStorage.getItem('lab.rec-wrist') === null && all.length === 2 && all.every((d) => d.label)) {
+        wrist.value = all.find((d) => d.deviceId !== front.value).deviceId;
+      }
+    }
+    function stopCams(why) {
+      for (const c of Object.values(recCams)) for (const t of c.stream.getTracks()) t.stop();
+      for (const k of Object.keys(recCams)) delete recCams[k];
+      for (const cam of ['front', 'wrist']) { const v = rel(`rec-${cam}-view`); v.srcObject = null; v.hidden = true; }
+      if (why) recShow(why);
+      paint();
+    }
+    async function startCams() {
+      if (rec) return;               // a running episode keeps its cameras
+      stopCams();
+      const want = { front: rel('rec-front').value, wrist: rel('rec-wrist').value };
+      try {
+        for (const cam of ['front', 'wrist']) {
+          if (cam === 'wrist' && (!want.wrist || want.wrist === want.front)) continue;
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { ...(want[cam] ? { deviceId: { exact: want[cam] } } : {}), width: { ideal: 640 }, height: { ideal: 480 } },
+          });
+          const video = rel(`rec-${cam}-view`);
+          video.srcObject = stream;
+          video.hidden = false;
+          await video.play().catch(() => {});
+          const canvas = document.createElement('canvas');
+          canvas.width = REC.width;
+          canvas.height = REC.height;
+          recCams[cam] = { stream, video, canvas, ctx: canvas.getContext('2d') };
+          const track = stream.getVideoTracks()[0];
+          if (track) track.addEventListener('ended', () => {
+            if (recCams[cam] && recCams[cam].stream === stream) stopCams(`The ${cam} camera went away (unplugged?). Start the cameras again.`);
+          });
+        }
+        rel('rec-wrist-view').hidden = !recCams.wrist;
+        await listCams();
+        const label = (cam) => recCams[cam].stream.getVideoTracks()[0].label || cam;
+        const size = (cam) => { const t = recCams[cam].stream.getVideoTracks()[0].getSettings(); return `${t.width}x${t.height}`; };
+        recShow(`Cameras on: front ${label('front')} (${size('front')})` +
+             (recCams.wrist ? `, wrist ${label('wrist')} (${size('wrist')})`
+               : want.wrist && want.wrist === want.front ? ', no wrist camera: it was the same as the front one' : ', no wrist camera') +
+             '. A dataset keeps the cameras it starts with.');
+      } catch (e) {
+        stopCams();
+        recShow(e && e.name === 'NotReadableError'
+          ? 'A camera is there but would not start: another app or the Webcam panel may be holding it.'
+          : `The cameras did not start: ${e.message || e}.`);
+      }
+      paint();
+    }
+    // Called by the shared recorder when it starts with the arm armed: a
+    // reason not to record, or null and the real episode is running.
+    function recStart() {
+      if (rec || recSaving) return 'still saving the last episode';
+      const why = !recDir ? 'choose a folder first' : !recCams.front ? 'start the cameras first'
+        : !armed ? 'arm first: an episode is the arm driven' : !recName() ? 'name the dataset'
+          : !recTask() ? 'say what the episodes do, in Task' : null;
+      if (why) { recShow(`Not recording: ${why}.`); rumble(0.5, 0, 200); paint(); return why; }
+      // start: when the episode began, for its times; t0: the schedule,
+      // which moves on when a sample is late.
+      rec = { start: performance.now(), t0: performance.now(), k: 0, rows: [], gaps: 0, timer: null,
+              cams: Object.keys(recCams), frames: Object.fromEntries(Object.keys(recCams).map((c) => [c, []])),
+              by: padIndex !== null ? 'controller' : 'keys', speed: armSpeed };
+      rumble(0.2, 0.6, 120);
+      say('recording an episode');
+      recTick();
+      return null;
+    }
+    // One picture from a camera as a JPEG Blob (null if none came). The
+    // encoding runs in capture.js, a worker: on this thread, two cameras
+    // at 30 a second took about a third of the real arm's cycles, and the
+    // arm followed the controller in steps. Only the shrink to the
+    // episode's size happens here, and createImageBitmap does that off
+    // the thread too. A browser without OffscreenCanvas encodes here.
+    let capture = null;
+    const pending = new Map();
+    let grabs = 0;
+    function grab(cam) {
+      const c = recCams[cam];
+      if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') {
+        c.ctx.drawImage(c.video, 0, 0, REC.width, REC.height);
+        return new Promise((done) => c.canvas.toBlob(done, 'image/jpeg', 0.9));
+      }
+      if (!capture) {
+        capture = new Worker(`./capture.js${V}`, { type: 'module' });
+        capture.onmessage = ({ data }) => {
+          const done = pending.get(data.n);
+          pending.delete(data.n);
+          if (done) done(data.blob || null);
+        };
+      }
+      const n = grabs++;
+      return new Promise((done) => {
+        pending.set(n, done);
+        createImageBitmap(c.video, { resizeWidth: REC.width, resizeHeight: REC.height, resizeQuality: 'medium' })
+          .then((bitmap) => capture.postMessage({ cam, n, bitmap, width: REC.width, height: REC.height, quality: 0.9 }, [bitmap]))
+          .catch(() => { pending.delete(n); done(null); });
+      });
+    }
+    function recTick() {
+      const r = rec;
+      if (!r) return;
+      if (!armed) { recEnd('the arm stopped following'); return; }
+      const now = performance.now();
+      const t = (now - r.start) / 1000;
+      const state = ids.map((id) => lastCounts[id]);
+      const goal = ids.map((id) => (lastGoals ? lastGoals[id] : undefined));
+      if (state.every(Number.isFinite) && goal.every(Number.isFinite)) {
+        r.rows.push([t, ...state, ...goal]);
+        for (const cam of r.cams) r.frames[cam].push(grab(cam));
+      } else {
+        r.gaps += 1;
+      }
+      r.k += 1;
+      if (t >= REC.seconds) { recEnd(); return; }
+      // On a schedule, as the terminal recorder keeps one: late, the
+      // schedule moves rather than bunching samples up.
+      let next = r.t0 + (r.k * 1000) / REC.fps;
+      if (next < now) { r.t0 += now - next; next = now; }
+      r.timer = setTimeout(recTick, next - now);
+    }
+    async function recStop(failed) {
+      const r = rec;
+      if (!r) return;
+      rec = null;
+      clearTimeout(r.timer);
+      const rows = r.rows;
+      const seconds = rows.length > 1 ? rows[rows.length - 1][0] - rows[0][0] : 0;
+      const degOf = (c) => (c * 360) / model.counts_per_turn;
+      const moved = Math.max(0, ...named.map((n, k) => {
+        const col = rows.map((row) => row[1 + k]);
+        return col.length ? degOf(Math.max(...col) - Math.min(...col)) : 0;
+      }));
+      const drop = failed ? failed
+        : rows.length < REC.fps ? 'under a second of it'
+          : moved < REC.movedDeg ? `no joint moved ${REC.movedDeg}° (an empty episode teaches the model to stand still)` : null;
+      if (drop) { recShow(`Episode thrown away: ${drop}.`); rumble(0.5, 0, 200); paint(); return; }
+      recSaving = true;
+      recShow(`Saving ${rows.length} samples…`);
+      paint();
+      try {
+        const name = recName();
+        const parent = await recDir.getDirectoryHandle(name, { create: true });
+        const epName = `episode-${stampNow()}`;
+        const ep = await parent.getDirectoryHandle(epName, { create: true });
+        // One file per camera, the pictures one after another, and each
+        // one's size in episode.json: Chrome checks every new file it
+        // writes, and with a file per picture it saved 90 pictures a minute.
+        const frameBytes = {};
+        for (const cam of r.cams) {
+          // A picture that did not come (the camera between frames) is
+          // the one before it again, so every sample keeps a picture.
+          const blobs = await Promise.all(r.frames[cam]);
+          for (let k = 0; k < blobs.length; k++) if (!blobs[k]) blobs[k] = blobs[k - 1] || blobs.find(Boolean);
+          if (!blobs.every(Boolean)) throw new Error(`no picture came from the ${cam} camera`);
+          frameBytes[cam] = blobs.map((b) => b.size);
+          await writeFile(ep, `${cam}.jpgs`, new Blob(blobs, { type: 'application/octet-stream' }));
+        }
+        const head = ['t', ...named.map((n) => `${n}.state`), ...named.map((n) => `${n}.goal`)].join(',');
+        await writeFile(ep, 'samples.csv', [head, ...rows.map((row) =>
+          [row[0].toFixed(4), ...row.slice(1)].join(','))].join('\n') + '\n');
+        const rate = seconds > 0 ? (rows.length - 1) / seconds : 0;
+        await writeFile(ep, 'episode.json', JSON.stringify({
+          format: '3vn-teleop/2', profile: model.profile, task: recTask(), fps: REC.fps,
+          width: REC.width, height: REC.height, joints: named, ids, cameras: r.cams,
+          samples: rows.length, seconds: Number(seconds.toFixed(3)), gaps: r.gaps, frame_bytes: frameBytes,
+          recorded: new Date().toISOString(), driven_by: r.by,
+          // The fastest a goal could move while this was recorded, rad/s a joint.
+          max_speed: r.speed,
+          // The calibration the counts were recorded with: what turns them
+          // back into angles (the Dataset panel's replay; import uses the profile's).
+          calibration: { name: cal && cal.name ? cal.name : null, measured: cal ? cal.measured || null : null,
+            joints: Object.fromEntries(named.map((n) => [n, { zero_count: calOf(n).zero_count, direction: calOf(n).direction }])) },
+          columns: 't in seconds, then each joint\'s present position and the goal this page sent it, in servo counts',
+          p_gain: Object.fromEntries(named.map((n) => [n, Number.isInteger(gains[n]) ? gains[n] : null])),
+        }, null, 2) + '\n');
+        recLast = { parent, name: epName };
+        recKept += 1;
+        listDatasets().catch(() => {});
+        rumble(0.3, 0.3, 120);
+        recShow(`Episode saved: ${rows.length} samples in ${seconds.toFixed(1)} s, ${name}/${epName}` +
+             (rate < REC.fps * 0.9 ? ` (only ${rate.toFixed(0)} a second: worth throwing away)` : '') +
+             `. ${recKept} this session.`);
+      } catch (e) {
+        recShow(`The episode was not saved: ${e.message || e}.`);
+      } finally {
+        recSaving = false;
+        paint();
+      }
+    }
+    rel('rec-folder').addEventListener('click', async () => {
+      if (!('showDirectoryPicker' in window)) { recShow('This browser cannot write to a folder: use Chrome or Edge.'); return; }
+      try {
+        if (recDirAsk && (await recDirAsk.requestPermission({ mode: 'readwrite' })) === 'granted') {
+          await useFolder(recDirAsk);
+        } else {
+          await useFolder(await window.showDirectoryPicker({ id: '3vn-teleop', mode: 'readwrite' }));
+        }
+        recShow(`Episodes go to ${recDir.name}/${recName() || '…'}.`);
+      } catch (e) {
+        if (!(e && e.name === 'AbortError')) recShow(`No folder: ${e.message || e}.`);
+      }
+      paint();
+    });
+    rel('rec-cams').addEventListener('click', startCams);
+    rel('rec-cams-off').addEventListener('click', () => stopCams('Cameras off.'));
+    for (const id of ['rec-front', 'rec-wrist']) rel(id).addEventListener('change', () => {
+      localStorage.setItem(`lab.${id}`, rel(id).value);
+      if (recCams.front) startCams();  // on already: switch to the new pick
+    });
+    window.addEventListener('pagehide', () => stopCams());
+    rel('rec-name').addEventListener('input', () => { closeEpisode(); paint(); });
+    rel('rec-task').addEventListener('input', paint);
+    rel('rec-go').addEventListener('click', recToggle);
+    rel('rec-drop').addEventListener('click', async () => {
+      if (!recLast || rec || recSaving) return;
+      try {
+        await recLast.parent.removeEntry(recLast.name, { recursive: true });
+        recShow(`Thrown away: ${recLast.name}.`);
+        recKept -= 1;
+        if (viewing && viewing.ep.name === recLast.name) closeEpisode();
+        recLast = null;
+        await listDatasets();
+      } catch (e) {
+        recShow(`Not thrown away: ${e.message || e}.`);
+      }
+      paint();
+    });
+    // ---------------- the folder, remembered, and the episodes in it
+    // The folder's handle is kept in IndexedDB (a handle cannot go in
+    // localStorage). On the next visit Chrome still asks once before the
+    // page may use it again: the Choose button then says Reopen.
+    const HANDLE_DB = '3vn-lab', HANDLE_STORE = 'handles', HANDLE_KEY = `rec-dir:${model.profile}`;
+    function handleDB() {
+      return new Promise((done, fail) => {
+        const open = indexedDB.open(HANDLE_DB, 1);
+        open.onupgradeneeded = () => open.result.createObjectStore(HANDLE_STORE);
+        open.onsuccess = () => done(open.result);
+        open.onerror = () => fail(open.error);
+      });
+    }
+    async function handleKeep(handle) {
+      const db = await handleDB();
+      await new Promise((done) => { const t = db.transaction(HANDLE_STORE, 'readwrite'); t.objectStore(HANDLE_STORE).put(handle, HANDLE_KEY); t.oncomplete = done; t.onerror = done; });
+    }
+    async function handleGet() {
+      const db = await handleDB();
+      return new Promise((done) => { const r = db.transaction(HANDLE_STORE).objectStore(HANDLE_STORE).get(HANDLE_KEY); r.onsuccess = () => done(r.result || null); r.onerror = () => done(null); });
+    }
+    let recDirAsk = null;            // a remembered folder waiting for permission
+    async function useFolder(handle) {
+      recDir = handle;
+      recDirAsk = null;
+      handleKeep(handle).catch(() => {});
+      await listDatasets();
+      paint();
+    }
+    // Reopening needs only the stored handle, not the picker that made it.
+    if (window.indexedDB) {
+      handleGet().then(async (h) => {
+        if (!h || recDir || typeof h.queryPermission !== 'function') return;
+        if ((await h.queryPermission({ mode: 'readwrite' })) === 'granted') await useFolder(h);
+        else { recDirAsk = h; paint(); }
+      }).catch(() => {});
+    }
+    // Every dataset (a folder of episode-* folders) under the chosen folder.
+    let datasets = {};               // name -> [{name, meta, dir}], newest first
+    async function listDatasets() {
+      datasets = {};
+      if (!recDir) return;
+      for await (const [name, h] of recDir.entries()) {
+        if (h.kind !== 'directory') continue;
+        const eps = [];
+        for await (const [epName, ep] of h.entries()) {
+          if (ep.kind !== 'directory' || !epName.startsWith('episode-')) continue;
+          try {
+            const meta = JSON.parse(await (await (await ep.getFileHandle('episode.json')).getFile()).text());
+            eps.push({ name: epName, meta, dir: ep, parent: h });
+          } catch (e) { eps.push({ name: epName, meta: null, dir: ep, parent: h }); }
+        }
+        if (eps.length) datasets[name] = eps.sort((a, b) => b.name.localeCompare(a.name));
+      }
+      rel('rec-names').innerHTML = Object.keys(datasets).map((n) => `<option value="${escHTML(n)}">`).join('');
+      paintEpisodes();
+    }
+    let viewing = null;              // {ep, rows, pics: {cam: [Blob]}, k, timer}
+    function paintEpisodes() {
+      const list = rel('ds-list');
+      const name = recName();
+      const eps = datasets[name] || [];
+      rel('ds-note').textContent = !recDir
+        ? (recDirAsk ? `Reopen ${recDirAsk.name} (above) to see its episodes.` : 'Choose the folder above to see the episodes in it, from any session.')
+        : !eps.length ? `No episodes in ${recDir.name}/${name || '…'} yet` +
+            (Object.keys(datasets).length ? `: pick a dataset (${Object.keys(datasets).join(', ')}) in the Dataset box.` : '.')
+          : `${eps.length} episode(s) in ${recDir.name}/${name}, newest first.`;
+      const html = eps.map((ep, k) => {
+        const m = ep.meta;
+        const facts = !m ? 'half written (no episode.json)'
+          : [`${(m.seconds || 0).toFixed(1)} s`, (m.cameras || []).join('+') || 'no camera',
+            m.max_speed ? `${m.max_speed} rad/s` : '', m.calibration && m.calibration.name ? m.calibration.name : '',
+            m.task ? `“${m.task}”` : ''].filter(Boolean).join(' · ');
+        return `<button class="ds-ep" role="listitem" data-ep="${k}"${viewing && viewing.ep === ep ? ' aria-current="true"' : ''}>` +
+          `<b>${escHTML(ep.name.replace('episode-', ''))}</b> <span>${escHTML(facts)}</span></button>`;
+      }).join('');
+      if (list.dataset.html !== html) { list.innerHTML = html; list.dataset.html = html; }
+      for (const b of $$('.ds-ep', list)) gate(b, rec ? 'recording' : recSaving ? 'saving' : '', 'Open: its pictures and rows');
+    }
+    // The calibration an episode's counts were recorded with: its own, or,
+    // for one recorded before episodes kept it, the one in use here.
+    const epCal = (m) => (m.calibration && m.calibration.joints ? m.calibration.joints : null);
+    async function openEpisode(ep) {
+      closeEpisode();
+      const m = ep.meta;
+      if (!m) { recShow(`${ep.name} has no episode.json: half written. Throw it away.`); return; }
+      try {
+        const text = await (await (await ep.dir.getFileHandle('samples.csv')).getFile()).text();
+        const rows = text.trim().split('\n').slice(1).map((line) => line.split(',').map(Number));
+        const pics = {};
+        for (const cam of m.cameras || []) {
+          const sizes = (m.frame_bytes || {})[cam];
+          if (!sizes) continue;
+          const all = await (await ep.dir.getFileHandle(`${cam}.jpgs`)).getFile();
+          let at = 0;
+          pics[cam] = sizes.map((n) => { const b = all.slice(at, at + n, 'image/jpeg'); at += n; return b; });
+        }
+        viewing = { ep, rows, pics, k: 0, timer: null, urls: {} };
+        rel('ds-view').hidden = false;
+        rel('ds-frame').max = String(Math.max(0, rows.length - 1));
+        rel('ds-wrist-fig').hidden = !pics.wrist;
+        rel('ds-title').textContent = `${ep.name} · ${rows.length} samples · ${(m.seconds || 0).toFixed(1)} s · ` +
+          `${m.driven_by || ''}${m.task ? ` · ${m.task}` : ''}` +
+          (epCal(m) ? '' : ' · recorded before episodes kept their calibration: replay uses the one in use here');
+        showFrame(0);
+      } catch (e) {
+        recShow(`Could not open ${ep.name}: ${e.message || e}.`);
+      }
+      paint();
+    }
+    function closeEpisode() {
+      if (!viewing) return;
+      clearInterval(viewing.timer);
+      for (const u of Object.values(viewing.urls)) URL.revokeObjectURL(u);
+      viewing = null;
+      rel('ds-view').hidden = true;
+    }
+    function showFrame(k) {
+      const v = viewing;
+      if (!v) return;
+      v.k = Math.max(0, Math.min(v.rows.length - 1, k));
+      rel('ds-frame').value = String(v.k);
+      for (const cam of ['front', 'wrist']) {
+        const pic = v.pics[cam] && v.pics[cam][v.k];
+        if (v.urls[cam]) URL.revokeObjectURL(v.urls[cam]);
+        v.urls[cam] = pic ? URL.createObjectURL(pic) : '';
+        rel(`ds-${cam}`).src = v.urls[cam];
+      }
+      const m = v.ep.meta;
+      const joints = m.joints || named;
+      const row = v.rows[v.k];
+      const c = epCal(m);
+      const deg = (n, count) => { const j = c && c[n] ? c[n] : calOf(n); return (j.direction * (count - j.zero_count) * per * 180 / Math.PI).toFixed(1); };
+      rel('ds-row').textContent = `t ${row[0].toFixed(2)} s   frame ${v.k + 1}/${v.rows.length}\n` +
+        joints.map((n, i) => `${n.padEnd(14)} at ${deg(n, row[1 + i]).padStart(7)}°   told ${deg(n, row[1 + joints.length + i]).padStart(7)}°`).join('\n');
+    }
+    // The episode's present positions, as the sim's recording: radians in
+    // ALL's order, a joint the episode lacks kept where the sim has it.
+    function episodeSamples(v) {
+      const m = v.ep.meta;
+      const joints = m.joints || named;
+      const c = epCal(m);
+      return v.rows.map((row) => ({ t: row[0] - v.rows[0][0], q: ALL.map((n) => {
+        const i = joints.indexOf(n);
+        if (i < 0) return J[n].q;
+        const j = c && c[n] ? c[n] : calOf(n);
+        return clamp(j.direction * (row[1 + i] - j.zero_count) * per, J[n].lower, J[n].upper);
+      }) }));
+    }
+    rel('ds-list').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ep]');
+      if (!b || b.disabled) return;
+      openEpisode((datasets[recName()] || [])[Number(b.dataset.ep)]);
+    });
+    rel('ds-frame').addEventListener('input', (e) => showFrame(Number(e.target.value)));
+    rel('ds-play').addEventListener('click', () => {
+      const v = viewing;
+      if (!v) return;
+      if (v.timer) { clearInterval(v.timer); v.timer = null; paint(); return; }
+      if (v.k >= v.rows.length - 1) showFrame(0);
+      const fps = v.ep.meta.fps || 30;
+      v.timer = setInterval(() => {
+        if (v.k >= v.rows.length - 1) { clearInterval(v.timer); v.timer = null; paint(); return; }
+        showFrame(v.k + 1);
+      }, 1000 / fps);
+      paint();
+    });
+    rel('ds-replay').addEventListener('click', () => {
+      if (!viewing || armed || arming || recording) return;
+      replayEpisode(episodeSamples(viewing));
+      recShow(`Replaying ${viewing.ep.name} on the sim.`);
+    });
+    rel('ds-delete').addEventListener('click', async () => {
+      const v = viewing;
+      if (!v || rec || recSaving) return;
+      if (!confirm(`Throw away ${v.ep.name}? Its folder is deleted from ${recDir.name}/${recName()}, and cannot be brought back.`)) return;
+      try {
+        await v.ep.parent.removeEntry(v.ep.name, { recursive: true });
+        if (recLast && recLast.name === v.ep.name) { recLast = null; recKept -= 1; }
+        recShow(`Thrown away: ${v.ep.name}.`);
+        closeEpisode();
+        await listDatasets();
+      } catch (e) {
+        recShow(`Not thrown away: ${e.message || e}.`);
+      }
+      paint();
+    });
+    rel('ds-close').addEventListener('click', () => { closeEpisode(); paint(); });
+    function paintViewer() {
+      const v = viewing;
+      if (!v) return;
+      rel('ds-play').textContent = v.timer ? 'Pause' : 'Play';
+      const replayWhy = armed || arming ? 'Not while the real arm is on: it would follow the replay'
+        : recording ? 'Not while recording' : '';
+      rel('ds-replay').disabled = !!replayWhy;
+      rel('ds-replay').title = replayWhy || 'Play the arm\'s motion on the 3D arm';
+      rel('ds-delete').disabled = !!rec || recSaving;
+      rel('ds-delete').title = rec || recSaving ? 'Not while recording or saving' : 'Delete this episode\'s folder';
+    }
+
+    // Until the page has been allowed a camera once, the browser lists at
+    // most one camera, with no name, so a second (wrist) camera cannot be
+    // picked. Opening a menu asks once, then lists every camera by name;
+    // a camera plugged in later appears by itself.
+    async function unlockCams() {
+      const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      if (all.length && all.every((d) => d.label)) return;
+      const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+      for (const t of s.getTracks()) t.stop();
+      await listCams();
+    }
+    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+      listCams().catch(() => {});
+      for (const id of ['rec-front', 'rec-wrist']) {
+        rel(id).addEventListener('pointerdown', () => { unlockCams().catch(() => {}); });
+        rel(id).addEventListener('focus', () => { unlockCams().catch(() => {}); });
+      }
+      if (navigator.mediaDevices.addEventListener) {
+        navigator.mediaDevices.addEventListener('devicechange', () => { listCams().catch(() => {}); });
+      }
+    }
+    padHooks.hold = (why) => hold(why);
+    realRec.start = recStart;
+    realRec.stop = recStop;
+    realRec.running = () => !!rec;
+    realRec.armed = () => armed;
+    realRec.paint = () => paint();
+    padHooks.speed = () => (armed ? armSpeed : Infinity);
+    const speedPick = el('arm-speed');
+    function setSpeed(v, why) {
+      armSpeed = SPEEDS.includes(v) ? v : SPEEDS[0];
+      speedPick.value = String(armSpeed);
+      if (why !== undefined) say(`real arm speed ${armSpeed} rad/s${why}`);
+    }
+    speedPick.addEventListener('change', () => {
+      setSpeed(Number(speedPick.value), '');
+      if (armed) show(`The arm follows the sim at up to ${armSpeed} rad/s. Esc holds.`);
+    });
+
     // Stop following, and hold where the arm is now: torque stays on.
     async function hold(why) {
       if (arming) holdAsked = why;
       if (!armed) return;
       armed = false;
       sent = null;
+      lastGoals = null;
+      if (armSpeed !== SPEEDS[0]) setSpeed(SPEEDS[0], ': back to the first speed after a hold');
+      const dropped = rec ? ' The episode being recorded was thrown away.' : '';
+      if (rec) recEnd(`the arm was held (${why})`);
       try {
         const counts = await bus.positions(ids);
         const goals = {};
         for (const id of ids) if (Number.isFinite(counts[id])) goals[id] = counts[id];
         await bus.goals(goals);
-        show(`Holding: ${why}. Torque is on; the arm keeps this pose.`);
+        show(`Holding: ${why}. Torque is on; the arm keeps this pose.${dropped}`);
       } catch (e) {
         show(`${why}, and the bus did not answer the hold. The servos keep their last goal: ` +
              'use the power switch.');
@@ -3868,6 +5441,7 @@ async function main() {
         const c = counts[model.servos[watching.name].id];
         if (Number.isFinite(c) && Math.abs(c - watching.from) > 60) {
           cal.joints[watching.name].direction = Math.sign(c - watching.from);
+          calChanged();
           const today = new Date().toISOString().slice(0, 10);
           // Changed here, so no longer exactly the profile's numbers; its
           // zeros and its measured date still are, so say both.
@@ -3888,6 +5462,7 @@ async function main() {
         const dt = Math.min(0.2, (now - sentAt) / 1000);
         sentAt = now;
         const goals = {};
+        const was = { ...sent };
         for (const n of named) {
           const [lo, hi] = reach(n);
           const want = clamp(J[n].q, lo, hi);
@@ -3895,7 +5470,7 @@ async function main() {
             capped.add(n);
             say(`real ${n} stops at ${fmt(want, 2)} rad: its servo's encoder ends there with this zero`);
           }
-          sent[n] += clamp(want - sent[n], -SLOW * dt, SLOW * dt);
+          sent[n] += clamp(want - sent[n], -armSpeed * dt, armSpeed * dt);
           const at = toRad(n, counts[model.servos[n].id]);
           // The jaw closed on something: hold it there, squeezing.
           // Free, the jaw keeps within a few hundredths of its goal, so this
@@ -3927,6 +5502,27 @@ async function main() {
             delete behindSince[n];
           }
         }
+        // A part that keeps clear (the wrist camera mount) is held to it
+        // here too: the real arm goes to each goal a joint at a time, each
+        // at its own speed, not along the sim's path, so its goals are
+        // checked as well. Closer in than the last goal: the last goal.
+        if (keepClearOn()) {
+          const after = keepClear.touchingAt(sent);
+          if (keepClear.count(after) > 0 && keepClear.count(after) > keepClear.count(keepClear.touchingAt(was))) {
+            for (const n of named) {
+              sent[n] = was[n];
+              goals[model.servos[n].id] = toCount(n, sent[n]);
+            }
+            if (!keptClear) {
+              keptClear = true;
+              say(`real arm held short: the ${keepClear.f.part.title.toLowerCase()} would come too near the ` +
+                  `${Object.keys(after).map(plainLink).join(' and ')}`);
+            }
+          } else {
+            keptClear = false;
+          }
+        }
+        lastGoals = goals;
         await bus.goals(goals);
       } else if (!silent.length && !leaderLive) {
         mirror();
@@ -3958,6 +5554,8 @@ async function main() {
         learnerP = false;
         // What the servos hold now: another tool (LeRobot) may have changed it.
         for (const n of named) gains[n] = await bus.readValue(model.servos[n].id, R.pGain);
+        connectGains = { ...gains };
+        otherP = null;
         show(`Connected at ${model.bus.baud} baud. Read only: ` +
              (leaderLive ? 'the sim follows the leader arm' : 'the sim follows the arm') + ', nothing is written.');
         paint();
@@ -3989,7 +5587,7 @@ async function main() {
         if (!Number.isFinite(c)) { show(`${n} is silent: no zero recorded.`); return; }
         joints[n] = { zero_count: c, direction: null };
       }
-      cal = { joints, measured: null };
+      cal = { joints, measured: null, name: null, dirty: true };
       saveCal();
       show('Zero recorded. Now each joint\'s direction: its ±? button, then move it by hand the way its arrow points.');
       paint();
@@ -4008,31 +5606,73 @@ async function main() {
       show(`Move ${n} by hand a little the way its ring's arrow points.`);
       paint();
     });
-    const useProfileButton = el('arm-use-profile');
-    if (useProfileButton) useProfileButton.addEventListener('click', () => {
-      if (busy() || !profileCal) return;
-      const joints = {};
-      for (const n of named) {
-        joints[n] = { zero_count: model.servos[n].zero_count, direction: model.servos[n].direction };
+    el('arm-cal-pick').addEventListener('change', (e) => {
+      const v = e.target.value;
+      if (busy() || watching) { paint(); return; }
+      if (cal && cal.dirty && v !== 'current' &&
+          !confirm('The calibration in use has changes that are not saved. Switch anyway, and lose them?')) { paint(); return; }
+      if (v === 'profile' && profileCal) {
+        const joints = {};
+        for (const n of named) joints[n] = { zero_count: model.servos[n].zero_count, direction: model.servos[n].direction };
+        cal = { joints, measured: profileCal.date, source: 'profile', name: null, dirty: false };
+        show(`Using the profile's calibration, measured ${profileCal.date}. Hold the arm at home: every rad should read about 0.`);
+      } else if (v.startsWith('lib:') && library[v.slice(4)]) {
+        cal = { ...copyCal(library[v.slice(4)]), name: v.slice(4), dirty: false, source: 'saved' };
+        show(`Using ${cal.name}. Hold the arm at home: every rad should read about 0.`);
+      } else if (v === 'none') {
+        cal = null;
       }
-      cal = { joints, measured: profileCal.date, source: 'profile' };
-      watching = null;
-      saveCal();
-      show(`Using the profile's calibration, measured ${profileCal.date}. Hold the arm at home: every rad should read about 0. ` +
-           'Arming still takes MOVE.');
+      el('arm-cal-name').value = cal && cal.name ? cal.name : '';
+      if (cal) saveCal(); else { try { localStorage.removeItem(CAL_KEY); } catch (err) { /* off */ } }
       paint();
+    });
+    el('arm-cal-name').addEventListener('input', paint);
+    el('arm-cal-name').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !el('arm-cal-save').disabled) el('arm-cal-save').click(); });
+    el('arm-cal-save').addEventListener('click', () => {
+      const name = el('arm-cal-name').value.trim();
+      if (busy() || !measured() || !name) return;
+      if (library[name] && name !== cal.name && !confirm(`Replace the saved calibration ${name}?`)) return;
+      const joints = Object.fromEntries(named.map((n) => [n, { zero_count: cal.joints[n].zero_count, direction: cal.joints[n].direction }]));
+      library[name] = { joints, measured: cal.measured || today(), saved: today() };
+      saveLibrary();
+      cal = { ...cal, name, dirty: false, source: 'saved' };
+      saveCal();
+      show(`Saved as ${name}.`);
+      paint();
+    });
+    el('arm-cal-delete').addEventListener('click', () => {
+      const v = calChoice();
+      if (busy() || !v.startsWith('lib:')) return;
+      const name = v.slice(4);
+      if (!confirm(`Delete the saved calibration ${name}? Its numbers stay in use, not saved, until you pick another.`)) return;
+      delete library[name];
+      saveLibrary();
+      cal = { ...cal, name: null, dirty: true };
+      saveCal();
+      el('arm-cal-name').value = '';
+      show(`${name} deleted. Its numbers are still in use, not saved.`);
+      paint();
+    });
+    el('arm-cal-copy').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(el('arm-yaml').textContent + '\n');
+        show('Copied: paste it over the joints: block of the profile (so101_follower.yaml).');
+      } catch (e) {
+        show('Could not copy: open For the profile, below, and copy it from there.');
+      }
     });
     el('arm-forget').addEventListener('click', () => {
       if (busy()) return;
       watching = null;
+      if (cal && cal.dirty && !confirm('Throw away the calibration being measured? It is not saved.')) return;
       cal = null;
       try { localStorage.removeItem(CAL_KEY); } catch (e) { /* off */ }
-      show('Calibration forgotten: back to the profile\'s assumed numbers.');
+      show('Cleared: no calibration in use. Pick one, or Record zero to measure.');
       paint();
     });
     el('arm-arm').addEventListener('click', async () => {
-      if (arming || !mayArm()) return;
-      el('arm-word').value = '';
+      if (armed || arming) { hold('the Arm switch was turned off'); return; }
+      if (!mayArm()) return;
       arming = true;
       holdAsked = null;
       const calAtArm = cal;
@@ -4082,11 +5722,10 @@ async function main() {
       // measured from.
       supplyAtArm = Number.isFinite(lowest(lastStates)) ? lowest(lastStates) : null;
       armed = true;
-      show(`Armed: the arm follows the sim at up to ${SLOW} rad/s. Esc holds.`);
+      show(`Armed: the arm follows the sim at up to ${armSpeed} rad/s. Esc holds.`);
       say('real arm armed');
       paint();
     });
-    el('arm-hold').addEventListener('click', () => hold('Hold pressed'));
     el('arm-release').addEventListener('click', async () => {
       // Never while armed or arming: limp mid-motion, the arm falls.
       if (!bus || armed || arming) return;
@@ -4170,15 +5809,15 @@ async function main() {
       const on = !!bus;
       el('leader-connect').hidden = on;
       el('leader-disconnect').hidden = !on;
-      el('leader-zero').disabled = !on;
-      el('leader-forget').disabled = !cal;
+      gate(el('leader-zero'), on ? '' : 'connect the leader first', 'Take every joint\'s count now as its zero');
+      gate(el('leader-forget'), cal ? '' : 'nothing calibrated', 'Clear the leader\'s calibration');
       for (const n of named) {
         const row = $(`tr[data-leader="${n}"]`, leaderBody);
         const c = counts[model.servos[n].id];
         $('.c', row).textContent = c === null || c === undefined ? (on ? 'silent' : '–') : String(c);
         $('.r', row).textContent = Number.isFinite(c) ? fmt(toRad(n, c), 2) : '–';
         const b = $('[data-ldir]', row);
-        b.disabled = !on || !zeroed();
+        gate(b, !on ? 'connect the leader first' : !zeroed() ? 'record zero first' : '', 'Check which way is positive');
         const d = cal && cal.joints && cal.joints[n] && cal.joints[n].direction;
         b.textContent = watching && watching.name === n ? 'move it…' : d === 1 ? '+1' : d === -1 ? '−1' : '±?';
       }
@@ -4458,6 +6097,7 @@ async function main() {
     if (check.view && check.view !== 'frames' &&
         (!inspectOpen() || pane !== check.view)) return false;
     if (check.did && !events.has(check.did)) return false;
+    if (check.taken_off && (!fitted[check.taken_off] || fitted[check.taken_off].on)) return false;
     return true;
   }
   // In order: only the current task is checked. Checked all at once, a
@@ -4496,6 +6136,10 @@ async function main() {
   //   plan(n)        the sorting policy's next plan at n points (see
   //                  planAhead), or null with no plan
   //   highlight(l)   rings on the named joints; [] gives them back
+  //   keepClear(q)   {link: points within reach} for the part that keeps
+  //                  clear (the wrist camera mount) at pose q ({joint:
+  //                  radians}, the rest where they are), or null with none
+  //                  on: what scripts/keep_clear.py says at the same pose
   lab.flowApi = Object.freeze({
     joints: () => [...ALL],
     targets: () => Object.fromEntries(ALL.map((n) => [n, n === GRIP ? gripTarget : target[n]])),
@@ -4506,6 +6150,8 @@ async function main() {
     }),
     packetFor: (goal) => packetFor(typeof goal === 'function' ? goal : (n) => goal[n]),
     plan: (n) => (sorter ? sorter.plan(n) : null),
+    keepClear: (q) => (keepClearOn() ? keepClear.touchingAt(
+      Object.fromEntries(Object.entries(q || {}).filter(([n, v]) => J[n] && Number.isFinite(v)))) : null),
     highlight: (names) => {
       flowLit.clear();
       for (const n of names || []) if (J[n] && ALL.includes(n)) flowLit.add(n);
@@ -4529,7 +6175,41 @@ async function main() {
     last = now;
     for (const n of ALL) before[n] = J[n].q;
     stepControllers(now);
+    stepPad(dt);
     stepGame(dt);
+    // A part that keeps clear (the wrist camera mount): a step that brings
+    // it closer in to the arm is taken back, and whatever was driving the
+    // arm (a key, a slider, the controller, a replay) stops there.
+    if (keepClearOn() && ALL.some((n) => J[n].q !== before[n])) {
+      pose();
+      const t = keepClear.touching(false);
+      const hits = keepClear.count(t);
+      if (hits > 0 && hits > keepClear.hits) {
+        // As far along the step as it may go: halved six times, so where it
+        // stops does not depend on how big a frame's step was.
+        const after = Object.fromEntries(ALL.map((n) => [n, J[n].q]));
+        const at = (f) => { for (const n of ALL) J[n].q = before[n] + (after[n] - before[n]) * f; pose(); };
+        let ok = 0, over = 1;
+        for (let k = 0; k < 6; k++) {
+          const mid = (ok + over) / 2;
+          at(mid);
+          const h = keepClear.count(keepClear.touching(false));
+          if (h === 0 || h <= keepClear.hits) ok = mid; else over = mid;
+        }
+        at(ok);   // drawn where it stopped: the next check reads this
+        ctl.arm = ctl.gripper = null;
+        player = null;
+        cue = null;
+        ARM.forEach((n) => { target[n] = J[n].q; });
+        gripTarget = J[GRIP].q;
+        keepClear.against = Object.keys(t);
+        keepClear.at = now;
+        events.set('kept-clear', now);
+      } else {
+        keepClear.hits = hits;
+        if (!hits && now - keepClear.at > 1500) keepClear.against = [];
+      }
+    }
     let moving = false;
     for (const n of ALL) {
       J[n].v = (J[n].q - before[n]) / dt;
@@ -4560,6 +6240,17 @@ async function main() {
       if (changed) { touching = now_touching; highlight(); status(); }
       settleFitted();
       settleMine();
+      // How close the part that keeps clear is, as the arm is drawn now
+      // (moved by the real arm too): what the next step is held to.
+      if (keepClearOn()) {
+        const t = keepClear.touching(false);
+        keepClear.hits = keepClear.count(t);
+        if (keepClear.hits) { keepClear.against = Object.keys(t); keepClear.at = now; }
+        else if (now - keepClear.at > 1500) keepClear.against = [];
+      } else if (keepClear) {
+        keepClear.hits = 0;
+        keepClear.against = [];
+      }
       const nowAgainst = againstNow();
       if (nowAgainst !== against) { against = nowAgainst; showAgainst(); status(); }
       for (const [name, row] of Object.entries(rows)) {
@@ -4612,6 +6303,25 @@ async function main() {
           Object.assign(cameraLabel.style, { left: `${b.x}px`, bottom: `${b.y}px`,
                                              width: `${b.w}px`, height: `${b.h}px` });
         }
+      }
+      if (wristInset && !wristInset.label.hidden) {
+        // The wrist camera's picture, drawn the same way: what a policy
+        // trained on the real wrist camera would see from here.
+        const box = wristInset.box();
+        renderer.setScissorTest(true);
+        renderer.setScissor(box.x, box.y, box.w, box.h);
+        renderer.setViewport(box.x, box.y, box.w, box.h);
+        renderer.setClearColor(scene.fog ? scene.fog.color : 0x000000, 1);
+        renderer.clear();
+        const glassOn = reachMesh && reachMesh.visible;
+        if (glassOn) reachMesh.visible = false;
+        renderer.render(scene, wristInset.camera);
+        if (glassOn) reachMesh.visible = true;
+        renderer.setClearColor(0x000000, 0);
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, host.clientWidth, host.clientHeight);
+        Object.assign(wristInset.label.style, { left: `${box.x}px`, bottom: `${box.y}px`,
+                                                width: `${box.w}px`, height: `${box.h}px` });
       }
       dirty = false;
     }

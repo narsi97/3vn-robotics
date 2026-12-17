@@ -56,6 +56,8 @@ THREE = 'vendor/three'
 LAB_JS = 'scripts/lab/lab.js'
 # The real arm over Web Serial: loaded by lab.js only when it is opened.
 LAB_SERIAL = 'scripts/lab/serial.js'
+# The recorder's picture encoder, a worker: off the real arm's thread.
+LAB_CAPTURE = 'scripts/lab/capture.js'
 THREE_FILES = ('three.module.min.js', 'OrbitControls.js')
 #: three.js's MIT licence, fetched and pinned with it. MIT's one condition
 #: is that the permission notice travels with every copy, and neither
@@ -84,7 +86,8 @@ CHECK_KEYS = {
     'contact': 'true: some part of the arm is into the bench',
     'step': '1 to the number of jog steps: the teleop step size selected',
     'view': 'frames, states, tf or bus: that view is open',
-    'did': 'home, jog, no-base, record or replay: it happened',
+    'did': 'home, jog, no-base, record, replay or kept-clear: it happened',
+    'taken_off': 'a fitted part: the reader has taken it off the arm in the view',
 }
 VIEWS = ('frames', 'states', 'tf', 'bus', 'dataset')
 
@@ -102,6 +105,8 @@ FEATURES = {
     'bus': 'the inspector\'s servo bus view, the packet on the wire',
     'clamp': 'the table clamp the real arm is fitted with, under and beside its base: the '
              'base turns only as far as the clamp lets the shoulder',
+    'wrist_cam': 'the wrist camera the real arm is fitted with: upstream\'s camera mount in '
+                 'place of the gripper\'s body, and the camera\'s picture inset in the view',
     'cube': 'a cube on the bench to reach for',
     'camera': 'an overhead camera, and its picture inset in the view',
     'dataset': 'the inspector\'s dataset view: a recording as episode rows',
@@ -115,7 +120,7 @@ FINAL_ONLY = ('sort',)
 #: `lab: fits: [...]`, and like a part bolted on, it stays: that lesson's
 #: scene and every later one has it (the reader can take it off in the
 #: view, as they could the real one).
-FITTED = ('clamp',)
+FITTED = ('clamp', 'wrist_cam')
 #: The trays a `sort` prompt may send a colour to, and the colours.
 SIDES = ('left', 'right')
 COLOURS = ('red', 'blue')
@@ -146,6 +151,11 @@ def task_needs(check):
         needs.append(('teleop',))
     elif did in ('record', 'replay'):
         needs.append(('record',))
+    elif did == 'kept-clear':
+        needs.append(tuple(n for n in FITTED if n != 'clamp'))
+    off = check.get('taken_off')
+    if isinstance(off, str) and off in FITTED:
+        needs.append((off,))
     return needs
 
 
@@ -259,7 +269,7 @@ def sort_prompts(view):
     return []
 
 
-EVENTS = ('home', 'jog', 'no-base', 'record', 'replay')
+EVENTS = ('home', 'jog', 'no-base', 'record', 'replay', 'kept-clear')
 TOOL_KEYS = ('x_above', 'x_below', 'y_above', 'y_below', 'z_above', 'z_below')
 
 
@@ -415,17 +425,62 @@ def profile_calibration(profile):
     return {'provenance': 'measured', 'date': str(block.get('date', ''))}
 
 
+def arm_ranges(profile, joints):
+    """
+    parse_urdf's `joints`, each with THIS arm's range where the profile
+    gives one (`range_rad` in its `joints:` block), as describe.py and
+    scripts/so101_bus.py give it: upstream's description is upstream's arm,
+    and this one's wrist roll turns -97..+250 deg, not -157..+163.
+    """
+    calibration = (profile or {}).get('joints') or {}
+    for joint in joints:
+        spec = calibration.get(joint['name'])
+        if isinstance(spec, dict) and spec.get('range_rad') is not None and 'lower' in joint:
+            joint['lower'], joint['upper'] = (float(v) for v in spec['range_rad'])
+    return joints
+
+
+def validate_ranges(profile):
+    """
+    Each `range_rad` of the profile's `joints:` block: [lower, upper]
+    radians, inside its servo's one turn through its zero. Problems as
+    strings. A zero moved since the range was set leaves it past the servo.
+    """
+    errors = []
+    servos = (profile or {}).get('servos') or {}
+    for name, spec in ((profile or {}).get('joints') or {}).items():
+        if not isinstance(spec, dict) or spec.get('range_rad') is None:
+            continue
+        where, ends = f'profile joint {name!r}', spec['range_rad']
+        if not (isinstance(ends, list) and len(ends) == 2 and all(_number(v) for v in ends)
+                and ends[0] < ends[1]):
+            errors.append(f'{where}: `range_rad` is [lower, upper] radians, lower first')
+            continue
+        counts = int((servos.get(spec.get('servo')) or {}).get('resolution_counts', 4096))
+        if not (isinstance(spec.get('zero_count'), int) and spec.get('direction') in (1, -1)):
+            continue
+        per = 2 * math.pi / counts
+        turn = sorted(spec['direction'] * (c - spec['zero_count']) * per for c in (0, counts - 1))
+        if ends[0] < turn[0] - per or ends[1] > turn[1] + per:
+            errors.append(f'{where}: `range_rad` {ends} runs past its servo, whose counts 0..'
+                          f'{counts - 1} through zero {spec["zero_count"]} are {turn[0]:+.4f}..'
+                          f'{turn[1]:+.4f} rad: a new zero needs a new range')
+    return errors
+
+
 def robot_model(root, profile):
     """
     Everything the page needs to draw and drive the robot, as one dict.
 
     Joint limits are upstream's positions with effort and velocity
-    replaced from the datasheet, which is what describe.py does to the
+    replaced from the datasheet, and this arm's own range where the
+    profile gives one (`range_rad`), which is what describe.py does to the
     description that runs; the world anchor is the profile's bench clamp.
     """
     description = profile['description']
     urdf = pathlib.Path(root) / VENDOR / description['urdf']
     links, joints = parse_urdf(urdf.read_text())
+    arm_ranges(profile, joints)
     for joint in joints:
         derived = derived_limits(profile, joint['name'])
         if derived and joint['type'] in ('revolute', 'prismatic'):
@@ -579,6 +634,9 @@ def validate_fitted(profile):
         for key in ('title', 'parent'):
             if not isinstance(part.get(key), str) or not part[key].strip():
                 errors.append(f'{where}: has no `{key}`')
+        if 'mesh' in part:
+            errors += _validate_mesh_part(where, part)
+            continue
         if not _pairs(part.get('at_mm'), 3):
             errors.append(f'{where}: `at_mm` is [x, y, z], millimetres in its parent link')
         if not _number(part.get('yaw_deg')):
@@ -619,6 +677,59 @@ def validate_fitted(profile):
     return errors
 
 
+def _validate_mesh_part(where, part):
+    """
+    Problems with a fitted part that is a mesh in place of one of the
+    description's (the wrist camera mount, which replaces the gripper's
+    body), as strings.
+    """
+    errors = []
+    if not isinstance(part.get('replaces'), str) or not part['replaces'].strip():
+        errors.append(f'{where}: `replaces` names the description\'s mesh it takes the place of')
+    mesh = part.get('mesh')
+    if not isinstance(mesh, dict):
+        return errors + [f'{where}: `mesh` is a mapping: file, sha256, scale']
+    if not isinstance(mesh.get('file'), str) or not mesh['file'].startswith(VENDOR + '/'):
+        errors.append(f'{where}: mesh `file` is a fetched file under {VENDOR}/, never a committed one')
+    if not isinstance(mesh.get('sha256'), str) or not re.fullmatch(r'[0-9a-f]{64}', mesh['sha256']):
+        errors.append(f'{where}: mesh `sha256` is the fetched file\'s checksum')
+    if not _number(mesh.get('scale')) or mesh['scale'] <= 0:
+        errors.append(f'{where}: mesh `scale` turns its units into metres')
+    if part.get('placement') not in PLACEMENTS:
+        errors.append(f'{where}: `placement` is one of {", ".join(PLACEMENTS)}: '
+                      f'where it sits must say how that is known')
+    camera = part.get('camera')
+    if camera is not None:
+        if not isinstance(camera, dict):
+            return errors + [f'{where}: `camera` is a mapping']
+        for key in ('at_mm', 'look', 'up'):
+            if not _pairs(camera.get(key), 3):
+                errors.append(f'{where}: camera `{key}` is [x, y, z] in the mesh\'s own frame')
+        if _pairs(camera.get('look'), 3) and _pairs(camera.get('up'), 3):
+            look, up = camera['look'], camera['up']
+            cross = [look[1] * up[2] - look[2] * up[1], look[2] * up[0] - look[0] * up[2],
+                     look[0] * up[1] - look[1] * up[0]]
+            if math.hypot(*cross) < 1e-3:
+                errors.append(f'{where}: camera `look` and `up` cannot point the same way')
+        if not _number(camera.get('hfov_deg')) or not 10 <= camera['hfov_deg'] <= 170:
+            errors.append(f'{where}: camera `hfov_deg` is its field of view across, degrees')
+        for key in ('width', 'height'):
+            if not isinstance(camera.get(key), int) or camera[key] <= 0:
+                errors.append(f'{where}: camera `{key}` is its picture\'s size, pixels')
+    clear = part.get('keep_clear')
+    if clear is not None:
+        if not isinstance(clear, dict):
+            return errors + [f'{where}: `keep_clear` is a mapping: of, clearance_mm, provenance']
+        if not (isinstance(clear.get('of'), list) and clear['of']
+                and all(isinstance(n, str) and n for n in clear['of'])):
+            errors.append(f'{where}: keep_clear `of` lists the links the part must keep clear of')
+        if not _number(clear.get('clearance_mm')) or not 0.5 <= clear['clearance_mm'] <= 20:
+            errors.append(f'{where}: keep_clear `clearance_mm` is how far away, 0.5 to 20 mm')
+        if clear.get('provenance') not in ('measured', 'assumed'):
+            errors.append(f'{where}: keep_clear `provenance` is measured or assumed')
+    return errors
+
+
 def fitted_parts(profile):
     """
     The profile's fitted parts the lab can draw, for lab.json: metres and
@@ -628,8 +739,34 @@ def fitted_parts(profile):
     for name, part in ((profile or {}).get('fitted') or {}).items():
         if name not in FITTED or validate_fitted({'fitted': {name: part}}):
             continue
+        if 'mesh' in part:
+            camera = part.get('camera')
+            out[name] = {
+                'title': part['title'],
+                'label': part.get('label') or name.capitalize(),
+                'source': part.get('source', ''),
+                'parent': part['parent'],
+                'placement': part['placement'],
+                'replaces': part['replaces'],
+                'mesh': f'fitted_{name}',
+                'file': part['mesh']['file'],
+                'sha256': part['mesh']['sha256'],
+                'scale': float(part['mesh']['scale']),
+                'camera': ({'xyz': [round(v * part['mesh']['scale'], 6) for v in camera['at_mm']],
+                            'look': [float(v) for v in camera['look']],
+                            'up': [float(v) for v in camera['up']],
+                            'hfov_deg': float(camera['hfov_deg']),
+                            'width': camera['width'], 'height': camera['height']}
+                           if camera else None),
+                'keep_clear': ({'of': list(clear['of']),
+                                'clearance': round(clear['clearance_mm'] / 1000, 6)}
+                               if (clear := part.get('keep_clear')) else None),
+                'stops': {},
+            }
+            continue
         measured = part.get('measured') or {}
         out[name] = {
+            'label': part.get('label') or name.capitalize(),
             'title': part['title'],
             'source': part.get('source', ''),
             'parent': part['parent'],
@@ -800,8 +937,27 @@ def check_fitted(root, profile):
     urdf = pathlib.Path(root) / VENDOR / ((profile or {}).get('description') or {}).get('urdf', '')
     if errors or not urdf.is_file():
         return errors
+    model_links = None
     for name, part in fitted_parts(profile).items():
         where = f'profile fitted part {name!r}'
+        if 'mesh' in part:
+            if model_links is None:
+                model_links = parse_urdf(urdf.read_text())[0]
+            visuals = (model_links.get(part['parent']) or {}).get('visuals', [])
+            if not any(v['mesh'] == part['replaces'] for v in visuals):
+                errors.append(f'{where}: {part["parent"]} has no mesh {part["replaces"]!r} to replace')
+            for link in (part.get('keep_clear') or {}).get('of', []):
+                if link not in model_links:
+                    errors.append(f'{where}: keep_clear names {link!r}, which the description has no link of')
+                elif link == part['parent']:
+                    errors.append(f'{where}: keep_clear names {link!r}, the link the part is on')
+            source = pathlib.Path(root) / part['file']
+            if source.is_file():
+                got = hashlib.sha256(source.read_bytes()).hexdigest()
+                if got != part['sha256']:
+                    errors.append(f'{where}: {part["file"]} does not match its sha256 in the '
+                                  f'profile: `make so101-fetch` fetches it again')
+            continue
         try:
             stops = part_stops(root, profile, part)
         except (ValueError, OSError, KeyError, struct.error) as error:
@@ -848,7 +1004,13 @@ MESH_VERSION = 1
 def pack_stl(data):
     """Return (packed bytes, triangles) for a binary STL's bytes."""
     if data[:5].lower() == b'solid' and b'facet' in data[:512]:
-        raise ValueError('ASCII STL: only binary STLs are packed')
+        # ASCII (upstream's optional parts come so): its corners, in order.
+        corners = [tuple(float(v) for v in line.split()[1:4])
+                   for line in data.decode('ascii', 'replace').splitlines()
+                   if line.strip().startswith('vertex')]
+        if not corners or len(corners) % 3 or b'endsolid' not in data[-256:]:
+            raise ValueError('an ASCII STL cut off part-way')
+        return _pack_corners(corners), len(corners) // 3
     if len(data) < 84:
         raise ValueError('shorter than an STL header: the download was cut off')
     count = struct.unpack_from('<I', data, 80)[0]
@@ -861,6 +1023,11 @@ def pack_stl(data):
         corners.append(record[3:6])
         corners.append(record[6:9])
         corners.append(record[9:12])
+    return _pack_corners(corners), count
+
+
+def _pack_corners(corners):
+    """The packed mesh for triangle corners, three a triangle, in order."""
     low = [min(c[i] for c in corners) for i in range(3)]
     high = [max(c[i] for c in corners) for i in range(3)]
     step = [(high[i] - low[i]) / 65535 or 1e-9 for i in range(3)]
@@ -882,7 +1049,7 @@ def pack_stl(data):
         out += b'\0' * (4 - len(out) % 4)
     wide = vertices > 65535
     out += struct.pack(f'<{len(indices)}{"I" if wide else "H"}', *indices)
-    return bytes(out), count
+    return bytes(out)
 
 
 # ------------------------------------------------------------------ code
@@ -1300,7 +1467,7 @@ def lab_facts(root):
     limits = {}
     urdf = pathlib.Path(root) / VENDOR / profile['description']['urdf']
     if urdf.exists():
-        for joint in parse_urdf(urdf.read_text())[1]:
+        for joint in arm_ranges(profile, parse_urdf(urdf.read_text())[1]):
             if joint['name'] in joints and 'lower' in joint and 'upper' in joint:
                 limits[joint['name']] = (joint['lower'], joint['upper'])
     return {'joints': joints, 'poses': list(profile['poses']), 'limits': limits,
@@ -1427,6 +1594,8 @@ def validate_lab(where, lab, facts, scene=None):
             errors.append(f'{twhere}: view {check["view"]!r} is one of {", ".join(VIEWS)}')
         if 'did' in check and (not isinstance(check['did'], str) or check['did'] not in EVENTS):
             errors.append(f'{twhere}: did {check["did"]!r} is one of {", ".join(EVENTS)}')
+        if 'taken_off' in check and (not isinstance(check['taken_off'], str) or check['taken_off'] not in FITTED):
+            errors.append(f'{twhere}: taken_off {check["taken_off"]!r} is a fitted part, one of {", ".join(FITTED)}')
         if scene is not None:
             for options in task_needs(check):
                 if not set(options) & set(scene):
@@ -1619,19 +1788,72 @@ span.jname { cursor: default; }
 .poses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chip { border: 1px solid var(--line); background: var(--panel); color: var(--ink);
         border-radius: 999px; padding: 3px 11px; font: 550 12.5px/1.6 var(--sans); cursor: pointer; }
-.chip:hover { border-color: var(--accent); color: var(--accent); }
+.chip:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+/* One look for anything that cannot be pressed yet, everywhere in the lab:
+   greyed, no hover, and a title saying why. A greyed control with no
+   reason reads as broken. */
+#lab .chip:disabled, #lab select:disabled, #lab input:disabled {
+  opacity: .45; cursor: not-allowed; }
+.chip:disabled { border-style: dashed; }
 /* The real arm (Lab page): its gate, its table, and the banner while it follows. */
 .arm-state { margin: 0 0 8px; font-weight: 600; }
 .arm-step { margin: 14px 0 4px; font-weight: 700; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .arm-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; }
 .arm-buttons input { width: 7em; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px;
                      background: var(--panel); color: var(--ink); font: inherit; letter-spacing: .08em; }
-.arm-hold:not(:disabled) { background: var(--warn); border-color: var(--warn); color: var(--bg); font-weight: 700; }
+.arm-buttons input.arm-name { width: 16em; max-width: 100%; letter-spacing: normal; }
+.arm-buttons label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.arm-buttons label select { min-width: 0; max-width: 100%; flex: 1 1 auto; }
+/* The Arm switch: a track and a knob. On, it is the warning colour, as
+   the banner is while the real arm follows. */
+.arm-switch { display: inline-flex; align-items: center; gap: 8px; padding: 3px 12px 3px 4px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink);
+  font: 650 12.5px/1.6 var(--sans); cursor: pointer; }
+.arm-switch .knob { width: 34px; height: 18px; border-radius: 999px; background: var(--sunken);
+  border: 1px solid var(--line); position: relative; transition: background .15s; }
+.arm-switch .knob::after { content: ''; position: absolute; top: 1px; left: 1px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--dim); transition: left .15s, background .15s; }
+.arm-switch[aria-checked="true"] { border-color: var(--warn); }
+.arm-switch[aria-checked="true"] .knob { background: var(--warn); border-color: var(--warn); }
+.arm-switch[aria-checked="true"] .knob::after { left: 17px; background: var(--bg); }
+.arm-switch:hover:not(:disabled) { border-color: var(--accent); }
+.arm-switch:disabled { opacity: .45; cursor: not-allowed; }
 .arm-scroll { overflow-x: auto; }
 .webcam { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000;
   border-radius: 8px; margin: 8px 0 4px; }
 #cam-pick { max-width: 100%; min-width: 0; flex: 1 1 140px; }
+.rec-fields label { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
+.rec-fields input { width: 15em; max-width: 100%; }
+.rec-fields select { max-width: 14em; }
+.rec-views { display: flex; gap: 8px; flex-wrap: wrap; }
+.rec-views video { width: 160px; aspect-ratio: 4 / 3; object-fit: fill; border-radius: 8px; background: #000; }
+.rec-views video[hidden] { display: none; }
+.rec-views figure { margin: 0; }
+.rec-views figure[hidden] { display: none; }
+.rec-views figure img { display: block; width: 160px; aspect-ratio: 4 / 3; object-fit: fill; border-radius: 8px; background: #000; }
+.rec-views figcaption { font-size: 11px; color: var(--dim); text-align: center; }
+/* The Dataset panel's episodes: one row each, newest first; the open one marked. */
+.ds-list { display: flex; flex-direction: column; gap: 4px; max-height: 14em; overflow-y: auto; margin: 6px 0; }
+.ds-ep { text-align: left; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  border-radius: 8px; padding: 4px 8px; font: 12px/1.5 var(--sans); cursor: pointer; }
+.ds-ep span { color: var(--dim); }
+.ds-ep:hover:not(:disabled), .ds-ep[aria-current="true"] { border-color: var(--accent); }
+.ds-ep:disabled { opacity: .45; cursor: not-allowed; }
+.ds-view input[type="range"] { width: 100%; margin: 6px 0; }
+.ds-row { font-size: 11.5px; margin: 6px 0 0; white-space: pre; overflow-x: auto; }
+.pad-live { display: grid; grid-template-columns: 72px 72px 1fr; gap: 10px; align-items: center; margin: 6px 0; }
+.pad-live[hidden] { display: none; }
+.pad-stick { position: relative; width: 72px; height: 72px; border-radius: 50%; border: 1px solid var(--line, #888); }
+.pad-stick i { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+  background: var(--accent, #f5b400); left: 50%; top: 50%; }
+.pad-trig { display: grid; grid-template-columns: auto 1fr; gap: 4px 6px; align-items: center; font-size: 12px; }
+.pad-trig b { display: block; height: 8px; border-radius: 4px; border: 1px solid var(--line, #888); overflow: hidden; }
+.pad-trig b i { display: block; height: 100%; width: 0; background: var(--accent, #f5b400); }
+.pad-live .sub { grid-column: 1 / -1; margin: 0; }
+.pad-map { width: 100%; font-size: 12px; border-collapse: collapse; }
+.pad-map th, .pad-map td { text-align: left; padding: 3px 6px 3px 0; vertical-align: top; }
+.pad-map tbody th { white-space: nowrap; }
 .arm-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
 .arm-table th, .arm-table td { text-align: left; padding: 3px 3px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
 .arm-table td.warn { color: var(--warn); font-weight: 700; }
@@ -2058,7 +2280,12 @@ ICONS = {
     'leader': '<path d="M5 20h5M7.5 20v-6l5-5 4 2"/><circle cx="7.5" cy="14" r="1.6"/>'
               '<circle cx="12.5" cy="9" r="1.6"/><path d="M16.5 11l2.5-2.5"/>',
     'game': '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14 14h-4l-1.6 1.8A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="13.5" r=".6"/>',
+    # A controller seen from above: two grips, two sticks.
+    'pad': '<path d="M8 7h8a5 5 0 0 1 5 5v3.5a2.5 2.5 0 0 1-4.6 1.4L15 15H9l-1.4 1.9A2.5 2.5 0 0 1 3 15.5V12'
+           'a5 5 0 0 1 5-5z"/><circle cx="9" cy="11.5" r="1.7"/><circle cx="15" cy="11.5" r="1.7"/>',
     'clamp': '<path d="M18 5H7v14h5"/><path d="M18 5v4M15 13v7M12 13h6"/>',
+    'wrist_cam': '<rect x="4" y="8" width="12" height="10" rx="2"/><circle cx="10" cy="13" r="2.5"/>'
+                 '<path d="M16 11l4-2v8l-4-2"/><path d="M8 8V5h4v3"/>',
     # Reach: an arc swept from a pivot, as the arm sweeps its workspace.
     'reach': '<path d="M5 19a14 14 0 0 1 14-14"/><path d="M5 19l9.5-9.5"/><circle cx="5" cy="19" r="1.6"/>',
     # The Show menu: what the 3D view shows, in layers.
@@ -2230,19 +2457,24 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
             hardware.append(f'<button data-toggle="p-leader" aria-pressed="false" aria-label="Leader arm" '
                             f'title="Connect a leader arm: the sim, and an armed follower, copy it">'
                             f'{icon("leader")}<span>Leader arm</span></button>')
+            hardware.append('<button data-toggle="p-pad" aria-pressed="false" aria-label="Controller" '
+                            'title="A PlayStation or other game controller: drive the sim, and an armed arm">'
+                            f'{icon("pad")}<span>Controller</span></button>')
         if real_camera:
             hardware.append('<button data-toggle="p-webcam" aria-pressed="false" aria-label="Real camera" '
                             'title="A real camera\'s picture: your laptop\'s, a phone\'s or a webcam">'
                             f'{icon("webcam")}<span>Real camera</span></button>')
         tools = []
+        # The View menu: the controls card (game mode: keys, or a
+        # controller, move the tip), where the arm can reach, the top
+        # view, any fitted part, and putting the camera back. (The frames
+        # are the floor card's own eye, in game mode, and F.)
+        show = []
         if 'teleop' in have:
-            tools.append(f'<button data-game aria-pressed="false" aria-label="Game mode" '
-                         f'title="Game mode: hold keys to move (G)">{icon("game")}<span>Game</span></button>')
-        # What the view shows: where the arm can reach, the top view, any
-        # fitted part, and putting the camera back, in the Show menu. (The
-        # key guide and the frames are the floor card's own eye, in game
-        # mode, and F.)
-        show = [f'<button data-reach aria-pressed="false" aria-label="Reach" '
+            show.append(f'<button data-game aria-pressed="false" aria-label="Controls" '
+                        f'title="Controls: hold keys, or use a controller, to move the tip (G)">'
+                        f'{icon("game")}<span>Controls</span>{key_hint("G")}</button>')
+        show += [f'<button data-reach aria-pressed="false" aria-label="Reach" '
                 f'title="Where the tool can reach, within the joints\' limits as they are now">'
                 f'{icon("reach")}<span>Reach</span></button>']
         if 'camera' in have:
@@ -2250,18 +2482,27 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                         f'title="The overhead camera\'s picture">{icon("camera")}<span>Top view</span></button>')
         for name, part in fitted_shown(model, have).items():
             show.append(f'<button data-fitted="{esc(name)}" aria-pressed="true" '
-                        f'aria-label="{esc(name.capitalize())}" title="{esc(part["title"])}: '
-                        f'on the arm, or taken off">{icon(name)}<span>{esc(name.capitalize())}</span>'
+                        f'aria-label="{esc(part["label"])}" title="{esc(part["title"])}: '
+                        f'on the arm, or taken off">{icon(name)}<span>{esc(part["label"])}</span>'
                         f'</button>')
+            if (part.get('camera') and name == 'wrist_cam'):
+                show.append(f'<button data-wrist-view aria-pressed="false" aria-label="Wrist view" '
+                            f'title="The wrist camera\'s picture">{icon("camera")}<span>Wrist view</span></button>')
         view = (f'<button data-reset aria-label="Reset the view" title="Reset the camera (V)">'
                 f'{icon("view")}<span>Reset view</span>{key_hint("V")}</button>')
-        tools.append(dock_menu('show', 'Show', 'layers', 'What the 3D view shows', show + [view]))
+        tools.append(dock_menu('show', 'View', 'layers', 'The controls card and what the 3D view shows', show + [view]))
         rec = []
         if 'record' in have:
             rec = [f'<button class="rec" data-record aria-pressed="false" aria-label="Record" '
-                   f'title="Record the arm\'s targets">{icon("rec")}<span>Record</span></button>',
+                   f'title="Record: the sim\'s motion, and an episode when the real arm is armed (✕)">{icon("rec")}<span>Record</span></button>',
                    f'<button data-replay disabled aria-label="Replay" title="Replay the recording">'
                    f'{icon("play")}<span>Replay</span></button>']
+            # On the Lab page with a real arm: where episodes go, and the
+            # cameras. The same recorder: Record above starts it either way.
+            if real_arm:
+                rec.append('<button data-toggle="p-record" aria-pressed="false" aria-label="Dataset" '
+                           'title="Where the real arm\'s episodes go, the task and the cameras">'
+                           f'{icon("tasks")}<span>Dataset</span></button>')
         # aria-label on each: on a phone the words are hidden and the
         # icon alone is left, which has no name of its own.
         # On the Lab page the tool bar folds away to one button, so it
@@ -2272,7 +2513,7 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                 f'{icon("tools")}<span>Tools</span></button>')
         if len(hardware) > 1:
             hardware = [dock_menu('hardware', 'Hardware', 'chip',
-                                  'A real arm, a leader arm or a real camera', hardware)]
+                                  'A real arm, a leader arm, a controller or a real camera', hardware)]
         parts.append('<nav class="lab-dock js-only" aria-label="Lab tools">' + ''.join(buttons)
                      + '<i class="sep"></i>' + ''.join(tools)
                      + ('<i class="sep"></i>' + ''.join(rec) if rec else '')
@@ -2413,12 +2654,23 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
                      '<button class="x" data-close="p-arm" aria-label="Close">&times;</button>'
                      '</header><div class="body" id="arm-body"><p class="sub">Connect a real '
                      f'{esc(robot['name'])} over USB, in Chrome or Edge on a computer.</p></div></section>')
+        parts.append('<section class="panel" id="p-record" aria-labelledby="h-record" hidden>'
+                     f'<header><{hx} id="h-record">Record</{hx}>'
+                     '<button class="x" data-close="p-record" aria-label="Close">&times;</button>'
+                     '</header><div class="body" id="record-body"><p class="sub">Record keeps the '
+                     'sim\'s motion; with a real arm armed, it saves training episodes.</p></div></section>')
         parts.append('<section class="panel" id="p-leader" aria-labelledby="h-leader" hidden>'
                      f'<header><{hx} id="h-leader">Leader arm</{hx}>'
                      '<button class="x" data-close="p-leader" aria-label="Close">&times;</button>'
                      '</header><div class="body" id="leader-body"><p class="sub">Connect a leader '
                      'arm over USB, in Chrome or Edge on a computer: the sim copies it, and an armed '
                      'follower copies the sim.</p></div></section>')
+        parts.append('<section class="panel" id="p-pad" aria-labelledby="h-pad" hidden>'
+                     f'<header><{hx} id="h-pad">Controller</{hx}>'
+                     '<button class="x" data-close="p-pad" aria-label="Close">&times;</button>'
+                     '</header><div class="body" id="pad-body"><p class="sub">Plug in a game '
+                     'controller, or pair it over Bluetooth, and press any button on it.</p>'
+                     '</div></section>')
     if code_ids:
         parts.append('<section class="panel" id="p-code" aria-labelledby="h-code" hidden>'
                      f'<header><{hx} id="h-code">Code</{hx}>'
@@ -2614,6 +2866,9 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
                     source = mesh_path(urdf_dir, visual['file'])
                     if not source.exists():
                         missing.append(shown(source, root))
+            for part in model['fitted'].values():
+                if 'mesh' in part and not (root / part['file']).exists():
+                    missing.append(part['file'])
     missing += [f'{THREE}/{name}' for name in THREE_FILES + (THREE_LICENSE,)
                 if not (root / THREE / name).exists()]
     if not (root / APACHE_LICENSE).exists():
@@ -2648,6 +2903,8 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
     # here, once, so the page only narrows the joint. `make site` has
     # already compared it with where the real arm stopped (check_fitted).
     for part in model['fitted'].values():
+        if 'mesh' in part:
+            continue
         try:
             part['stops'] = part_stops(root, profile, part)
         except (ValueError, OSError, KeyError, struct.error):
@@ -2678,6 +2935,30 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
             before += len(data)
             after += len(blob)
             triangles += count
+    # A fitted part that is a mesh (the wrist camera mount): packed as the
+    # description's are, once its checksum is the profile's.
+    for part in model['fitted'].values():
+        if 'mesh' not in part:
+            continue
+        source = root / part.pop('file')
+        data = source.read_bytes()
+        if hashlib.sha256(data).hexdigest() != part.pop('sha256'):
+            shutil.rmtree(lab, ignore_errors=True)
+            return refuse(f'<code>{esc(shown(source, root))}</code> is not the file the profile '
+                          f'names (its checksum differs). Run <code>{esc(fetch)}</code>.',
+                          f'{shown(source, root)}: checksum'), None
+        try:
+            blob, count = pack_stl(data)
+        except (ValueError, struct.error) as error:
+            shutil.rmtree(lab, ignore_errors=True)
+            return refuse(f'<code>{esc(shown(source, root))}</code> is not a whole STL '
+                          f'({esc(str(error))}). Run <code>{esc(fetch)}</code>.',
+                          f'{shown(source, root)}: {error}'), None
+        (meshes / f'{part["mesh"]}.bin').write_bytes(blob)
+        packed[part['mesh']] = f'meshes/{part["mesh"]}.bin'
+        before += len(data)
+        after += len(blob)
+        triangles += count
     model['meshes'] = packed
     model['tasks'] = tasks
     model['code'] = code_json(root, load_traces(root))
@@ -2738,6 +3019,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
     shutil.copy(root / APACHE_LICENSE, meshes / 'LICENSE')
     shutil.copy(root / LAB_JS, lab / 'lab.js')
     shutil.copy(root / LAB_SERIAL, lab / 'serial.js')
+    shutil.copy(root / LAB_CAPTURE, lab / 'capture.js')
 
     write(lab_body(meta, model, tasks, esc, inline, built=True, flow_href=flow_href), True)
     return (f'lab: {len(packed)} meshes, {triangles:,} triangles, '

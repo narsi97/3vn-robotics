@@ -91,12 +91,18 @@ def test_it_restates_no_kinematics():
     # torque_limit is how hard the servo may push, a setting written to
     # it at every start, not a limit of the joint's motion.
     # p_gain is the servo's position gain, also written at every start.
-    allowed = {'servo', 'id', 'zero_count', 'direction', 'torque_limit', 'p_gain'}
+    # range_rad is not upstream's limit restated: it is where THIS arm's
+    # servo turns the joint (the follower's gripper sits a quarter turn
+    # round on the wrist roll's horn), which upstream's description cannot
+    # know. It replaces upstream's limit openly, beside the zero it depends
+    # on, and describe() refuses it once it runs past the servo's turn
+    # through that zero (2026-12-17: the roll to +250 deg).
+    allowed = {'servo', 'id', 'zero_count', 'direction', 'torque_limit', 'p_gain', 'range_rad'}
     assert 'links' not in CFG and 'frames' not in CFG
     for name, joint in CFG['joints'].items():
         assert set(joint) <= allowed, (
             f'{name} declares {sorted(set(joint) - allowed)}; '
-            'geometry and limits belong to the upstream URDF')
+            "geometry and limits belong to the upstream URDF (an arm's own range_rad aside)")
 
 
 def test_every_pose_has_one_position_per_arm_joint():

@@ -719,6 +719,203 @@ lessons:
         δ / 0.705 of the distance from the point under the camera, and one
         pixel is 1.6 mm. Errors that are independent add roughly as the
         square root of the sum of squares, not as a plain sum.
+  - id: the-wrist-camera
+    title: 'Hardware upgrade: the wrist camera'
+    tags: [hardware, safety, simulation]
+    builds_on: [a-real-camera, the-table-clamp]
+    minutes: 40
+    objective: >-
+      Fit a camera to the gripper, find where the folded arm drives it into
+      itself, and keep the simulator, the real arm the lab drives and a
+      policy's runs clear of those poses.
+    body: |
+      **The second upgrade.** The first model trained on this arm reached
+      for the block and touched it, but in six runs it picked nothing up.
+      The overhead camera sees the bench, not the gap between the jaws. The
+      next part is a camera on the wrist: upstream's *Wrist Cam Mount 32x32
+      UVC Module*, from the SO-ARM100 repository's `Optional` folder. It is
+      not an add-on. It replaces the gripper's body, the fixed jaw, with a
+      copy of it that has a plate standing out above the jaw, tilted 25°
+      towards it, for a 32 × 32 mm USB camera board. The jaw tips sit at
+      the foot of the camera's picture.
+
+      **In the simulator first.** The mount goes into the profile as a
+      fitted part, like the clamp. This time the part is a mesh, upstream's
+      own file. `make so101-fetch` downloads it, pinned to the same commit as
+      the rest of the arm and checked against its sha256; it is never
+      committed. It needs no offset: upstream's printable gripper body and
+      the URDF's mesh of it share one frame, to 0.4 mm, and the mount is
+      drawn in that frame. The lab draws it in place of the stock body, puts
+      a camera on its plate, and shows that camera's picture in a second
+      inset (**View → Wrist view**). Where the lens sits, which way up the
+      board is screwed on and its field of view are `provenance: assumed`
+      until measured on the real camera.
+
+      **What it takes away.** The bracket stands out. Folded, the arm can
+      drive it into its own shoulder. This was first seen in the lab, at
+      shoulder_lift −100°, elbow_flex +90°, wrist_flex +57°, wrist_roll
+      −137°: the camera's bracket was inside the shoulder, where the stock
+      gripper is clear. The simplest case starts from **rest**. Roll the
+      wrist negative, turning the camera towards the shoulder, and it meets
+      the shoulder at −54.5°. The stock gripper rolls clear all the way to
+      −157°. On the real arm a contact like this pushes a printed bracket
+      into a servo housing at full torque, until something gives.
+
+      **Not a joint limit.** The clamp stops one joint at one angle, so it
+      became two numbers. The mount's contact depends on four joints
+      together: the shoulder, the elbow, the wrist's flex and its roll. At
+      rest the roll must stop at −54.5°; with the arm stretched out, the
+      same roll is harmless. Any single limit tight enough to protect the
+      folded arm would take most of the roll away everywhere else. So the
+      profile states a rule instead, `keep_clear:`. While the mount is on,
+      the gripper's link and everything after it (the mount, its camera,
+      the gripper's servo, the moving jaw) must stay `clearance_mm` away
+      from the base, the shoulder, the upper arm and the lower arm. The
+      wrist link is left out, because the gripper turns on it.
+
+      **How it is checked.** Each of those four links becomes a grid of
+      cells, 2 mm on a side, marking where its surface is, grown by one
+      cell each way. The gripper's side becomes points no more than 1 mm
+      apart. A point in a marked cell is within reach of that link. A move
+      that raises the count of such points is refused; one that lowers it
+      or leaves it at zero goes ahead. That last part matters: an arm that
+      is already in contact, say with the mount just put on in a folded
+      pose, can still be moved out. Checking a pose takes about 2 ms.
+
+      **Where the rule holds.** The same rule is written twice, once in the
+      lab (`lab.js`) and once in `scripts/keep_clear.py`, and the two agree
+      to within a few points at the same poses.
+      - **The lab** applies it to every motion: keys, sliders, the
+        controller, a replay and the sorting policy.
+      - **The real arm, driven from the lab,** gets it too. That arm does
+        not follow the sim's path exactly: each joint moves towards its
+        goal at its own speed. So every goal is checked before it is sent,
+        and one that comes closer in is not sent.
+      - **`policy_arm.py run`** holds a model's goals to it in the same
+        way, and says how often it did.
+
+      `make robot` and the ROS stack do not read it yet.
+
+      **The reach shrinks.** With **Reach** shown, poses that would put the
+      camera into the arm are left out of the glass. That is the capability
+      this upgrade trades for: a camera that sees between the jaws, in
+      exchange for a smaller set of poses the arm may take.
+
+      **The clearance is assumed.** 2 mm, because a servo lags its goal by
+      a degree or so. Like the clamp's stops, it is checked against the real
+      arm, slowly and by hand, before the arm is trusted to drive there.
+
+    steps:
+      - do: >-
+          Print the mount, take the gripper's body off the wrist servo, and
+          fit the mount in its place with the same screws. Screw the camera
+          board to the plate (four M2 screws), lens towards the jaw. Run the
+          USB cable along the arm with enough slack for the wrist to roll
+          fully both ways.
+        expect: >-
+          The jaw opens and closes as before, and rolling the wrist by hand
+          from end to end never pulls the cable tight.
+      - do: Fetch the mount's mesh and rebuild the site.
+        run: "make so101-fetch\nmake site\n"
+        expect: >-
+          The build passes. On the Lab page the gripper's body is grey with
+          a camera on it, and the wrist camera's picture shows the jaw tips
+          at its foot.
+      - do: >-
+          Check the rule against the real arm, by hand. In the lab's **Real
+          arm** panel, connect (read only: the sim follows the arm), then
+          support the arm and **Release torque**. Put the arm in the rest
+          pose by hand and roll the wrist slowly, camera towards the
+          shoulder.
+        expect: >-
+          The lab's mount lights up, *kept clear of the shoulder*, near
+          −54° of roll, a few millimetres before the real bracket touches
+          the shoulder. A 2 mm card still slips into the gap at that point.
+      - do: >-
+          Arm the arm, drive it to **rest**, and roll the wrist negative with
+          `make drive`'s keys in the lab, or the controller's shoulder
+          buttons.
+        expect: >-
+          The sim stops the roll short of the shoulder, and the real arm
+          stops with it. If the real arm's own path would have come closer,
+          the panel says *real arm held short*.
+    checkpoint: >-
+      The mount and its camera are on the real arm. In the lab, from rest,
+      the wrist's roll stops near −54° with the mount on and rolls freely
+      with it off. Rolled by hand with the torque released, the real arm
+      shows the lab's contact a few millimetres before the real one, and
+      armed, the real arm stops where the sim stops.
+    pitfalls:
+      - symptom: '`make site` fails: the wrist camera mount''s mesh does not match its sha256.'
+        cause: The fetched file is not the pinned one, cut off part-way or edited.
+        fix: '`make so101-fetch` fetches it again. To use another mount, give it its own entry in the profile, with its own checksum.'
+      - symptom: The lab lights the mount long before the real camera is near the shoulder, or only once they touch.
+        cause: The lab's mount is drawn where upstream's part sits, and the clearance is assumed. A board screwed on differently, a thicker camera or a looser servo horn all change the real gap.
+        fix: Move the camera's numbers in the profile (`camera:` `at_mm`, `look`, `up`) to match the real board, or change `clearance_mm`, then check by hand again.
+      - symptom: The arm stops rolling the wrist in a pose that looks clear.
+        cause: The rule counts the whole hand, the moving jaw and the gripper's servo as well as the camera. Some folded poses bring the jaw into the shoulder too, with or without the mount.
+        fix: Back out of the fold; the rule always lets a move away go ahead. Turn **Reach** on to see which poses are left.
+      - symptom: '`make robot`, or a script that drives the stack, folds the arm into itself.'
+        cause: The ROS stack does not read `keep_clear` yet. Only the lab, the real arm it drives, and `policy_arm.py` do.
+        fix: Keep stack-driven moves away from the folded poses, or drive from the lab. The rule should go into the stack's command path, as the clamp's stops should.
+    concepts:
+      - term: Self-collision
+        meaning: >-
+          A robot driving one of its own parts into another. It depends on
+          several joints together, so no single joint limit describes it
+          without giving up far more range than the contact needs.
+      - term: Keep-clear rule
+        meaning: >-
+          A rule checked against the shape of the arm at each pose: these
+          parts stay this far from those. A move that brings them closer is
+          refused, and a move away is always allowed.
+    quiz:
+      - q: Why is the mount's danger not written as a limit on wrist_roll, as the clamp's was on shoulder_pan?
+        a: >-
+          It depends on four joints together. At rest the roll must stop at
+          −54.5°; stretched out, the same roll is harmless. A roll limit
+          that protects the folded arm would take that range away
+          everywhere.
+      - q: The arm is already in contact when the mount is turned on. What may move, and why?
+        a: >-
+          Any move that does not bring the hand closer in, so the arm can be
+          driven out of contact. A rule that refused every move from a
+          contact would leave the arm stuck where it is.
+      - q: The sim never goes into contact. Why does the lab check the real arm's goals as well?
+        a: >-
+          The real arm does not follow the sim's path. Each joint moves
+          towards its goal at its own speed, so on the way it can pass
+          through poses the sim never drew. Each goal is checked before it
+          is sent.
+    exercise:
+      task: >-
+        From rest, find how far shoulder_lift may rise before the hand meets
+        the shoulder, first with the mount on and then with it off. Which
+        part meets the shoulder in each case, and what does that say about
+        whether the stock arm needed a rule like this too?
+      hint: >-
+        With the mount on, the lab says which link the hand is kept clear
+        of; with it off, nothing stops the arm, so watch for the jaw
+        entering the shoulder. In the course's sweep, from rest, both meet
+        the shoulder near −43°, the same angle with the camera and without:
+        the hand gets there before the bracket does.
+    read:
+      - so101.md
+      - safety.md
+    lab:
+      brief: >-
+        From this lesson on, the wrist camera mount is on the arm, its
+        picture inset beside the view. Fold the arm until the mount would
+        meet the shoulder, then take it off and see the range come back.
+      fits: [wrist_cam]
+      tasks:
+        - do: Put the arm in **rest** with the button under **Joints**.
+          check: {pose: rest}
+        - do: Roll the wrist negative (`wrist_roll`), turning the camera towards the shoulder. It stops near −54°, short of the shoulder, and the mount lights up for a moment.
+          hint: Select `wrist_roll` with `5` and jog it negative, or drag its slider left.
+          check: {did: kept-clear, joint: wrist_roll, below: -0.7}
+        - do: Take the mount off (untick **Wrist cam** under **View**) and roll past −90°. The stock gripper turns clear of the shoulder.
+          check: {taken_off: wrist_cam, joint: wrist_roll, below: -1.57}
   - id: datasets
     title: Episodes, splits and provenance
     tags: [ai]

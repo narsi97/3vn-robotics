@@ -349,6 +349,52 @@ camera-send: camera-host
 camera-host-test: camera-host
 	$(HOST_PY) -I scripts/test_camera_host.py
 	$(HOST_PY) -I scripts/test_camera_mount.py
+	$(HOST_PY) -I scripts/test_wrist_camera.py
+
+# -- the wrist camera on the arm ---------------------------------------
+#
+# Its lens, then where it really sits on the arm (scripts/wrist_camera.py):
+# the profile's fitted: wrist_cam: camera: is read off the mount's mesh,
+# with the lens's distance and the board's way up assumed. The camera
+# steps open in Terminal.app (only it can have camera permission).
+# WRIST_CAMERA is its number (make camera-list); SQUARE_MM as measured.
+# Another board: ARGS="--cols 7 --rows 5" (INNER corners) on every step.
+# The lens is fitted with the board free (--free-board): the folding
+# wooden chess board is up to a millimetre off a grid and bowed, and held
+# to a perfect grid the fit put the focal length 5% out (2026-12-16).
+#
+#   make wrist-cam-lens-capture      photograph the board with it (in Terminal)
+#   make wrist-cam-lens              -> config/so101_wrist_camera.yaml
+#   make wrist-cam-poses             board taped down, arm LIMP, moved by hand (in Terminal)
+#   make wrist-cam-solve             -> datasets/calibration/wrist-camera-*.yaml
+#   make wrist-cam-solve ARGS=--write   and into the profile
+#   make wrist-cam-test              synthetic poses; no camera, no arm
+.PHONY: wrist-cam-lens-capture wrist-cam-lens wrist-cam-poses wrist-cam-solve wrist-cam-test
+WRIST_SHOTS := datasets/camera-calibration/wrist
+WRIST_LENS  := src/threevn_robot_description/config/so101_wrist_camera.yaml
+wrist-cam-lens-capture: camera-host
+	@f=$${TMPDIR:-/tmp}/3vn-wrist-lens.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/camera_host.py capture --auto --camera %s --shots %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(or $(WRIST_CAMERA),1)" "$(WRIST_SHOTS)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+wrist-cam-lens: camera-host
+	$(HOST_PY) -I scripts/camera_host.py calibrate --square-mm $(SQUARE_MM) \
+	  --shots $(WRIST_SHOTS) --out $(WRIST_LENS) --name so101_wrist \
+	  --title 'wrist camera' --hfov-deg 80 --free-board $(ARGS)
+
+wrist-cam-poses: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@f=$${TMPDIR:-/tmp}/3vn-wrist-poses.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/wrist_camera.py capture --camera %s --square-mm %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(or $(WRIST_CAMERA),1)" "$(SQUARE_MM)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+wrist-cam-solve: camera-host
+	$(HOST_PY) -I scripts/wrist_camera.py solve $(ARGS)
+
+wrist-cam-test: camera-host
+	$(HOST_PY) -I scripts/test_wrist_camera.py
 
 camera-bridge: build
 	$(RUN_TTY) "ros2 run threevn_perception camera_bridge --ros-args -p profile:=$(PROFILE)"
@@ -551,7 +597,7 @@ gain-test:
 # WRIST_CAMERA=<number> adds the wrist camera to record, watch and run
 # (make camera-list shows the numbers); a dataset keeps the cameras it was
 # started with, and ARGS="--cameras front" trains on the front one only.
-.PHONY: policy-setup policy policy-terminal policy-train policy-test
+.PHONY: policy-setup policy policy-terminal policy-import policy-train policy-test
 POLICY_PY := .venv-policy/bin/python
 LEROBOT   := lerobot[smolvla,dataset,training]==0.7.1
 POLICY_CAMS = $(if $(WRIST_CAMERA),--wrist-camera $(WRIST_CAMERA))
@@ -569,6 +615,11 @@ policy-terminal: policy-setup
 	  printf '#!/bin/sh\ncd "%s" && TASK=%s %s -I scripts/policy_arm.py %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "'$(TASK)'" "$(POLICY_PY)" "$(or $(CMD),record)" "$(PORT)" "$(POLICY_CAMS) $(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
+
+# The browser lab's recorded episodes (Arm panel, step 4) into a dataset:
+#   make policy-import NAME=teleop-blocks
+policy-import: policy-setup
+	$(POLICY_PY) -I scripts/policy_arm.py import --name $(or $(NAME),teleop) $(ARGS)
 
 policy-train: policy-setup
 	$(POLICY_PY) -I scripts/policy_arm.py train $(ARGS)

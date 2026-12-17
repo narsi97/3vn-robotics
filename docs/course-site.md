@@ -360,6 +360,41 @@ assumed`), and, under `measured:`, where the real arm stopped against
 it. The clamp's shapes were measured off the printed part; the files it
 was printed from are not in this repository, only a link to them.
 
+A part can instead be a mesh in place of one of the description's:
+the wrist camera mount (`fitted: wrist_cam:`), upstream's own
+one-piece replacement for the gripper's body, with a plate a 32 x 32 mm
+USB camera board screws to. Its STL is upstream's (Apache-2.0),
+fetched by `make so101-fetch` into `vendor/so101/optional/`, pinned
+and checksummed like the URDF (`./scripts/fetch_so101.sh --optional`
+fetches only it); the profile names the mesh it `replaces` and the
+file's `sha256`, and `make site` fails if either does not hold. It
+needs no offset: the printable original and the URDF's mesh share one
+frame, and the mount shares the original's. Its `camera:` (where the
+lens is, which way it looks, its field of view, in the mount's frame)
+becomes a camera on the gripper, whose picture is a second inset on
+the Lab page (View → Wrist view), movable like the overhead one. The
+lens's height off the plate, which way up the board sits, and the
+field of view are assumed until measured on the real camera. Lesson
+`the-wrist-camera` (stage 6) fits it; in a lesson's own page the picture
+waits for its button.
+
+The mount's bracket stands out, and a folded arm drives it into its own
+shoulder, where the stock gripper is clear: from rest, rolling the wrist
+negative meets the shoulder at −54.5°. That depends on four joints
+together, so it is no joint limit but a rule, `keep_clear:` (the links
+the part's side of the arm stays clear of, and by how much). Each of
+those links becomes a grid of cells a clearance on a side, marking its
+surface, grown by one; the part's link and every link after it become
+points half a cell apart. A move that brings more points into marked
+cells is refused, and one that does not goes ahead, so a pose already
+in contact can be left. The lab builds the grids a link at a time after
+it loads (most of a second on a laptop) and checks every motion (about
+2 ms a pose), every goal it sends the real arm (which does not follow
+the sim's path), and the poses Reach draws. `scripts/keep_clear.py` is
+the same rule for `policy_arm.py run`; `scripts/test_keep_clear.py`
+holds it to known poses, and the lab's answers (`flowApi.keepClear`)
+were compared with it by hand. The ROS stack does not read it yet.
+
 A lesson fits a part with `lab: fits: [clamp]`, and like a part bolted
 on it stays: every lesson after it, and the stage's finished scene,
 have it too. The Lab page has it on, with a switch in the tool bar's
@@ -451,8 +486,8 @@ What is in it:
   the arm moving, because each new goal is spliced onto the joint's
   position and speed, as the trajectory controller splices a new
   trajectory onto the current state.
-- **Game mode** (`G`, or the Game button; on by default on the Lab
-  page): the keys move the **gripper** through space instead of one
+- **Game mode** (`G`, or View → Controls in the tool bar; on by default
+  on the Lab page): the keys move the **gripper** through space instead of one
   joint at a time. ↑/↓ along X, ←/→ along Y, W/S along Z, the base
   frame's axes (REP-103: X forward, Y left, Z up), drawn as arrows on the
   jaw with their keys, and a line dropped to the bench. Q/E tilt and A/D
@@ -631,14 +666,18 @@ order:
    direction drives a joint the wrong way the first time anything moves
    (*Find zero*). With the arm limp: **Record zero** in the zero pose,
    then each joint's **±?** and a small move by hand the way its arrow
-   points. The numbers are kept in the browser, per robot, and printed as
-   the profile's `joints:` lines, because measured numbers belong in the
-   profile.
-3. **Arming is a typed word, MOVE**, as the deploy gate is `DEPLOY`. The
-   first goal is where the arm already is, then torque on. The arm then
-   follows the sim, every goal clamped to the URDF's limits and to
-   0.5 rad/s a joint, whatever the sim does.
-4. **Anything else holds.** Esc, the Hold button, the tab hidden, the
+   points. Calibrations are saved in the browser under a name, per robot
+   (one arm on two mounts, or two arms), picked from a menu beside the
+   profile's own, and **Copy for the profile** gives the `joints:` lines,
+   because measured numbers belong in the profile.
+3. **Arming is an on/off switch**, locked until every check passes, with
+   the reason on it. (It was a typed word, MOVE, until 2026-12-16: the
+   checks were already the gate, and the word only slowed every arming.)
+   The first goal is where the arm already is, then torque on. The arm
+   then follows the sim, every goal clamped to the URDF's limits and to
+   the panel's speed (0.5 rad/s a joint until changed, up to 1.5, and
+   0.5 again after any hold), whatever the sim does.
+4. **Anything else holds.** Esc, turning the switch off, the tab hidden, the
    window losing focus, a servo silent for three cycles, or a servo more
    than 0.25 rad behind its goal for 0.6 s (blocked, or turning the wrong
    way): it stops following and holds where the arm is, torque on.

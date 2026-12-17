@@ -243,11 +243,23 @@ joints:
   # 1.4 deg, elbow 5.0 -> 2.4) and held steady (0.0 deg spread over 2 s;
   # "very smooth" by hand). measured: scripts/gain_test.py, 2026-12-12,
   # datasets/calibration/gain-test-2026-12-12_212653.yaml.
+  #
+  # range_rad, [lower, upper], is where THIS arm turns a joint, in place of
+  # the description's limits, everywhere: the Mac's bus code, the course
+  # lab, and the ROS description for every target. Upstream's description
+  # is upstream's arm. This one's gripper sits a quarter turn round on the
+  # wrist roll's horn (its zero is 1105, not mid-turn), so its roll turns
+  # -97 .. +263 deg, not -180 .. +180: the description's -157 is past the
+  # servo, and its +163 stops short of where the hand-guided demonstrations
+  # held the wrist (157-213 deg). The lower end is the servo's own (count
+  # 0); the upper is as far as the range test turned the roll freely,
+  # count 3949 (datasets/calibration/range-2026-12-10_063532.yaml, no stop,
+  # no cable). It depends on the zero: a new zero needs a new range.
   shoulder_pan:  {servo: sts3215, id: 1, zero_count: 2032, direction: 1}  # 2026-12-10: midway between the table clamp's stops (the clamp sits square); by eye it read 2200 on 12-08, 2108 on 12-10
   shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   wrist_flex:    {servo: sts3215, id: 4, zero_count: 2061, direction: 1}  # measured 2026-12-08
-  wrist_roll:    {servo: sts3215, id: 5, zero_count: 2089, direction: 1}  # measured 2026-12-08
+  wrist_roll:    {servo: sts3215, id: 5, zero_count: 1105, direction: 1, range_rad: [-1.6950, 4.3633]}  # range 2026-12-17: -97.1 .. +250 deg; 2026-12-16: by the wrist camera (scripts/wrist_camera.py: the camera solved 86.5 deg round this axis, the jaws in its picture where the mount puts them; datasets/calibration/wrist-roll-zero-2026-12-16.yaml); by eye it read 2089 on 12-08, 3136 (direction -1) on 12-10
   gripper:       {servo: sts3215, id: 6, zero_count: 2046, direction: 1, torque_limit: 500}  # measured 2026-12-08
 
 # Where the twelve numbers above came from. `assumed` until an arm is
@@ -396,11 +408,13 @@ hardware:
     # joint limiter found the lift out of bounds and took arm_controller
     # out of service as it started. describe() widens a description limit
     # to take in this pose plus slack_rad, for THIS target only, and no
-    # further. The pan is left out: its zero has moved since 12-09.
+    # further. The pan is left out: its zero has moved since 12-09. The
+    # roll's zero moved too (2089 -> 1105, 2026-12-16): it read 1.127 then,
+    # count 2824, which is 2.636 now.
     # provenance: measured.
     resting:
       date: 2026-12-09
-      pose: {shoulder_lift: -1.850, elbow_flex: 1.198, wrist_flex: 1.591, wrist_roll: 1.127}
+      pose: {shoulder_lift: -1.850, elbow_flex: 1.198, wrist_flex: 1.591, wrist_roll: 2.636}
       # 20 counts: the slack servo_limits.py left below the rest, so the
       # description's limit and the servo's own goal limit coincide.
       slack_rad: 0.0307
@@ -487,3 +501,66 @@ fitted:
       # One run lands within about 1.5 deg of the next (an earlier run
       # stopped at -1.756).
       within_deg: 3
+  # The wrist camera, fitted 2026-12-16: upstream's own "Wrist Cam Mount
+  # 32x32 UVC Module" (SO-ARM100 repository, Optional/), a one-piece
+  # replacement for the gripper's body (the wrist roll follower, the
+  # fixed jaw) with a plate under it that a 32 x 32 mm USB camera board
+  # screws to. Not an add-on: the lab draws it IN PLACE of the mesh it
+  # replaces. Apache-2.0, like the rest of the arm; fetched by make
+  # so101-fetch, pinned and checksummed, never committed.
+  wrist_cam:
+    title: Wrist camera mount
+    label: Wrist cam
+    source: https://github.com/TheRobotStudio/SO-ARM100/tree/5f6d2b876a53a4872e405b991dd925556c9e38a4/Optional/Wrist_Cam_Mount_32x32_UVC_Module
+    parent: gripper_link
+    # The upstream mesh it takes the place of, on `parent`, and drawn with
+    # that mesh's origin. `measured`: the printable original
+    # (STL/SO101/Individual/Wrist_Roll_Follower_SO101.stl) and the URDF's
+    # wrist_roll_follower_so101_v1.stl lie in one frame (median gap
+    # 0.37 mm, millimetres against metres), and this part shares the
+    # printable original's frame: its servo pocket and jaw are the
+    # original's, to the vertex. So the replacement needs no offset.
+    replaces: wrist_roll_follower_so101_v1
+    mesh:
+      file: vendor/so101/optional/Wrist_Cam_Mount_32x32_UVC_Module_SO101.stl
+      sha256: b4345ccf23f1f2ed3f4885c205cac5afbed6ddd1b183617c4801751e3bafb7b4
+      scale: 0.001  # its STL is in millimetres
+    placement: measured
+    # THE CAMERA, in the mount's own frame (millimetres, the STL's axes:
+    # +z runs out along the fixed jaw to its tip). The board's plate is
+    # tilted 25 deg in toward the jaw; its four M2 holes, 27 mm apart,
+    # are centred at (2.5, 71.85, -3.2), on the plate's top face. `look`
+    # is the plate's normal, out of that face, toward the jaws; `up` is
+    # the picture's up, away from the jaw, so the jaws are at the foot of
+    # the picture. That design, off the mesh with the lens 10 mm out from
+    # the plate assumed, put it at (2.5, 67.6, 5.9) looking (0, -0.42262,
+    # 0.90631), 80 deg across. MEASURED 2026-12-16 (make wrist-cam-solve:
+    # 20 poses of the limp arm over a chess board, through the lens of
+    # so101_wrist_camera.yaml, Innomaker U20CAM-720P): 14.3 mm and 3.9 deg
+    # from the design, the jaws at the foot of the picture as designed,
+    # 49.5 deg across. Each pose alone puts the board 4 mm and 1.5 deg
+    # from the fit (median), most likely the gears' play on a limp arm.
+    # 640 x 480 is upstream's advice for training.
+    camera:
+      at_mm: [-6.96, 66.92, 16.66]
+      look: [0.01618, -0.48047, 0.87686]
+      up: [0.0085, 0.87701, 0.4804]
+      hfov_deg: 49.5
+      width: 640
+      height: 480
+      provenance: measured  # datasets/calibration/wrist-camera-2026-12-16_230712.yaml
+    # WHAT IT MUST KEEP CLEAR OF. The camera's bracket stands out from the
+    # gripper, so the folded arm drives it into itself: seen in the lab
+    # 2026-12-16 at shoulder_lift -100, elbow_flex +90, wrist_flex +57,
+    # wrist_roll -137 deg, the bracket into the shoulder, where the stock
+    # gripper is clear. While the mount is on, this link and every link
+    # after it (the mount, its camera, the gripper's servo, the moving
+    # jaw) must stay `clearance_mm` away from each link in `of`: a move
+    # that brings them closer is refused, in the lab, on the real arm the
+    # lab drives, and in policy_arm.py's runs (scripts/keep_clear.py).
+    # wrist_link, the next link up, is left out: the gripper turns on it.
+    # Its clearance is assumed: servos lag their goals by a degree or so.
+    keep_clear:
+      of: [base_link, shoulder_link, upper_arm_link, lower_arm_link]
+      clearance_mm: 2
+      provenance: assumed

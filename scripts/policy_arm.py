@@ -23,6 +23,8 @@ the model do the task, slowly, from the Mac.
                                            show it: you move the limp arm, ~50 times
     make policy-terminal CMD=record TASK='...' WRIST_CAMERA=1
                                            the same, with a second camera on the wrist
+    make policy-import NAME=teleop-blocks  episodes the browser lab recorded (a controller driving
+                                           the arm) into datasets/policy/<NAME>
     make policy-train                      train ACT on the Mac's GPU (MPS)
     make policy-train ARGS="--cameras front"   the same demonstrations, the front camera only
     make policy-terminal CMD=watch         the model runs, the arm stays limp: what it would do
@@ -72,7 +74,10 @@ with the calibration in use, the profile's measured stops of fitted parts
 """
 
 import argparse
+import csv
 import datetime
+import io
+import json
 import math
 import os
 import pathlib
@@ -88,6 +93,7 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import keep_clear  # noqa: E402  (the wrist camera mount kept clear of the arm)
 import pick_place as pp  # noqa: E402  (Arm, the prompts, check, show_state, arm_with_go)
 import so101_bus as bus  # noqa: E402  (the bus, the speed cap and every stop)
 
@@ -95,6 +101,25 @@ DATASETS = ROOT / 'datasets/policy'
 USER_LIMITS = DATASETS / 'limits.yaml'
 RUNS = DATASETS / 'runs'
 LOG_PATH = DATASETS / 'session.log'
+#: Which servo zeros a dataset's degrees went through, {joint: [zero_count,
+#: direction]}: in a dataset's meta/, and beside a model (its
+#: pretrained_model folder). Degrees are counts through the zeros in use
+#: when they were written, so when a zero is put right they are out by the
+#: change: wrist_roll 2089 -> 1105 on 2026-12-16 put every demonstration
+#: before it 86.5 deg out, and a model trained on them would turn the real
+#: wrist that far from what it was shown. A dataset is written, trained on
+#: and converted (`rezero`) only through the profile's zeros; a model
+#: trained through others is not run.
+ZEROS = 'zeros.json'
+# Where the browser lab's Arm panel writes its episodes (the person picks
+# the folder; the panel says to pick this one), one folder a dataset name.
+INCOMING = DATASETS / 'incoming'
+TELEOP_FORMAT = '3vn-teleop/2'
+# /1, before 2026-12-14 evening: a folder of jpgs per camera, which Chrome
+# saved at 90 pictures a minute. /2: one <camera>.jpgs file per
+# camera, the pictures end to end, sizes in episode.json's frame_bytes.
+TELEOP_FORMATS = ('3vn-teleop/1', TELEOP_FORMAT)
+IMPORTED = 'imported'          # written into an episode folder once it is in a dataset
 
 FPS = 30
 WIDTH, HEIGHT = 320, 240     # what is stored and what the model sees: small enough to train on a Mac
@@ -140,6 +165,37 @@ def to_deg(q, names):
 
 def from_deg(values, names):
     return {n: math.radians(float(v)) for n, v in zip(names, values)}
+
+
+def profile_zeros(cal, names=None):
+    """{joint: [zero_count, direction]} of the calibration `cal` (a profile's `joints`)."""
+    return {n: [int(cal[n]['zero_count']), int(cal[n]['direction'])] for n in (names or cal)}
+
+
+def read_zeros(path):
+    """The zeros a zeros.json at `path` names ({joint: [zero_count, direction]}), or None."""
+    import json  # noqa: PLC0415
+    path = pathlib.Path(path)
+    if not path.exists():
+        return None
+    return {n: [int(z), int(d)] for n, (z, d) in json.loads(path.read_text())['zeros'].items()}
+
+
+def write_zeros(path, zeros, note=None):
+    import json  # noqa: PLC0415
+    doc = {'what': 'the servo zeros these degrees went through, joint: [zero_count, direction] '
+                   '(scripts/policy_arm.py, ZEROS)', 'zeros': zeros}
+    if note:
+        doc['note'] = note
+    pathlib.Path(path).write_text(json.dumps(doc, indent=1) + '\n')
+
+
+def zeros_apart(have, want):
+    """Where `have` differs from the profile's `want`, said for people; [] if they agree."""
+    def one(z):
+        return 'none' if z is None else f'{z[0]}' + ('' if z[1] == 1 else ' direction -1')
+    return [f'{n} {one(have.get(n))} there, {one(want[n])} in the profile'
+            for n in want if have.get(n) != want[n]]
 
 
 def read_user_limits(path=None):
@@ -359,12 +415,28 @@ def recorded_cameras(feats):
     return [c for c in CAMERAS if c in have]
 
 
-def open_dataset(name, names, fps=FPS, cameras=('front',)):
-    """The demonstrations dataset datasets/policy/<name>, created or carried on."""
+def open_dataset(name, names, fps=FPS, cameras=('front',), zeros=None):
+    """
+    The demonstrations dataset datasets/policy/<name>, created or carried on,
+    its degrees through `zeros` (the profile's, ZEROS): carried on only if
+    it says it was written through the same.
+    """
     from lerobot.datasets.lerobot_dataset import LeRobotDataset  # noqa: PLC0415
     root = DATASETS / name
     repo_id = f'local/{name}'
     if (root / 'meta/info.json').exists():
+        if zeros is not None:
+            had = read_zeros(root / 'meta' / ZEROS)
+            if had is None:
+                raise RuntimeError(
+                    f'{root} does not say which servo zeros its degrees went through (meta/{ZEROS}). '
+                    f'If the profile\'s, as they are now: policy_arm.py rezero --name {name} '
+                    '--recorded profile. Or use another --name.')
+            apart = zeros_apart(had, zeros)
+            if apart:
+                raise RuntimeError(f'{root} was written through other servo zeros ({"; ".join(apart)}): '
+                                   f'convert it first (policy_arm.py rezero --name {name}), or use '
+                                   'another --name.')
         ds = LeRobotDataset.resume(repo_id, root=root)
         had = recorded_cameras(ds.meta.features)
         if had != list(cameras):
@@ -384,8 +456,11 @@ def open_dataset(name, names, fps=FPS, cameras=('front',)):
             ds.finalize()
             raise RuntimeError(f'{root} was recorded at {ds.meta.fps} fps, not {fps}: use another --name')
         return ds
-    return LeRobotDataset.create(repo_id, fps, features(names, cameras), root=root,
-                                 robot_type=ROBOT_TYPE, use_videos=True)
+    ds = LeRobotDataset.create(repo_id, fps, features(names, cameras), root=root,
+                               robot_type=ROBOT_TYPE, use_videos=True)
+    if zeros is not None:
+        write_zeros(root / 'meta' / ZEROS, zeros)
+    return ds
 
 
 def record_episode(read_state, read_frame, stop, fps=FPS, seconds=EPISODE_SECONDS, clock=time):
@@ -436,6 +511,153 @@ def episode_frames(rows, task):
     return frames
 
 
+# ------------------------------------------------------------ the browser's episodes
+
+def teleop_episodes(folder):
+    """The browser's whole, not yet imported episodes in `folder`, oldest first.
+
+    episode.json is written last, so a folder without it was never finished."""
+    folder = pathlib.Path(folder)
+    return sorted(p for p in folder.glob('episode-*')
+                  if (p / 'episode.json').is_file() and not (p / IMPORTED).exists())
+
+
+def read_teleop_meta(path, names, cal):
+    """An episode's episode.json, checked against this profile."""
+    path = pathlib.Path(path)
+    meta = json.loads((path / 'episode.json').read_text())
+    if meta.get('format') not in TELEOP_FORMATS:
+        raise ValueError(f'{path.name}: format {meta.get("format")!r}, not one of {TELEOP_FORMATS}')
+    if list(meta.get('joints') or []) != list(names):
+        raise ValueError(f'{path.name}: joints {meta.get("joints")}, not this profile\'s {list(names)}')
+    ids = [cal[n]['id'] for n in names]
+    if list(meta.get('ids') or []) != ids:
+        raise ValueError(f'{path.name}: servo ids {meta.get("ids")}, not this profile\'s {ids}')
+    cams = list(meta.get('cameras') or [])
+    if not cams or cams[0] != 'front' or any(c not in CAMERAS for c in cams):
+        raise ValueError(f'{path.name}: cameras {cams}: front, and perhaps wrist')
+    return meta
+
+
+def teleop_pictures(path, meta, cam):
+    """One camera's pictures, as things PIL opens: files (/1) or bytes (/2)."""
+    path = pathlib.Path(path)
+    if meta.get('format') == '3vn-teleop/1':
+        return sorted((path / cam).glob('*.jpg'))
+    sizes = list((meta.get('frame_bytes') or {}).get(cam) or [])
+    data = (path / f'{cam}.jpgs').read_bytes()
+    if sum(sizes) != len(data):
+        raise ValueError(f'{path.name}: {cam}.jpgs is {len(data)} bytes, its pictures add up to {sum(sizes)}')
+    out, at = [], 0
+    for n in sizes:
+        out.append(io.BytesIO(data[at:at + n]))
+        at += n
+    return out
+
+
+def on_the_clock(times, fps):
+    """
+    Which sample to use for each tick of a steady fps clock: the nearest one
+    in time. The page samples when the serial line lets it, 38 ms apart or
+    140, and a dataset says frame k is at k / fps; taken one for one, a
+    60 s episode would play back in 46. A late sample is used twice, a
+    crowded one skipped; its state, action and pictures stay together.
+    """
+    if not times:
+        return []
+    picks, j = [], 0
+    # + 0.01 of a frame: the times are written to 0.1 ms, so 4 frames reads 3.999.
+    for k in range(int((times[-1] - times[0]) * fps + 0.01) + 1):
+        want = times[0] + k / fps
+        while j + 1 < len(times) and abs(times[j + 1] - want) <= abs(times[j] - want):
+            j += 1
+        picks.append(j)
+    return picks
+
+
+def teleop_frames(path, meta, names, cal, task, width=WIDTH, height=HEIGHT):
+    """
+    Dataset frames from a browser episode, one at a time. The state is where
+    each servo was, the action where the page told it to go, both in servo
+    counts on disk and turned here into the profile's degrees, through the
+    profile's calibration: the same numbers the terminal recorder and a run
+    use. Unlike a hand-guided episode, the action is a real command.
+    """
+    from PIL import Image  # noqa: PLC0415  (LeRobot brings Pillow)
+    path = pathlib.Path(path)
+    with (path / 'samples.csv').open(newline='') as f:
+        rows = list(csv.reader(f))
+    want = ['t'] + [f'{n}.state' for n in names] + [f'{n}.goal' for n in names]
+    if rows[0] != want:
+        raise ValueError(f'{path.name}: samples.csv columns {rows[0]}, not {want}')
+    rows = rows[1:]
+    if len(rows) != meta.get('samples'):
+        raise ValueError(f'{path.name}: {len(rows)} samples, episode.json says {meta.get("samples")}')
+    pictures = {cam: teleop_pictures(path, meta, cam) for cam in meta['cameras']}
+    for cam, pics in pictures.items():
+        if len(pics) != len(rows):
+            raise ValueError(f'{path.name}: {len(pics)} {cam} pictures for {len(rows)} samples')
+    times = [float(r[0]) for r in rows]
+    if any(b < a for a, b in zip(times, times[1:])):
+        raise ValueError(f'{path.name}: its times go backwards (a page from before 2026-12-14): record it again')
+    picks = on_the_clock(times, meta.get('fps') or FPS)
+    k = len(names)
+    deg = lambda counts: np.array([math.degrees(bus.rad_of(cal[n], int(c)))  # noqa: E731
+                                   for n, c in zip(names, counts)], dtype=np.float32)
+    for i in picks:
+        row = rows[i]
+        frame = {STATE: deg(row[1:1 + k]), ACTION: deg(row[1 + k:1 + 2 * k]), 'task': task}
+        for cam in meta['cameras']:
+            image = Image.open(pictures[cam][i]).convert('RGB')
+            if image.size != (width, height):
+                image = image.resize((width, height))
+            frame[image_key(cam)] = np.asarray(image)
+        yield frame
+
+
+def mode_import(args):
+    """The browser lab's recorded episodes into datasets/policy/<name>."""
+    profile = bus.load_profile()
+    names = list(profile['arm']['joints']) + [profile['gripper']['joint']]
+    cal = profile['joints']
+    source = pathlib.Path(args.source) if args.source else INCOMING / args.name
+    episodes = teleop_episodes(source)
+    if not episodes:
+        say(f'  nothing to import in {source}: no finished episode that is not in a dataset yet')
+        return 0
+    metas = [read_teleop_meta(p, names, cal) for p in episodes]
+    cams = metas[0]['cameras']
+    for p, meta in zip(episodes, metas):
+        if meta['cameras'] != cams:
+            raise SystemExit(f'{p.name} has the {" and ".join(meta["cameras"])} camera(s), the first episode '
+                             f'{" and ".join(cams)}: one dataset keeps one set of cameras')
+        if meta.get('fps') != args.fps:
+            raise SystemExit(f'{p.name} was recorded at {meta.get("fps")} a second, not {args.fps}')
+        if not (meta.get('task') or args.task):
+            raise SystemExit(f'{p.name} says no task: give one with TASK=...')
+    ds = open_dataset(args.name, names, args.fps, cams, profile_zeros(cal, names))
+    done = 0
+    try:
+        have = ds.meta.total_episodes
+        say(f'  {len(episodes)} episode(s) from {source} into {DATASETS / args.name} '
+            f'({have} there already); cameras: {", ".join(cams)}')
+        for p, meta in zip(episodes, metas):
+            frames = 0
+            for frame in teleop_frames(p, meta, names, cal, meta.get('task') or args.task):
+                ds.add_frame(frame)
+                frames += 1
+            ds.save_episode()
+            (p / IMPORTED).write_text(f'{args.name} {stamp()}\n')
+            done += 1
+            say(f'  {p.name}: {meta["samples"]} samples -> {frames} frames at {FPS} a second, '
+                f'{meta["seconds"]:.1f} s, "{meta.get("task") or args.task}"')
+    finally:
+        ds.finalize()
+    say(f'\n  {done} episode(s) imported, {have + done} in {args.name}. Train it with '
+        f'make policy-train ARGS="--name {args.name}"')
+    return 0
+
+
 def episode_problem(report, fps=FPS):
     """Why an episode is worth redoing, or None."""
     if report['frames'] < fps:
@@ -480,7 +702,7 @@ def mode_record(arm, args):
     camera = Cameras.open(sources)
     ds = None
     try:
-        ds = open_dataset(args.name, names, args.fps, list(sources))
+        ds = open_dataset(args.name, names, args.fps, list(sources), profile_zeros(arm.cal, names))
         have = ds.meta.total_episodes
         say(f'\n  dataset {DATASETS / args.name}: {have} episode(s) so far; task: "{args.task}"; '
             f'cameras: {", ".join(sources)}')
@@ -608,7 +830,9 @@ def camera_subset(name, keep):
         return name
     sub = f'{name}-{"-".join(keep)}'
     root = DATASETS / sub
-    if (root / 'meta/info.json').exists() and episode_count(sub) == episode_count(name):
+    zeros = read_zeros(DATASETS / name / 'meta' / ZEROS)
+    if (root / 'meta/info.json').exists() and episode_count(sub) == episode_count(name) \
+            and read_zeros(root / 'meta' / ZEROS) == zeros:
         say(f'  using {sub}: {name} without the {" and ".join(drop)} camera')
         return sub
     from lerobot.datasets.dataset_tools import remove_feature  # noqa: PLC0415
@@ -618,6 +842,8 @@ def camera_subset(name, keep):
     say(f'  making {sub}: {name} without the {" and ".join(drop)} camera')
     remove_feature(LeRobotDataset(f'local/{name}', root=DATASETS / name),
                    [image_key(c) for c in drop], output_dir=root, repo_id=f'local/{sub}')
+    if zeros is not None:
+        write_zeros(root / 'meta' / ZEROS, zeros)
     return sub
 
 
@@ -647,6 +873,18 @@ def mode_train(args):
         if args.name != source:
             say(f'  watch and run this model with ARGS="--name {args.name}"')
     say(f'  cameras: {", ".join(dataset_cameras(args.name))}')
+    profile = bus.load_profile()
+    names = list(profile['arm']['joints']) + [profile['gripper']['joint']]
+    want = profile_zeros(profile['joints'], names)
+    zeros = read_zeros(DATASETS / args.name / 'meta' / ZEROS)
+    if zeros is None:
+        say(f'  WARN  {args.name} does not say which servo zeros its degrees went through '
+            f'(meta/{ZEROS}); through any but the profile\'s, the model turns the arm wrong. If they '
+            f'were the profile\'s: policy_arm.py rezero --name {args.name} --recorded profile')
+    elif zeros_apart(zeros, want):
+        sys.exit(f'{args.name} was written through other servo zeros '
+                 f'({"; ".join(zeros_apart(zeros, want))}): convert it first, '
+                 f'policy_arm.py rezero --name {args.name}')
     here = best_device()
     device = args.device or here
     # Train here unless the device asked for is not on this machine, or the
@@ -663,7 +901,9 @@ def mode_train(args):
         say(f'  pip install "lerobot[smolvla,dataset,training]==0.7.1", and run:')
         say('\n    ' + ' '.join(cmd))
         say(f'\n  Then copy outputs/{args.name}-{args.policy}/checkpoints/last/pretrained_model back')
-        say(f'  into datasets/policy/runs/{args.name}-{args.policy}-<date>/checkpoints/last/.')
+        say(f'  into datasets/policy/runs/{args.name}-{args.policy}-<date>/checkpoints/last/,')
+        say(f'  and {(DATASETS / args.name / "meta" / ZEROS).relative_to(ROOT)} into that pretrained_model')
+        say('  folder: it says which servo zeros the model was trained through.')
         return 0
     steps = args.steps or (GPU_STEPS if device == 'cuda' else MAC_STEPS)
     cmd, out = train_command(args.name, args.policy, steps, args.batch, device)
@@ -678,7 +918,11 @@ def mode_train(args):
         say('  Leave it plugged in; a checkpoint is saved every quarter, so stopping early still')
         say('  leaves one.')
     say('  ' + ' '.join(cmd))
-    return subprocess.call(cmd)
+    code = subprocess.call(cmd)
+    if zeros is not None:
+        for model in pathlib.Path(out).glob('checkpoints/*/pretrained_model'):
+            write_zeros(model / ZEROS, zeros)
+    return code
 
 
 # ------------------------------------------------------------ the model
@@ -752,17 +996,21 @@ def dataset_task(name):
 class Driver:
     """
     The model's targets to the arm, one tick at a time: clipped to the
-    limits, kept off the table, moved at most `speed` rad/s from the last
-    goal, and watched as pick_place's moves are (lag, stall, supply, flags).
-    With `live=False` it works out the same goals and sends nothing.
+    limits, kept off the table, kept clear of the arm itself where a fitted
+    part says so (`clear`, a keep_clear.KeepClear: the wrist camera mount),
+    moved at most `speed` rad/s from the last goal, and watched as
+    pick_place's moves are (lag, stall, supply, flags). With `live=False`
+    it works out the same goals and sends nothing.
     """
 
-    def __init__(self, arm, limits, speed, floor_m, fps, live):
+    def __init__(self, arm, limits, speed, floor_m, fps, live, clear=None):
         self.arm, self.limits, self.fps, self.live = arm, limits, fps, live
         self.step = speed / fps
         self.floor = floor_m
         self.goal = dict(arm.goal) if live else arm.positions()
         self.clipped, self.floored, self.ticks = set(), 0, 0
+        self.clear, self.kept_clear, self.near = clear, 0, {}
+        self.goal_hits = clear.hits(self.goal) if clear else 0
         self.watch = bus.Watch(arm)
 
     @property
@@ -784,6 +1032,17 @@ class Driver:
             self.floored += 1          # no lower than the floor: the arm joints keep their goal
             for n in self.arm.arm_joints:
                 goal[n] = self.goal[n]
+        if self.clear:
+            # Closer in to the arm itself than the last goal: the last goal.
+            # A goal already in contact can still be left.
+            near = self.clear.touching(goal)
+            hits = sum(near.values())
+            if hits > 0 and hits > self.goal_hits:
+                self.kept_clear += 1
+                self.near = near
+                goal = dict(self.goal)
+            else:
+                self.goal_hits = hits
         return goal
 
     def tick(self, wanted):
@@ -805,7 +1064,8 @@ def drive(arm, model, camera, args, live):
     """The model's loop, `args.seconds` long: watch (live False) or run (live True)."""
     names = joint_names(arm)
     limits = joint_limits(arm, arm.profile, read_user_limits())
-    driver = Driver(arm, limits, args.speed, args.floor_mm / 1000, args.fps, live)
+    driver = Driver(arm, limits, args.speed, args.floor_mm / 1000, args.fps, live,
+                    clear=keep_clear_rule(arm.profile))
     # The first prediction warms the GPU up (0.7 to 1.1 s on the M1 with MPS,
     # about 20 ms after, measured 2026-12-13): made here, before the timed
     # loop, so a run does not start a second behind and stop itself.
@@ -850,15 +1110,39 @@ def drive(arm, model, camera, args, live):
         say(f'  the model asked past the limits of: {", ".join(sorted(driver.clipped))} (held at the limit)')
     if driver.floored:
         say(f'  the model asked for the jaw below the floor {driver.floored} time(s) (held above it)')
+    if driver.kept_clear:
+        say(f'  the model asked {driver.kept_clear} time(s) for the {driver.clear.title.lower()} to come '
+            f'too near the {" and ".join(map(keep_clear.plain, driver.near))} (held short)')
     return driver
 
 
-def load_model(args):
+def keep_clear_rule(profile):
+    """The profile's keep_clear rule (the wrist camera mount's), or None; exits if it cannot be built."""
+    try:
+        return keep_clear.KeepClear.from_profile(profile)
+    except FileNotFoundError as error:
+        sys.exit(f'The profile fits a part that must keep clear of the arm, but {error.filename} is '
+                 f'missing: make so101-fetch fetches it.')
+
+
+def load_model(args, cal=None):
     path = pathlib.Path(args.model) if args.model else latest_model(args.name)
     if path is None or not path.exists():
         sys.exit(f'No model found{" at " + str(path) if path else ""}: train one (make policy-train) '
                  'or give --model.')
     say(f'  model {path}')
+    cal = cal or bus.load_profile()['joints']
+    zeros = read_zeros(path / ZEROS)
+    if zeros is None:
+        say(f'  WARN  the model does not say which servo zeros it was trained through ({ZEROS}): '
+            'trained before 2026-12-16, or copied back without it')
+    else:
+        apart = zeros_apart(zeros, profile_zeros(cal, [n for n in zeros if n in cal]))
+        apart += [f'{n} not in the profile' for n in zeros if n not in cal]
+        if apart:
+            sys.exit(f'This model was trained through other servo zeros ({"; ".join(apart)}): it would '
+                     'turn the arm wrong. Train it again on its dataset converted (policy_arm.py '
+                     'rezero), then run the new one.')
     args.device = args.device or best_device()
     model = Model(path, args.device, ensemble=args.ensemble)
     say(f'  a {model.type} policy, on {args.device}, reading the {" and ".join(model.cameras)} camera(s)'
@@ -872,7 +1156,7 @@ def load_model(args):
 
 def mode_watch(arm, args):
     """The model runs on the live camera and joints; nothing is sent to the arm."""
-    model = load_model(args)
+    model = load_model(args, arm.cal)
     camera = Cameras.open(camera_sources(args, model.cameras))
     try:
         say('\n  WATCH: the arm will not move. Put the things where an episode starts.')
@@ -885,12 +1169,16 @@ def mode_watch(arm, args):
 def mode_run(arm, args):
     if args.speed > bus.SPEED:
         sys.exit(f'--speed {args.speed} is over pick_place\'s {bus.SPEED} rad/s cap')
-    model = load_model(args)
+    model = load_model(args, arm.cal)
     camera = Cameras.open(camera_sources(args, model.cameras))
     try:
         limits = joint_limits(arm, arm.profile, read_user_limits())
         say('\n  Limits for this run:')
         say_limits(limits)
+        clear = keep_clear_rule(arm.profile)
+        if clear:
+            say(f'  and the {clear.title.lower()} kept {clear.cell * 1000:g} mm clear of the '
+                f'{", ".join(keep_clear.plain(n) for n in clear.of)}')
         say(f'\n  RUN: the model drives the arm for {args.seconds:.0f} s at most '
             f'{args.speed:.2f} rad/s. A hand on the power switch.')
         q0 = pp.show_state(arm)
@@ -922,8 +1210,110 @@ def mode_check(arm, args):
     say(f'  model: {model.relative_to(ROOT) if model else "none yet (make policy-train)"}')
 
 
+def mode_rezero(args):
+    """
+    datasets/policy/<name>'s degrees, written through other servo zeros,
+    turned into the profile's: what putting a zero right needs. A joint
+    whose zero moved by n counts is shifted by n counts' worth, in the state
+    and the action of every frame and in the statistics LeRobot keeps of
+    them (std and count do not move). The direction must be the same. The
+    files changed are copied to datasets/policy/.before-rezero first.
+    """
+    import json  # noqa: PLC0415
+    import pyarrow  # noqa: PLC0415
+    import pyarrow.parquet as pq  # noqa: PLC0415
+    profile = bus.load_profile()
+    names = list(profile['arm']['joints']) + [profile['gripper']['joint']]
+    want = profile_zeros(profile['joints'], names)
+    root = DATASETS / args.name
+    if not (root / 'meta/info.json').exists():
+        sys.exit(f'No dataset at {root}')
+    have = read_zeros(root / 'meta' / ZEROS)
+    if have is None:
+        if not args.recorded:
+            sys.exit(f'{args.name} does not say which servo zeros its degrees went through. Say it: '
+                     '--recorded profile (the profile\'s, as they are now), or --recorded '
+                     'wrist_roll=2089 (each one that was not the profile\'s).')
+        have = {n: list(z) for n, z in want.items()}
+        if args.recorded != 'profile':
+            for part in args.recorded.split(','):
+                n, _, count = part.partition('=')
+                if n.strip() not in want or not count.strip().isdigit():
+                    sys.exit(f'--recorded {args.recorded!r}: joint=count, joints {", ".join(want)}')
+                have[n.strip()][0] = int(count)
+    elif args.recorded:
+        sys.exit(f'{args.name} says which zeros it went through already (meta/{ZEROS}); --recorded '
+                 'is for a dataset that does not')
+    moved = [n for n in want if have.get(n) != want[n]]
+    if not moved:
+        write_zeros(root / 'meta' / ZEROS, want)
+        say(f'  {args.name} is through the profile\'s zeros: nothing to convert (meta/{ZEROS} says so)')
+        return 0
+    bad = [n for n in moved if n not in have or have[n][1] != want[n][1]]
+    if bad:
+        sys.exit(f'{", ".join(bad)}: the direction changed, or the dataset has no zero for it; '
+                 'only a moved zero can be converted')
+    info = json.loads((root / 'meta/info.json').read_text())
+    shift = {}
+    for key in (STATE, ACTION):
+        joints = [f.split('.')[0] for f in info['features'][key]['names']]
+        # count = z_old + d q_old  and  q_new = d (count - z_new):  q_new = q_old + d (z_old - z_new)
+        shift[key] = np.array([math.degrees(want[n][1] * (have[n][0] - want[n][0]) * bus.RAD_PER_COUNT)
+                               if n in moved else 0.0 for n in joints])
+    files = sorted(root.glob('data/**/*.parquet')) + sorted(root.glob('meta/episodes/**/*.parquet')) \
+        + [root / 'meta/stats.json'] + ([root / 'meta' / ZEROS] if (root / 'meta' / ZEROS).exists() else [])
+    backup = DATASETS / '.before-rezero' / f'{args.name}-{stamp()}'
+    for f in files:
+        (backup / f.relative_to(root)).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, backup / f.relative_to(root))
+
+    def shifted(column, by):
+        """A column of fixed-size or variable lists of numbers, `by` added along each list."""
+        column = column.combine_chunks() if hasattr(column, 'combine_chunks') else column
+        values = column.flatten().to_numpy(zero_copy_only=False).reshape(len(column), len(by))
+        values = (values + by).astype(values.dtype)
+        flat = pyarrow.array(values.ravel(), type=column.type.value_type)
+        if pyarrow.types.is_fixed_size_list(column.type):
+            return pyarrow.FixedSizeListArray.from_arrays(flat, len(by))
+        offsets = pyarrow.array(np.arange(len(column) + 1, dtype=np.int32) * len(by))
+        return pyarrow.ListArray.from_arrays(offsets, flat).cast(column.type)
+
+    frames = 0
+    for f in sorted(root.glob('data/**/*.parquet')):
+        table = pq.read_table(f)
+        for key in (STATE, ACTION):
+            i = table.schema.get_field_index(key)
+            table = table.set_column(i, table.schema.field(i), shifted(table.column(key), shift[key]))
+        pq.write_table(table, f)
+        frames += table.num_rows
+    for f in sorted(root.glob('meta/episodes/**/*.parquet')):
+        table = pq.read_table(f)
+        for i, field in enumerate(table.schema):
+            parts = field.name.split('/')
+            if len(parts) == 3 and parts[0] == 'stats' and parts[1] in shift \
+                    and parts[2] not in ('std', 'count'):
+                table = table.set_column(i, field, shifted(table.column(i), shift[parts[1]]))
+        pq.write_table(table, f)
+    stats = json.loads((root / 'meta/stats.json').read_text())
+    for key in (STATE, ACTION):
+        for stat, value in stats[key].items():
+            if stat not in ('std', 'count'):
+                stats[key][stat] = (np.asarray(value, float) + shift[key]).tolist()
+    (root / 'meta/stats.json').write_text(json.dumps(stats, indent=4))
+    write_zeros(root / 'meta' / ZEROS, want,
+                note=f'converted {stamp()} by policy_arm.py rezero from '
+                     + ', '.join(f'{n} {have[n][0]}' for n in moved)
+                     + f'; the files before: {backup.relative_to(ROOT)}')
+    for n in moved:
+        k = [f.split('.')[0] for f in info['features'][STATE]['names']].index(n)
+        say(f'  {n}: zero {have[n][0]} -> {want[n][0]}, every frame shifted {shift[STATE][k]:+.2f} deg')
+    say(f'  {frames} frames of {args.name} converted; the files before are in '
+        f'{backup.relative_to(ROOT)}')
+    return 0
+
+
 MODES = {'check': mode_check, 'record': mode_record, 'watch': mode_watch, 'run': mode_run,
-         'train': None}
+         'train': None, 'import': None, 'rezero': None}
 
 
 def main(argv=None):
@@ -953,6 +1343,11 @@ def main(argv=None):
     p.add_argument('--ensemble', type=float, nargs='?', const=ENSEMBLE, default=None,
                    help=f'watch/run, ACT: blend a new plan every frame (weight, default {ENSEMBLE}): smoother')
     p.add_argument('--floor-mm', type=float, default=FLOOR_MM)
+    p.add_argument('--from', dest='source', default=None,
+                   help='import: the folder of browser episodes (default: datasets/policy/incoming/<name>)')
+    p.add_argument('--recorded', default=None,
+                   help='rezero, for a dataset that does not say: the zeros its degrees went through, '
+                        '"profile" or joint=count,... for those that were not the profile\'s')
     args = p.parse_args(argv)
     if args.seconds is None:
         args.seconds = EPISODE_SECONDS if args.mode == 'record' else 20.0
@@ -965,6 +1360,10 @@ def main(argv=None):
     say(f'\n===== {stamp()}  policy_arm {args.mode}')
     if args.mode == 'train':
         return mode_train(args)
+    if args.mode == 'import':
+        return mode_import(args)
+    if args.mode == 'rezero':
+        return mode_rezero(args)
 
     port = args.port or bus.find_port()
     arm = pp.Arm(port)
