@@ -14,6 +14,7 @@ are the layer they share: the calibration, reads and read-back writes,
 the goal stream's rate and speed cap, and the stops.
 """
 
+import math
 import pathlib
 import shutil
 import sys
@@ -101,6 +102,38 @@ class Calibration(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             sb.load_profile(path)
         self.assertIn('gripper', str(ctx.exception.code))
+
+    def test_the_wrist_roll_turns_over_the_profile_s_range_not_the_description_s(self):
+        # This arm's gripper sits a quarter turn round on the roll's horn:
+        # through its zero the roll turns -97..+263 deg, and the hand-guided
+        # demonstrations held it at up to 213, past the description's +163.
+        lo, hi = sb.load_profile()['joints']['wrist_roll']['range_rad']
+        r = t.Rig(self)
+        arm = r.arm
+        self.assertAlmostEqual(arm.lower['wrist_roll'], lo + sb.MARGIN, places=5)
+        self.assertAlmostEqual(arm.upper['wrist_roll'], hi - sb.MARGIN, places=5)
+        self.assertGreater(arm.upper['wrist_roll'], math.radians(213))
+        k = arm.chain.joints.index('wrist_roll')
+        for chain in (arm.chain, arm.pinch_chain):        # both solvers search it
+            self.assertAlmostEqual(chain.lower[k], lo, places=5)
+            self.assertAlmostEqual(chain.upper[k], hi, places=5)
+        for n in arm.names:                               # every end a plan may reach is a count
+            for rad in (arm.lower[n], arm.upper[n]):
+                self.assertTrue(0 <= arm.to_count(n, rad) < sb.COUNTS)
+
+    def test_without_a_range_a_joint_keeps_the_description_s_inside_its_servo(self):
+        raw = sb.kin.joint_limits(sb.URDF.read_text())
+        cal = {'shoulder_pan': {'zero_count': 3500, 'direction': 1}}   # +110 deg would be count 4752
+        limits = sb.kin.joint_limits(sb.arm_urdf(sb.URDF.read_text(), cal))
+        self.assertAlmostEqual(limits['shoulder_pan'][0], raw['shoulder_pan'][0], places=5)
+        self.assertAlmostEqual(limits['shoulder_pan'][1], sb.rad_of(cal['shoulder_pan'], 4095), places=5)
+        self.assertEqual(limits['elbow_flex'], raw['elbow_flex'], 'no calibration: left as it is')
+
+    def test_a_range_past_the_servo_is_refused(self):
+        path = self._profile(lambda p: p['joints']['wrist_roll'].update(range_rad=[-2.0, 4.3633]))
+        with self.assertRaises(SystemExit) as ctx:
+            sb.load_profile(path)
+        self.assertIn('past its servo', str(ctx.exception.code))
 
 
 class Reads(unittest.TestCase):

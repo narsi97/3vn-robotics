@@ -243,11 +243,23 @@ joints:
   # 1.4 deg, elbow 5.0 -> 2.4) and held steady (0.0 deg spread over 2 s;
   # "very smooth" by hand). measured: scripts/gain_test.py, 2026-12-12,
   # datasets/calibration/gain-test-2026-12-12_212653.yaml.
+  #
+  # range_rad, [lower, upper], is where THIS arm turns a joint, in place of
+  # the description's limits, everywhere: the Mac's bus code, the course
+  # lab, and the ROS description for every target. Upstream's description
+  # is upstream's arm. This one's gripper sits a quarter turn round on the
+  # wrist roll's horn (its zero is 1105, not mid-turn), so its roll turns
+  # -97 .. +263 deg, not -180 .. +180: the description's -157 is past the
+  # servo, and its +163 stops short of where the hand-guided demonstrations
+  # held the wrist (157-213 deg). The lower end is the servo's own (count
+  # 0); the upper is as far as the range test turned the roll freely,
+  # count 3949 (datasets/calibration/range-2026-12-10_063532.yaml, no stop,
+  # no cable). It depends on the zero: a new zero needs a new range.
   shoulder_pan:  {servo: sts3215, id: 1, zero_count: 2032, direction: 1}  # 2026-12-10: midway between the table clamp's stops (the clamp sits square); by eye it read 2200 on 12-08, 2108 on 12-10
   shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   wrist_flex:    {servo: sts3215, id: 4, zero_count: 2061, direction: 1}  # measured 2026-12-08
-  wrist_roll:    {servo: sts3215, id: 5, zero_count: 1105, direction: 1}  # 2026-12-16: by the wrist camera (scripts/wrist_camera.py: the camera solved 86.5 deg round this axis, the jaws in its picture where the mount puts them; datasets/calibration/wrist-roll-zero-2026-12-16.yaml); by eye it read 2089 on 12-08, 3136 (direction -1) on 12-10
+  wrist_roll:    {servo: sts3215, id: 5, zero_count: 1105, direction: 1, range_rad: [-1.6950, 4.3633]}  # range 2026-12-17: -97.1 .. +250 deg; 2026-12-16: by the wrist camera (scripts/wrist_camera.py: the camera solved 86.5 deg round this axis, the jaws in its picture where the mount puts them; datasets/calibration/wrist-roll-zero-2026-12-16.yaml); by eye it read 2089 on 12-08, 3136 (direction -1) on 12-10
   gripper:       {servo: sts3215, id: 6, zero_count: 2046, direction: 1, torque_limit: 500}  # measured 2026-12-08
 
 # Where the twelve numbers above came from. `assumed` until an arm is

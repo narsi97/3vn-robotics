@@ -425,17 +425,62 @@ def profile_calibration(profile):
     return {'provenance': 'measured', 'date': str(block.get('date', ''))}
 
 
+def arm_ranges(profile, joints):
+    """
+    parse_urdf's `joints`, each with THIS arm's range where the profile
+    gives one (`range_rad` in its `joints:` block), as describe.py and
+    scripts/so101_bus.py give it: upstream's description is upstream's arm,
+    and this one's wrist roll turns -97..+250 deg, not -157..+163.
+    """
+    calibration = (profile or {}).get('joints') or {}
+    for joint in joints:
+        spec = calibration.get(joint['name'])
+        if isinstance(spec, dict) and spec.get('range_rad') is not None and 'lower' in joint:
+            joint['lower'], joint['upper'] = (float(v) for v in spec['range_rad'])
+    return joints
+
+
+def validate_ranges(profile):
+    """
+    Each `range_rad` of the profile's `joints:` block: [lower, upper]
+    radians, inside its servo's one turn through its zero. Problems as
+    strings. A zero moved since the range was set leaves it past the servo.
+    """
+    errors = []
+    servos = (profile or {}).get('servos') or {}
+    for name, spec in ((profile or {}).get('joints') or {}).items():
+        if not isinstance(spec, dict) or spec.get('range_rad') is None:
+            continue
+        where, ends = f'profile joint {name!r}', spec['range_rad']
+        if not (isinstance(ends, list) and len(ends) == 2 and all(_number(v) for v in ends)
+                and ends[0] < ends[1]):
+            errors.append(f'{where}: `range_rad` is [lower, upper] radians, lower first')
+            continue
+        counts = int((servos.get(spec.get('servo')) or {}).get('resolution_counts', 4096))
+        if not (isinstance(spec.get('zero_count'), int) and spec.get('direction') in (1, -1)):
+            continue
+        per = 2 * math.pi / counts
+        turn = sorted(spec['direction'] * (c - spec['zero_count']) * per for c in (0, counts - 1))
+        if ends[0] < turn[0] - per or ends[1] > turn[1] + per:
+            errors.append(f'{where}: `range_rad` {ends} runs past its servo, whose counts 0..'
+                          f'{counts - 1} through zero {spec["zero_count"]} are {turn[0]:+.4f}..'
+                          f'{turn[1]:+.4f} rad: a new zero needs a new range')
+    return errors
+
+
 def robot_model(root, profile):
     """
     Everything the page needs to draw and drive the robot, as one dict.
 
     Joint limits are upstream's positions with effort and velocity
-    replaced from the datasheet, which is what describe.py does to the
+    replaced from the datasheet, and this arm's own range where the
+    profile gives one (`range_rad`), which is what describe.py does to the
     description that runs; the world anchor is the profile's bench clamp.
     """
     description = profile['description']
     urdf = pathlib.Path(root) / VENDOR / description['urdf']
     links, joints = parse_urdf(urdf.read_text())
+    arm_ranges(profile, joints)
     for joint in joints:
         derived = derived_limits(profile, joint['name'])
         if derived and joint['type'] in ('revolute', 'prismatic'):
@@ -1422,7 +1467,7 @@ def lab_facts(root):
     limits = {}
     urdf = pathlib.Path(root) / VENDOR / profile['description']['urdf']
     if urdf.exists():
-        for joint in parse_urdf(urdf.read_text())[1]:
+        for joint in arm_ranges(profile, parse_urdf(urdf.read_text())[1]):
             if joint['name'] in joints and 'lower' in joint and 'upper' in joint:
                 limits[joint['name']] = (joint['lower'], joint['upper'])
     return {'joints': joints, 'poses': list(profile['poses']), 'limits': limits,
