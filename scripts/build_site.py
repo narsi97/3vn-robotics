@@ -90,9 +90,14 @@ Three constraints come from where this is served -- behind the shared
     beside the page, with three.js fetched at build time beside it, so
     the CSP holds; without JavaScript the lab page still lists the
     joints, their ranges and poses, and the lessons that have tasks.
-  * Every page carries noindex, and robots.txt disallows everything.
-    Unlisted means unlisted; this is obscurity, not security, exactly as
-    projects-for-businesses/README.md says of the client sites.
+  * Only the front page, the course and its lab are LISTED, that is,
+    open to search engines (decided 2026-12-17, docs/homepage.md). Every
+    other page -- the reference, the page for businesses, privacy, the
+    old addresses that redirect -- carries noindex, and so does nginx's
+    X-Robots-Tag for it (docker/nginx/default.conf). robots.txt
+    disallows none of them: a crawler has to fetch a page to read its
+    noindex, and a disallowed page that is linked can still be listed,
+    by its address alone.
 """
 
 import argparse
@@ -1138,6 +1143,26 @@ MARK = (
     '</g><circle class="mark-dot" cx="128.5" cy="254" r="18.5"/></svg>')
 
 
+def favicon_svg():
+    """
+    The tab icon: MARK alone, in a square around its strokes, with its
+    dot dark on a light tab strip and light on a dark one. The query is
+    the SVG's own style, so it needs no script.
+    """
+    head = '<svg viewBox="0 0 260 290" aria-hidden="true">'
+    if not MARK.startswith(head):
+        raise SystemExit('favicon_svg: MARK no longer starts with ' + head)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 0 276 276">'
+            '<style>.mark-dot { fill: #1c2230; } @media (prefers-color-scheme: dark) '
+            '{ .mark-dot { fill: #e8ecf4; } }</style>' + MARK[len(head):] + '\n')
+
+
+#: The icon an iPhone puts on its home screen (and Safari beside a
+#: bookmark): MARK on the paper colour, 180 x 180, drawn from
+#: favicon_svg() in headless Chrome. Copied to the site's root.
+TOUCH_ICON = pathlib.Path('course') / 'media' / 'icons' / 'apple-touch-icon.png'
+
+
 def _hatch(x0, x1, y, step=12, depth=9):
     """Ground hatching under a line, the way a drawing shows a fixed surface."""
     return ''.join(f'M{x},{y} l-{depth},{depth} ' for x in range(x0, x1 + 1, step))
@@ -1202,10 +1227,11 @@ PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">{robots}
 <meta name="color-scheme" content="light dark">
-<title>{title} — 3VN Robotics</title>
+<title>{title} — 3VN Robotics</title>{head_meta}
+<link rel="icon" href="{root}favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{root}apple-touch-icon.png">
 <style>{style}</style>
 <script src="{theme_js}"></script>
 <script src="{script}" defer></script>
@@ -3834,17 +3860,60 @@ def home_html(meta, view, counts, sim=None, media=()):
 #: and says nothing of what is not.
 HOME_MEDIA = {'photo': 'home/arm-bench.webp', 'clip': 'home/arm-moving.mp4'}
 
-#: What a search result or a shared link says of the front page. No
-#: og:image yet: a link preview needs an absolute URL, and the photo first.
+#: Where the site is served. Every link on it stays relative; this is
+#: only for what has to be a whole address: a link preview's og:url and
+#: og:image, and the front page's canonical address. Moving the site
+#: means changing it here.
+SITE_URL = 'https://3vnsystems.com/robotics/'
+
+#: The picture a link to the front page shows when it is shared
+#: (og:image), in course/media/home/ and served from media/home/. 1200 x
+#: 630, the shape the apps crop to. PNG or JPEG, not WebP: not every app
+#: that draws a link preview reads WebP. Until there is a photo of the
+#: real arm it is a card, the 3VN mark and the course's name (PNG, for
+#: its flat colour); never a stand-in for the arm.
+LINK_PREVIEW = {
+    'file': 'home/link-preview.png', 'width': 1200, 'height': 630,
+    'alt': 'The 3VN mark beside the words Robotics Software Engineering: learn robot '
+           'software on a real arm, starting in your browser. A course by 3VN Robotics.'}
+
+#: What a search result or a shared link says of the front page.
 HOME_HEAD = (
     '<meta name="description" content="Learn robot software on a real, open robot arm: '
     'ROS 2, simulation, testing and robot learning, starting in your browser with no '
     'hardware. A free course from 3VN Robotics.">\n'
+    f'<link rel="canonical" href="{SITE_URL}">\n'
     '<meta property="og:title" content="Robotics Software Engineering: learn robot '
     'software on a real arm">\n'
     '<meta property="og:description" content="A course on a $130 open arm, starting in '
     'your browser. ROS 2, simulation, tests and robot learning.">\n'
-    '<meta property="og:type" content="website">')
+    '<meta property="og:type" content="website">\n'
+    '<meta property="og:site_name" content="3VN Robotics">\n'
+    f'<meta property="og:url" content="{SITE_URL}">')
+
+
+def link_preview_head():
+    """The front page's og:image, at its whole address, and the card to show it."""
+    return (f'<meta property="og:image" content="{SITE_URL}{MEDIA_URL}{LINK_PREVIEW["file"]}">\n'
+            f'<meta property="og:image:width" content="{LINK_PREVIEW["width"]}">\n'
+            f'<meta property="og:image:height" content="{LINK_PREVIEW["height"]}">\n'
+            f'<meta property="og:image:alt" content="{esc(LINK_PREVIEW["alt"])}">\n'
+            '<meta name="twitter:card" content="summary_large_image">')
+
+
+#: The site's robots.txt. Crawlers read it only where the site is served
+#: at the root of a domain: under 3vnsystems.com/robotics/ they read the
+#: domain's own (3vnsystems-homepage). It disallows only api/, the
+#: learner service, which has nothing to find. The unlisted pages are not
+#: disallowed: each says noindex itself, and a crawler must fetch a page
+#: to read that.
+ROBOTS_TXT = """\
+# 3VN Robotics. The front page, the course and its lab are open to search
+# engines. Every other page says noindex itself, so none is disallowed
+# here: a crawler has to fetch a page to read its noindex.
+User-agent: *
+Disallow: /api/
+"""
 
 #: Where the real arm stands, newest first: (date, done, what, page). The
 #: front page shows it as written, so each line is a fact with its date,
@@ -4011,10 +4080,14 @@ def build(root, out, stages, meta, tags):
     stamp = f'v{version} · {commit or "no commit"} · built {datetime.date.today().isoformat()}'
 
     def page(title, body, home='index.html', tabs='', side='', label='', toc='',
-             body_class='', extra_style='', module='', head_extra='', family=''):
+             body_class='', extra_style='', module='', head_extra='', family='',
+             listed=False, head_meta=''):
         # A page with a side map is framed: map, page, and -- when the page
         # is long enough to have one -- its outline. Without one (the front
-        # page) it is the page alone, at reading width.
+        # page) it is the page alone, at reading width. Only a `listed` page
+        # (the front page, the course, the lab) goes without noindex.
+        # `head_meta` goes right after the title, ahead of the style, for
+        # link-preview fetchers that read only the start of a page.
         toggle = menu = wide = ''
         if side:
             body = (f'<div class="frame{" has-toc" if toc else ""}">'
@@ -4033,6 +4106,9 @@ def build(root, out, stages, meta, tags):
         theme_js = home[:-len('index.html')] + 'theme.js'
         root = home[:-len('index.html')]
         return PAGE.format(root=root, account_js=root + 'account.js',
+                           robots='' if listed else
+                           '\n<meta name="robots" content="noindex, nofollow">',
+                           head_meta=f'\n{head_meta}' if head_meta else '',
                            title=esc(title), style=STYLE + extra_style, meta=stamp,
                            body=body, home=home, mark=MARK, tabs=tabs,
                            toggle=toggle, menu=menu, wide=wide, script=script,
@@ -4088,7 +4164,8 @@ def build(root, out, stages, meta, tags):
     def fwrite(name, title, body, **extra):
         # Topic pages sit in tags/<slug>/ inside the course's folder. Doc
         # links are pointed up at the shared docs first, then the whole
-        # page is re-rooted for its depth.
+        # page is re-rooted for its depth. Every page in the course's
+        # folder is listed.
         prefix = '../' * name.count('/')
         body, toc = outline(body)
         html = page(f'{title} · {meta["title"]}',
@@ -4097,7 +4174,7 @@ def build(root, out, stages, meta, tags):
                     tabs=rebase(tabs_html('course', 'index.html', '../reference.html',
                                           'lab.html'), prefix),
                     side=rebase(course_nav(meta, view, name, counts), prefix),
-                    label='Course map', toc=toc, **extra)
+                    label='Course map', toc=toc, listed=True, **extra)
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(html)
@@ -4110,7 +4187,7 @@ def build(root, out, stages, meta, tags):
         return page(title, relink_docs(body, doc_pages), home='../index.html',
                     tabs=tabs_html('lab', 'index.html', '../reference.html', 'lab.html'),
                     body_class=body_class, extra_style=extra_style, module=module,
-                    head_extra=head_extra)
+                    head_extra=head_extra, listed=True)
     lab_inline = lambda t: relink_docs(inline(t), doc_pages)  # noqa: E731
     lab_render = lambda t: relink_docs(rewrite_links(render(t)), doc_pages)  # noqa: E731
     summary, lab_model = build_lab.build_lab(root, folder, view, meta, lab_page, esc,
@@ -4219,17 +4296,23 @@ def build(root, out, stages, meta, tags):
                  'extra_style': build_lab.LAB_STYLE,
                  'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
     home_media = {key for key, name in HOME_MEDIA.items() if (root / MEDIA_DIR / name).is_file()}
-    for key in sorted(home_media):
-        target = out / MEDIA_URL / HOME_MEDIA[key]
+    preview = (root / MEDIA_DIR / LINK_PREVIEW['file']).is_file()
+    for name in ([HOME_MEDIA[key] for key in sorted(home_media)]
+                 + ([LINK_PREVIEW['file']] if preview else [])):
+        target = out / MEDIA_URL / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / MEDIA_DIR / HOME_MEDIA[key], target)
-    home_sim['head_extra'] = '\n'.join(filter(None, [HOME_HEAD, home_sim.get('head_extra')]))
+        shutil.copyfile(root / MEDIA_DIR / name, target)
     shared('index.html', meta['title'],
            home_html(meta, view, counts,
                      front(f'{meta["id"]}/lab.html', f'{meta["id"]}/', compact=True),
                      media=home_media),
-           side='', active='course', **home_sim)
-    (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
+           side='', active='course', listed=True,
+           head_meta='\n'.join(filter(None, [HOME_HEAD, link_preview_head() if preview else ''])),
+           **home_sim)
+    (out / 'robots.txt').write_text(ROBOTS_TXT)
+    (out / 'favicon.svg').write_text(favicon_svg())
+    if (root / TOUCH_ICON).is_file():
+        shutil.copyfile(root / TOUCH_ICON, out / 'apple-touch-icon.png')
     (out / 'nav.js').write_text(NAV_JS)
     (out / 'theme.js').write_text(THEME_JS)
     (out / 'account.js').write_text(ACCOUNT_JS)

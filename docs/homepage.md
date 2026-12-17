@@ -33,7 +33,7 @@ of the week of 2026-12-18), built on Day 2, polished and shipped on Day 3.
 | 1 | **Who is it for?** | **Learners.** Small businesses get a separate page with their own agenda (today `for-small-businesses.html`, reached from the reference). The front page does not link it. |
 | 2 | **What should a visitor do?** | Follows from 1: **Try the arm now** (the lab, no install), then **Start the course**. |
 | 3 | **What is the proof?** | **All of it:** the live lab, photos and a clip of the real arm, the dated status of the real arm (failures included), the roadmap, and the open source code. |
-| 4 | **Where does it live?** | **`index.html` is the front page of the course, Robotics Software Engineering.** One course, so no catalogue page and no `courses.html`. It will later be updated to show Season 2 as well. Whether it drops `noindex` is still open, for Day 3. |
+| 4 | **Where does it live?** | **`index.html` is the front page of the course, Robotics Software Engineering.** One course, so no catalogue page and no `courses.html`. It will later be updated to show Season 2 as well. **Indexing, decided on Day 3 (2026-12-17): it drops `noindex`, and so do the course pages and the lab.** The reference, the page for businesses and privacy stay unlisted. |
 
 ## The page, as built
 
@@ -106,6 +106,21 @@ on a wide window). On a phone everything stacks.
   emulation (`Emulation.setDeviceMetricsOverride`; a bare
   `--window-size` under ~500 px lays out wider than it shows). Keyboard
   tab order. Contrast of the accents on both themes.
+
+### Shipped on Day 3 (2026-12-17)
+
+- **Pictures: none yet.** The real-arm section is the dated list alone.
+  When there is a photo, it also replaces the link preview: a 1200 x 630
+  JPEG crop in `LINK_PREVIEW` (not the WebP, which not every app reads).
+- **Link previews:** `og:url`, `og:image` (today a card: the 3VN mark and
+  the course's name, `course/media/home/link-preview.png`), a canonical
+  address, all from `SITE_URL`, placed right after `<title>`. Favicon:
+  `favicon.svg`, built from `MARK`, and `apple-touch-icon.png`.
+- **Indexing:** the front page, the course folder and the lab are listed;
+  everything else says noindex in its `<meta>` and in nginx's header.
+  `robots.txt` disallows only `api/` (docs/course-site.md says why). Not
+  live until 3vn-infra's Caddy drops its own `X-Robots-Tag` on
+  `/robotics/`, and the homepage's sitemap lists the course.
 
 ## Done means
 

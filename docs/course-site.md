@@ -240,7 +240,10 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   an older unlisted path still serves it for links shared before it went
   public, and it may live at a bare domain tomorrow. Per
   `projects-for-businesses/README.md`, each move is meant to be a config
-  change rather than a rewrite, so nothing may hardcode the prefix.
+  change rather than a rewrite, so nothing may hardcode the prefix. The
+  one exception is what has to be a whole address: the front page's link
+  preview (`og:url`, `og:image`) and its canonical address, all from
+  `SITE_URL` in `build_site.py`, which a move changes.
 - **Nothing needs JavaScript, except the lab.** The enforced CSP is
   `script-src 'self'` with no `'unsafe-inline'`, so an inline `<script>`
   would be blocked, and a file served beside the pages is not. `nav.js`
@@ -262,14 +265,23 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   no font is downloaded. The robot's drawing (`ROBOT_ART`) is inline SVG
   coloured by the stylesheet, so it follows the theme; a robot without
   one gets no picture.
-- **noindex everywhere**, plus `robots.txt` with `Disallow: /`, plus an
-  `X-Robots-Tag` header from nginx. One of the three may be ignored by a
-  given crawler; all three being ignored is unlikely.
+- **Listed, or noindex.** The front page, the course and its lab are
+  listed: open to search engines. Every other page (the reference, the
+  page for businesses, privacy, the old addresses that redirect) says
+  `noindex` twice: in its `<meta>` (a page's `listed` in
+  `build_site.py`) and in an `X-Robots-Tag` header (a map on the path in
+  `docker/nginx/default.conf`). `robots.txt` disallows only `api/`, on
+  purpose: a crawler has to fetch a page to read its noindex, and a
+  disallowed page that is linked can still be listed, by its address
+  alone. Under `/robotics/`, crawlers read `3vnsystems.com/robots.txt`
+  (3vnsystems-homepage), not this site's.
 
-**Public, but not yet indexed.** Since 2026-11-15 the course and its
-repository are public and free. The noindex keeps an unfinished course
-out of search results until it is ready to be found; it hides nothing,
-and nothing on the site is secret.
+**Public since 2026-11-15. Decided 2026-12-17: the front page, the
+course and the lab may be indexed** (docs/homepage.md). The site's own
+pages and headers say so from that build on. The shared Caddy in
+3vn-infra still adds `X-Robots-Tag: noindex` to everything under
+`/robotics/`, so until that header goes there too, search engines see
+noindex on every page. Nothing on the site is secret.
 
 ## Deploying it
 
