@@ -675,6 +675,34 @@ def test_the_real_arms_rest_widens_its_limit_and_only_for_the_real_arm(tmp_path)
     assert limit('gz') == limit('mock') == (-0.5, 1.5)
 
 
+def test_the_arms_own_range_replaces_upstreams_for_every_target(tmp_path):
+    """
+    An arm's own range replaces upstream's limit, for every target.
+
+    `range_rad` is where THIS arm turns a joint: the SO-101 follower's
+    wrist roll, its gripper a quarter turn round on the roll's horn. Every
+    target gets it, so an application meets the same limits in simulation
+    as on the arm.
+    """
+    profile = _broken(tmp_path, lambda cfg: cfg['joints']['j_b'].update(range_rad=[-0.4, 1.9]))
+    for target in ('mock', 'gz', 'feetech'):
+        limit = _root_of(profile, target).find("joint[@name='j_b']/limit")
+        assert (float(limit.get('lower')), float(limit.get('upper'))) == \
+            pytest.approx((-0.4, 1.9)), target
+    command = _control(_root_of(profile, 'feetech')).find("joint[@name='j_b']/command_interface")
+    assert {p.get('name'): float(p.text) for p in command.findall('param')} == \
+        pytest.approx({'min': -0.4, 'max': 1.9})
+
+
+def test_a_range_past_the_servos_turn_is_refused(tmp_path):
+    """A range set for one zero and kept after the zero moved runs past the servo."""
+    # j_b: zero 2100, direction -1, so its servo turns -3.06..+3.22 rad.
+    profile = _broken(tmp_path, lambda cfg: cfg['joints']['j_b'].update(range_rad=[-0.4, 4.0]))
+    with pytest.raises(describing.DescriptionUnavailable) as excinfo:
+        describing.describe(profile, target='mock')
+    assert 'past its servo' in str(excinfo.value)
+
+
 def test_the_servos_own_stop_thresholds_reach_the_hardware(tmp_path):
     """`servos.<model>.watch` becomes watch_* parameters; nothing else does."""
     profile = _broken(tmp_path, _real_setup)

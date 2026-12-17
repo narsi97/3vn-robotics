@@ -285,6 +285,7 @@ def _describe_vendor(cfg, target, controllers):
                          source.parent)
     _absolute_mesh_paths(root, source.parent)
     _derive_limits(root, cfg)
+    _set_arm_ranges(root, cfg)
     _widen_for_rest(root, cfg, target)
     _add_joint_dynamics(root, cfg)
     _anchor(root, cfg['description'].get('anchor'))
@@ -455,6 +456,53 @@ def _derive_limits(root, cfg):
             continue
         limit.set('effort', str(derived[0]))
         limit.set('velocity', str(derived[1]))
+
+
+def arm_ranges(cfg):
+    """
+    Return {joint: (lower, upper)}, where THIS arm turns a joint.
+
+    Only where its profile says so (`joints.<name>.range_rad`).
+    Upstream's description is upstream's arm. The SO-101 follower's
+    gripper sits a quarter turn round on the wrist roll's horn, so its roll
+    turns -97..+250 deg where upstream's limits say -157..+163: the lower
+    is past its servo, and the upper short of where the arm has been held.
+    Every target gets it, simulation too: it is the arm, not the
+    hardware's view of it, and an application must meet the same limits
+    in simulation as on the arm. A range past the servo's one turn through
+    its zero is refused: the zero has moved since the range was set.
+    """
+    out = {}
+    for name, spec in (cfg.get('joints') or {}).items():
+        if not isinstance(spec, dict) or spec.get('range_rad') is None:
+            continue
+        lower, upper = (float(v) for v in spec['range_rad'])
+        servo = (cfg.get('servos') or {}).get(spec.get('servo')) or {}
+        counts = int(servo.get('resolution_counts', 4096))
+        per = 2 * math.pi / counts
+        if 'zero_count' not in spec or spec.get('direction') not in (1, -1):
+            raise DescriptionUnavailable(
+                f'{cfg["meta"]["model"]}: {name} has a range_rad but no zero_count and '
+                f'direction: a range is where the servo turns through its zero')
+        turn = sorted(spec['direction'] * (c - spec['zero_count']) * per for c in (0, counts - 1))
+        if not (turn[0] - per <= lower < upper <= turn[1] + per):
+            raise DescriptionUnavailable(
+                f'{cfg["meta"]["model"]}: the range_rad of {name}, {lower:+.4f}..{upper:+.4f}, '
+                f'runs past its servo ({turn[0]:+.4f}..{turn[1]:+.4f} rad through zero '
+                f'{spec["zero_count"]}): a new zero needs a new range')
+        out[name] = (lower, upper)
+    return out
+
+
+def _set_arm_ranges(root, cfg):
+    ranges = arm_ranges(cfg)
+    for joint in root.findall('joint'):
+        limit = joint.find('limit')
+        if limit is None or joint.get('name') not in ranges:
+            continue
+        lower, upper = ranges[joint.get('name')]
+        limit.set('lower', f'{lower:.4f}')
+        limit.set('upper', f'{upper:.4f}')
 
 
 def resting_limits(cfg, target):

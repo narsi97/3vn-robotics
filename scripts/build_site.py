@@ -1559,6 +1559,8 @@ def validate(stages, root, tags=None, meta=None, families=None):
     # form, and, with the description fetched, that the lab stops each
     # joint where the real arm stopped.
     errors.extend(build_lab.check_fitted(root, build_lab.load_profile(root)))
+    # Each joint's own range, where the profile gives one: inside its servo.
+    errors.extend(build_lab.validate_ranges(build_lab.load_profile(root)))
     scene_have = []  # the simulation's features so far, in stage order
     seen_ids, seen_terms = {}, {}
     order = {le.get('id'): le.get('index')

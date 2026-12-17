@@ -41,6 +41,7 @@ import pathlib
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 import yaml
 
@@ -105,8 +106,11 @@ LATE_STOP = 0.5      # s: a move this far behind its schedule (paused, Ctrl-Z) s
 # The arm folded at rest, limp, as read on 2026-12-09 (the lift and the wrist
 # sit on their own stops there). pick_place's fold stops short of it at
 # FOLD_ABOVE, every joint a little off its stop, and lets it settle limp.
+# The roll read 1.127 then, count 2824 through the zero of the time (2089);
+# through the zero the wrist camera measured on 2026-12-16 (1105) the same
+# count is 2.636.
 FOLDED = {'shoulder_pan': -0.046, 'shoulder_lift': -1.850, 'elbow_flex': 1.198,
-          'wrist_flex': 1.591, 'wrist_roll': 1.127, 'gripper': 0.0}
+          'wrist_flex': 1.591, 'wrist_roll': 2.636, 'gripper': 0.0}
 FOLD_ABOVE = dict(FOLDED, shoulder_lift=-1.69, elbow_flex=1.05, wrist_flex=1.56)
 
 
@@ -135,6 +139,33 @@ def count_of(cal, rad):
 
 def rad_of(cal, count):
     return cal['direction'] * (count - cal['zero_count']) * RAD_PER_COUNT
+
+
+def servo_turn(cal):
+    """(lowest, highest) radians one joint's servo can be at: counts 0..4095 through its zero."""
+    return tuple(sorted((rad_of(cal, 0), rad_of(cal, COUNTS - 1))))
+
+
+def arm_urdf(text, cal):
+    """
+    The description `text` with each joint's limits as THIS arm turns it:
+    the profile's `range_rad` where it gives one, and never past the
+    servo's one turn through its zero. Upstream's description is upstream's
+    arm: through the wrist roll's measured zero (1105, 2026-12-16) the
+    roll turns -97..+263 deg, and the description's -157 is past the servo.
+    Everything that plans reads its limits from this: both solvers, the
+    margins, servo_limits.
+    """
+    root = ET.fromstring(text)
+    for joint in root.iter('joint'):
+        c, limit = cal.get(joint.get('name')), joint.find('limit')
+        if c is None or limit is None or limit.get('lower') is None:
+            continue
+        lo, hi = c.get('range_rad') or (float(limit.get('lower')), float(limit.get('upper')))
+        ends = servo_turn(c)
+        limit.set('lower', f'{max(float(lo), ends[0]):.6f}')
+        limit.set('upper', f'{min(float(hi), ends[1]):.6f}')
+    return ET.tostring(root, encoding='unicode')
 
 
 def word(sid, address, value):
@@ -254,6 +285,13 @@ def load_profile(path=None):
         c = cal[n]
         if c.get('direction') not in (1, -1) or not 0 <= int(c.get('zero_count', -1)) < COUNTS:
             sys.exit(f'The profile calibration of {n} is not usable: {c}')
+        if 'range_rad' in c:
+            lo, hi = (float(v) for v in c['range_rad'])
+            ends = servo_turn(c)
+            if not (ends[0] - RAD_PER_COUNT <= lo < hi <= ends[1] + RAD_PER_COUNT):
+                sys.exit(f'The profile gives {n} the range {lo:+.4f}..{hi:+.4f} rad, past its servo: '
+                         f'counts 0..{COUNTS - 1} through zero {c["zero_count"]} are '
+                         f'{ends[0]:+.4f}..{ends[1]:+.4f}. A new zero needs a new range.')
     ids = [cal[n]['id'] for n in names]
     if len(set(ids)) != len(ids):
         sys.exit(f'The profile gives two joints one servo id: {ids}')
@@ -342,7 +380,7 @@ class Bus:
         self.ids = [self.cal[n]['id'] for n in self.names]
         self.tool = profile['arm']['tool_frame']
         self.base = profile['arm']['base_frame']
-        self.urdf = URDF.read_text()
+        self.urdf = arm_urdf(URDF.read_text(), self.cal)
         self.chain = kin.Chain(self.urdf, target=self.tool, base=self.base)
         if list(self.chain.joints) != list(self.arm_joints):
             sys.exit(f'The URDF chain {self.chain.joints} is not the profile arm {self.arm_joints}')

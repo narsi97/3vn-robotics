@@ -71,6 +71,87 @@ GRID = 3
 MIN_SHOTS = 12
 #: Corners per cell for it to count as covered.
 MIN_PER_CELL = 20
+#: The board's edges, as wide as this (px, OpenCV's
+#: estimateChessboardSharpness) or wider, are too blurred to trust its
+#: corners. A focused webcam gives 2 to 3; a synthetic board blurred by a
+#: 3 px Gaussian, 7.5; the user's phone photograph of their wooden chess
+#: board, 2.0. Measured 2026-12-16 on the wrist camera: about 10 on every
+#: photograph, at every distance from 22 to 52 cm, until the user saw to
+#: the camera; then 1.9 and 2.7. Blurred, its fit was 1.5 px rms, and the
+#: photographs, halved, disagreed on the focal length by 4%.
+MAX_EDGE_PX = 5.0
+
+
+def edge_width(image, pattern, corners):
+    """How wide the board's black-white edges are, px: blur, out of focus or moving."""
+    grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return float(cv2.estimateChessboardSharpness(grey, pattern, corners)[0][0])
+
+
+#: The self-check: every other photograph against the rest, each half at
+#: least MIN_HALF; the halves' focal lengths and image centres must agree
+#: to within these, or the photographs do not pin the lens down. Seen
+#: 2026-12-16 (blurred wrist camera, wooden board): 1.4 px rms looked
+#: fine, but the halves were 4% apart in focal length and 30 px apart in
+#: centre, and dropping two photographs moved the centre 28 px.
+MIN_HALF = 8
+STABLE_FOCAL_PCT = 2.0
+STABLE_CENTRE_PX = 15.0
+
+#: SPACE saves the last frame the board was found in, if this recent.
+RECENT_S = 0.5
+#: --auto saves by itself: the board held still (its corners moving under
+#: STILL_PX a frame) for STILL_S, at a view at least NEW_PX from every
+#: photograph saved (mean distance from each corner to the nearest saved
+#: one, so a symmetric board numbered from another corner is still the
+#: same view). Added 2026-12-16: SPACE reaches the window only while it
+#: is in front, and a click on Terminal to read it silently stops saving.
+STILL_PX = 1.5
+STILL_S = 0.6
+NEW_PX = 30.0
+
+
+def renumberings(pattern):
+    """The ways the corner finder may number one board's corners (row-major
+    index permutations): the grid read from its other end, and on a square
+    board from either side too. A chess board's 7 x 7 is the same all four ways."""
+    cols, rows = pattern
+    grid = np.arange(cols * rows).reshape(rows, cols)
+    out = [grid, np.rot90(grid, 2)]
+    if cols == rows:
+        out += [np.rot90(grid, 1), np.rot90(grid, 3)]
+    return [g.ravel() for g in out]
+
+
+def moved_px(before, after, pattern):
+    """How far the board moved between two finds, px: the largest corner
+    move, in whichever numbering of `before` is closest (a 7 x 7 board may
+    be numbered from another corner in the next frame)."""
+    a = np.asarray(after, float).reshape(-1, 2)
+    b = np.asarray(before, float).reshape(-1, 2)
+    if len(a) != len(b):
+        return math.inf
+    return min(float(np.abs(a - b[perm]).max()) for perm in renumberings(pattern))
+
+
+def view_apart(corners, others, pattern):
+    """
+    How far a board's view is from the nearest saved one, px (inf if none):
+    the mean distance between corresponding corners, the saved view taken
+    in whichever numbering is closest. Corresponding, not nearest: on a
+    7 x 7 board the corners are ~60 px apart, so every corner of almost any
+    view is within 30 px of SOME saved corner, and a nearest-corner measure
+    (the first try, 2026-12-16) called every view already saved.
+    """
+    a = np.asarray(corners, float).reshape(-1, 2)
+    best = math.inf
+    for o in others:
+        b = np.asarray(o, float).reshape(-1, 2)
+        if len(b) != len(a):
+            continue
+        for perm in renumberings(pattern):
+            best = min(best, float(np.linalg.norm(a - b[perm], axis=1).mean()))
+    return best
 
 #: A photograph is dropped when its own error is over this many times
 #: the median photograph's, and over the floor.
@@ -113,15 +194,91 @@ def cmd_board(args):
 
 # ------------------------------------------------------------------ corners
 
+#: Local contrast stretching before the sector-based finder (below).
+_CLAHE = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+#: A found grid is kept only if, on every side, this share of the squares
+#: just outside its corners is light or dark as the checker pattern says.
+MIN_RING = 0.7
+
+
 def find_corners(image, pattern=PATTERN):
-    """Sub-pixel checkerboard corners in a BGR or grey image, or None."""
+    """
+    Sub-pixel checkerboard corners in a BGR or grey image, or None.
+
+    Two finders, the one that most often succeeds first. Measured
+    2026-12-16 on the user's wooden chess board through the wrist camera
+    (sharp, dim, a light inlay strip between the squares and a dark
+    border), 50 frames shaken by a pixel or two with sensor noise:
+    OpenCV's classic finder, then first here, found it in none and spent
+    322 ms a frame failing; the sector-based one (SB) on a contrast-
+    stretched copy found 47 at 88 ms; the classic one on a slightly
+    blurred copy, 41 at 82 ms. On the printed boards drawn by the tests
+    both find every one.
+
+    A grid is refused when the squares around it do not alternate
+    (ring_agreement): seen once, the SB finder took the board's border
+    strip for a row of corners, and the fit was spoiled by it.
+    """
     grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE
-    found, corners = cv2.findChessboardCorners(grey, pattern, flags)
-    if not found:
+    found, corners = cv2.findChessboardCornersSB(
+        _CLAHE.apply(grey), pattern, cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_ACCURACY)
+    if found:
+        corners = corners.astype(np.float32).reshape(-1, 1, 2)
+    else:
+        flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE
+        found, corners = cv2.findChessboardCorners(
+            cv2.GaussianBlur(grey, (0, 0), 1.5), pattern, flags)
+        if not found:
+            return None
+        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 1e-4)
+        corners = cv2.cornerSubPix(grey, corners, (7, 7), (-1, -1), criteria)
+    if ring_agreement(grey, corners, pattern) < MIN_RING:
         return None
-    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 1e-4)
-    return cv2.cornerSubPix(grey, corners, (7, 7), (-1, -1), criteria)
+    return corners
+
+
+def ring_agreement(grey, corners, pattern):
+    """
+    The worst side's share of squares just outside the corners that are
+    light or dark as the inside squares' pattern says (1.0 is all).
+
+    Every checkerboard's inner corners are ringed by squares: the board's
+    edge squares. A grid found one row off has, on that side, a border or
+    a strip instead, one shade all along: about half its squares disagree.
+    Squares whose middle is off the picture are not counted.
+    """
+    cols, rows = pattern
+    p = np.asarray(corners, float).reshape(rows, cols, 2)
+    e = np.zeros((rows + 2, cols + 2, 2))
+    e[1:-1, 1:-1] = p
+    e[0, 1:-1], e[-1, 1:-1] = 2 * p[0] - p[1], 2 * p[-1] - p[-2]
+    e[1:-1, 0], e[1:-1, -1] = 2 * p[:, 0] - p[:, 1], 2 * p[:, -1] - p[:, -2]
+    for i, j, di, dj in ((0, 0, 1, 1), (0, -1, 1, -1), (-1, 0, -1, 1), (-1, -1, -1, -1)):
+        e[i, j] = e[i, j + dj] + e[i + di, j] - e[i + di, j + dj]
+    middles = (e[:-1, :-1] + e[1:, :-1] + e[:-1, 1:] + e[1:, 1:]) / 4
+    step = float(np.median(np.linalg.norm(np.diff(p, axis=1), axis=2))) if cols > 1 else 10.0
+    r = max(1, int(step * 0.15))
+    h, w = grey.shape[:2]
+    shade = np.full(middles.shape[:2], np.nan)
+    for i in range(middles.shape[0]):
+        for j in range(middles.shape[1]):
+            u, v = middles[i, j]
+            if r <= u < w - r - 1 and r <= v < h - r - 1:
+                shade[i, j] = grey[int(v) - r:int(v) + r + 1, int(u) - r:int(u) + r + 1].mean()
+    odd = (np.add.outer(np.arange(rows + 1), np.arange(cols + 1)) % 2).astype(bool)
+    inside = np.zeros_like(odd)
+    inside[1:-1, 1:-1] = True
+    a, b = np.nanmean(shade[inside & odd]), np.nanmean(shade[inside & ~odd])
+    if not np.isfinite(a) or not np.isfinite(b):
+        return 1.0
+    light = odd if a > b else ~odd
+    agree = (shade > (a + b) / 2) == light
+    worst = 1.0
+    for ii, jj in ((0, slice(None)), (-1, slice(None)), (slice(None), 0), (slice(None), -1)):
+        seen = ~np.isnan(shade[ii, jj])
+        if seen.any():
+            worst = min(worst, float(agree[ii, jj][seen].mean()))
+    return worst
 
 
 def coverage(corner_sets, size):
@@ -145,7 +302,8 @@ def coverage_text(counts):
 
 # ------------------------------------------------------------------ calibrate
 
-def calibrate(images, pattern=PATTERN, square_mm=SQUARE_MM, size=None, k3=False):
+def calibrate(images, pattern=PATTERN, square_mm=SQUARE_MM, size=None, k3=False,
+              name='so101_overhead', free_board=False):
     """
     Measure intrinsics and distortion from photographs of a checkerboard.
 
@@ -160,12 +318,23 @@ def calibrate(images, pattern=PATTERN, square_mm=SQUARE_MM, size=None, k3=False)
     into a lens that bends back on itself. Measured here first: with k3
     free, a synthetic lens that is fine to its corners came back folding
     a few pixels inside the corner.
+
+    free_board fits the board's corners as well as the lens, for a board
+    that is not a perfect flat grid. Measured 2026-12-16 on a folding
+    wooden chess board through the wrist camera: held to a perfect grid,
+    the fit bent the lens to explain the board (focal lengths across and
+    down 1.1% apart, a tilt term ten times the usual, the image centre
+    108 px low; 1.10 px rms); with the board free, the two focal lengths
+    agreed to 0.3%, the tilt term was ordinary, the centre came 60 px up
+    (0.84 px rms), and the board came out 0.6 mm off a grid (median) and
+    bowed 1.2 mm, the same pattern in two separate sets of photographs.
+    The two lenses were 5% apart in focal length.
     """
     board = np.zeros((pattern[0] * pattern[1], 3), np.float32)
     board[:, :2] = np.mgrid[0:pattern[0], 0:pattern[1]].T.reshape(-1, 2)
     board *= square_mm / 1000.0
 
-    object_points, image_points, used, skipped = [], [], [], []
+    object_points, image_points, used, skipped, blurred = [], [], [], [], []
     shape = None
     for name, image in images:
         h, w = image.shape[:2]
@@ -181,15 +350,21 @@ def calibrate(images, pattern=PATTERN, square_mm=SQUARE_MM, size=None, k3=False)
         if corners is None:
             skipped.append(name)
             continue
+        width = edge_width(image, pattern, corners)
+        if width > MAX_EDGE_PX:
+            blurred.append(f'{name} ({width:.1f} px)')
+            continue
         object_points.append(board)
         image_points.append(corners)
         used.append(name)
 
     if len(used) < MIN_SHOTS:
         raise ValueError(
-            f'{len(used)} photographs show the whole board ({len(skipped)} '
-            f'did not); at least {MIN_SHOTS} are needed. Every inner corner '
-            f'must be in the picture for a photograph to count.')
+            f'{len(used)} photographs show the whole board sharply ({len(skipped)} '
+            f'did not show it whole, {len(blurred)} were blurred, edges over '
+            f'{MAX_EDGE_PX:g} px wide{": " + ", ".join(blurred[:5]) if blurred else ""}); '
+            f'at least {MIN_SHOTS} are needed. Every inner corner must be in the '
+            f'picture, in focus.')
     counts = coverage(image_points, shape)
     if (counts < MIN_PER_CELL).any():
         raise ValueError(
@@ -199,7 +374,10 @@ def calibrate(images, pattern=PATTERN, square_mm=SQUARE_MM, size=None, k3=False)
             'those parts of the picture, tilted as well as flat.')
 
     flags = 0 if k3 else cv2.CALIB_FIX_K3
-    rms, k, d, per_image = _fit(object_points, image_points, shape, flags)
+    # The board's top-right corner and its first are held when the board
+    # is fitted too: OpenCV's advice, and the board keeps its size.
+    fixed = pattern[0] - 1 if free_board else None
+    rms, k, d, per_image, fitted = _fit(object_points, image_points, shape, flags, fixed)
     # One bad photograph -- a corner found on the wrong edge, a blurred
     # frame -- is enough to drag every number. Measured here first: one
     # synthetic photograph with a single corner 19 px out moved the image
@@ -223,11 +401,11 @@ def calibrate(images, pattern=PATTERN, square_mm=SQUARE_MM, size=None, k3=False)
             raise ValueError(
                 f'without the photographs that disagree ({", ".join(rejected)}), '
                 f'part of the picture is uncovered:\n{coverage_text(counts)}')
-        rms, k, d, per_image = _fit(object_points, image_points, shape, flags)
+        rms, k, d, per_image, fitted = _fit(object_points, image_points, shape, flags, fixed)
     d = d.ravel()[:5]
     k = k.ravel()
     model = camera_model.CameraModel(
-        width=shape[0], height=shape[1], name='so101_overhead',
+        width=shape[0], height=shape[1], name=name,
         distortion_model='plumb_bob',
         k=tuple(float(x) for x in k), d=tuple(float(x) for x in d),
         r=(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0),
@@ -241,7 +419,21 @@ def calibrate(images, pattern=PATTERN, square_mm=SQUARE_MM, size=None, k3=False)
             f'pixels, e.g. {folds[0]}: the coefficients {model.d} do not '
             f'describe a lens there. Photograph the board closer to the '
             f'corners{"" if not k3 else ", or calibrate without k3"}.')
-    report = {'rms_px': float(rms), 'used': used, 'skipped': skipped,
+    stability = None
+    if len(used) >= 2 * MIN_HALF:
+        halves = []
+        for start in (0, 1):
+            _, kh, _, _, _ = _fit(object_points[start::2], image_points[start::2], shape,
+                                  flags, fixed)
+            halves.append(kh.ravel())
+        stability = {
+            'focal_pct': float(100 * abs(halves[0][0] - halves[1][0]) / k[0]),
+            'centre_px': float(math.hypot(halves[0][2] - halves[1][2], halves[0][5] - halves[1][5])),
+            'halves': [len(object_points[0::2]), len(object_points[1::2])]}
+    report = {'rms_px': float(rms), 'used': used, 'skipped': skipped, 'blurred': blurred,
+              'stability': stability,
+              'board': (dict(zip(('median_mm', 'worst_mm', 'out_of_plane_mm', 'scale'),
+                                 board_shape(board, fitted)[0])) if free_board else None),
               'rejected': rejected,
               'per_image_px': dict(zip(used, per_image)), 'coverage': counts,
               'hfov_deg': math.degrees(2 * math.atan(shape[0] / 2 / k[0])),
@@ -260,19 +452,52 @@ def corner_extent(image_points):
     return float(u0), float(v0), float(u1), float(v1)
 
 
-def _fit(object_points, image_points, shape, flags):
-    """One calibrateCamera run, and each photograph's own rms error."""
-    rms, k, d, rvecs, tvecs = cv2.calibrateCamera(
-        object_points, image_points, shape, None, None, flags=flags)
+def _fit(object_points, image_points, shape, flags, fixed=None):
+    """
+    One calibrateCamera run, and each photograph's own rms error. With
+    `fixed` (a corner's index), the board's own corners are fitted too
+    (calibrateCameraRO, the object-releasing method: Strobl and Hirzinger,
+    for targets that are not a perfect flat grid), that corner and the
+    first one held so the board keeps its size. Returns rms, k, d,
+    per_image and the board's corners as used (the given ones, or fitted).
+    """
+    if fixed is None:
+        rms, k, d, rvecs, tvecs = cv2.calibrateCamera(
+            object_points, image_points, shape, None, None, flags=flags)
+        boards = object_points
+        fitted = object_points[0]
+    else:
+        rms, k, d, rvecs, tvecs, fitted = cv2.calibrateCameraRO(
+            object_points, image_points, shape, fixed, None, None, flags=flags)
+        fitted = np.asarray(fitted, np.float32).reshape(-1, 3)
+        boards = [fitted] * len(image_points)
     per_image = []
-    for obj, img, r, t in zip(object_points, image_points, rvecs, tvecs):
+    for obj, img, r, t in zip(boards, image_points, rvecs, tvecs):
         projected, _ = cv2.projectPoints(obj, r, t, k, d)
         # Both as (n, 2): OpenCV hands corners back as (n, 1, 2) or (n, 2)
         # depending on the call, and subtracting one from the other
         # broadcasts into an n x n table of nonsense without complaint.
         gap = projected.reshape(-1, 2) - np.asarray(img).reshape(-1, 2)
         per_image.append(float(np.sqrt(np.mean(np.sum(gap ** 2, axis=1)))))
-    return rms, k, d, per_image
+    return rms, k, d, per_image, fitted
+
+
+def board_shape(nominal, fitted):
+    """How far a fitted board is from the nominal grid, after the best move
+    and scale of one onto the other: (median mm, worst mm, worst out of
+    the plane mm, scale), and the per-corner offsets (n, 3) in mm."""
+    a, b = np.asarray(nominal, float), np.asarray(fitted, float)
+    ma, mb = a.mean(axis=0), b.mean(axis=0)
+    u, s, vt = np.linalg.svd((b - mb).T @ (a - ma))
+    if np.linalg.det(u @ vt) < 0:
+        u[:, -1] *= -1
+    r = u @ vt
+    scale = float(s.sum() / ((a - ma) ** 2).sum())
+    off = (b - ((r @ (a - ma).T).T * scale + mb)) * 1000
+    # The offsets in the nominal board's own axes, so z is out of its plane.
+    off = off @ r
+    gaps = np.linalg.norm(off, axis=1)
+    return (float(np.median(gaps)), float(gaps.max()), float(np.abs(off[:, 2]).max()), scale), off
 
 
 def folding_pixels(model, step=4):
@@ -305,7 +530,8 @@ def cmd_calibrate(args):
     images = [(os.path.basename(n), cv2.imread(n)) for n in names]
     try:
         model, report = calibrate(images, (args.cols, args.rows), args.square_mm,
-                                  (args.width, args.height), k3=args.k3)
+                                  (args.width, args.height), k3=args.k3, name=args.name,
+                                  free_board=args.free_board)
     except ValueError as error:
         print(f'  FAIL  {error}')
         return 1
@@ -313,6 +539,9 @@ def cmd_calibrate(args):
     assumed = camera_model.from_fov(args.width, args.height, args.hfov_deg)
     print(f'\n  {len(report["used"])} photographs used, '
           f'{len(report["skipped"])} without the whole board')
+    if report['blurred']:
+        print(f'  blurred, left out   {", ".join(report["blurred"])}: edges over '
+              f'{MAX_EDGE_PX:g} px wide')
     if report['rejected']:
         print(f'  dropped             {", ".join(report["rejected"])}: each '
               f'disagreed with the rest by over {OUTLIER_FACTOR:g} times the '
@@ -337,18 +566,42 @@ def cmd_calibrate(args):
     print('  worst photographs   ' + ', '.join(f'{n} {e:.2f} px' for n, e in worst))
 
     comment = (
-        "The SO-101's overhead camera: intrinsics and lens distortion.\n\n"
+        f"The SO-101's {args.title}: intrinsics and lens distortion.\n\n"
         f'provenance: measured, {datetime.date.today().isoformat()}, by '
         f'scripts/camera_host.py calibrate:\n'
         f'{len(report["used"])} photographs of a {args.cols} x {args.rows} '
         f'board, {args.square_mm:g} mm squares (as measured with a ruler),\n'
         f'reprojection error {report["rms_px"]:.3f} px rms, '
         f'{report["hfov_deg"]:.1f} deg across.\n\n'
-        'Measured at this size only. Refocusing, or another resolution, '
+        + (f'The board was fitted as well as the lens (--free-board, '
+           f'calibrateCameraRO): {report["board"]["median_mm"]:.2f} mm off a perfect '
+           f'grid (median), {report["board"]["worst_mm"]:.2f} worst, '
+           f'{report["board"]["out_of_plane_mm"]:.2f} out of its plane.\n'
+           if report['board'] else '')
+        + (f'Self-check, every other photograph against the rest: focal lengths '
+           f'{report["stability"]["focal_pct"]:.1f}% apart, image centres '
+           f'{report["stability"]["centre_px"]:.0f} px apart.\n' if report['stability'] else '')
+        + '\nMeasured at this size only. Refocusing, or another resolution, '
         'needs a new calibration.')
     with open(args.out, 'w', encoding='utf-8') as f:
         f.write(camera_model.dumps(model, comment))
     print(f'\n  wrote {os.path.relpath(args.out, ROOT)} (provenance: measured)')
+    if report['board']:
+        b = report['board']
+        print(f'  the board, fitted   {b["median_mm"]:.2f} mm off a perfect grid (median), '
+              f'{b["worst_mm"]:.2f} worst, {b["out_of_plane_mm"]:.2f} out of its plane')
+    st = report['stability']
+    if st is None:
+        print(f'  self-check          not run: it needs {2 * MIN_HALF} photographs or more')
+    else:
+        print(f'  self-check          every other photograph against the rest '
+              f'({st["halves"][0]} and {st["halves"][1]}): focal lengths '
+              f'{st["focal_pct"]:.1f}% apart, image centres {st["centre_px"]:.0f} px apart')
+        if st['focal_pct'] > STABLE_FOCAL_PCT or st['centre_px'] > STABLE_CENTRE_PX:
+            print(f'  WARN  over {STABLE_FOCAL_PCT:g}% or {STABLE_CENTRE_PX:g} px: these '
+                  'photographs do not pin the lens down. Add views tilted 30 to 45 deg '
+                  'each way, and boards near every edge; a board that is not flat or '
+                  'regular (a folding wooden one) does this too.')
     if report['rms_px'] > 1.0:
         print('  WARN  over 1 px rms: a blurred or moving photograph, or a '
               'board that is not flat. Remove the worst ones and run again.')
@@ -474,12 +727,25 @@ def cmd_capture(args):
     camera = open_camera(camera_source(args.camera), args.width, args.height,
                          autofocus=False)
     pattern = (args.cols, args.rows)
-    saved = [find_corners(cv2.imread(n), pattern) for n in
-             sorted(glob.glob(os.path.join(args.shots, '*.png')))]
-    saved = [c for c in saved if c is not None]
-    print(f'  {len(saved)} usable photographs already in {args.shots}.')
-    print('  SPACE saves (only when the whole board is found), Q quits.')
+    saved, blurred = [], 0
+    for n in sorted(glob.glob(os.path.join(args.shots, '*.png'))):
+        image = cv2.imread(n)
+        c = find_corners(image, pattern)
+        if c is not None and edge_width(image, pattern, c) <= MAX_EDGE_PX:
+            saved.append(c)
+        elif c is not None:
+            blurred += 1
+    print(f'  {len(saved)} usable photographs already in {args.shots}'
+          + (f' ({blurred} blurred ones there will be left out; move them away)' if blurred else '')
+          + '.')
+    print('  SPACE saves (only when the whole board is found), Q quits.'
+          + (' Holding the board still at a new view saves by itself.' if args.auto else ''))
     print('  Fill every cell of the grid; tilt the board as well as moving it.')
+    #: The last frame the board was found in, and when: SPACE saves it if
+    #: it is recent, so a board found in one frame and missed in the next
+    #: is still saved, not lost without a word.
+    last_found, found_at = None, 0.0
+    held, held_since = None, time.monotonic()
     while True:
         ok, frame = camera.read()
         if not ok:
@@ -487,6 +753,32 @@ def cmd_capture(args):
             break
         view = frame.copy()
         corners = find_corners(frame, pattern)
+        now = time.monotonic()
+        width = edge_width(frame, pattern, corners) if corners is not None else None
+        if width is not None and width > MAX_EDGE_PX:
+            corners = None      # seen, but too blurred to save: shown below
+        if corners is not None:
+            last_found, found_at = (frame, corners), now
+            if held is None or moved_px(held, corners, pattern) > STILL_PX:
+                held_since = now
+            held = corners
+        elif now - found_at > RECENT_S:
+            # Missed for a while, not for a frame or two: start again.
+            held, held_since = None, now
+        status = ''
+        if corners is not None and args.auto:
+            if view_apart(corners, saved, pattern) < NEW_PX:
+                status = 'this view is saved: move to a new one'
+            elif now - held_since < STILL_S:
+                status = 'hold still...'
+            else:
+                name = os.path.join(args.shots, f'board-{time.strftime("%Y%m%d-%H%M%S")}'
+                                    f'-{len(saved):03d}.png')
+                cv2.imwrite(name, frame)
+                saved.append(corners)
+                last_found = None
+                print(f'  saved {os.path.basename(name)} (by itself)')
+                status = 'saved'
         for c in saved:
             for u, v in c.reshape(-1, 2):
                 cv2.circle(view, (int(u), int(v)), 2, (0, 200, 255), -1)
@@ -499,13 +791,26 @@ def cmd_capture(args):
                               y0 + args.height // GRID - 1), colour, 1)
         if corners is not None:
             cv2.drawChessboardCorners(view, pattern, corners, True)
-        cv2.putText(view, f'{len(saved)} saved', (10, 25), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7, (255, 255, 255), 2)
+        cv2.putText(view, f'{len(saved)} saved  {status}', (10, 25),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        if width is not None:
+            sharp = width <= MAX_EDGE_PX
+            cv2.putText(view, f'edges {width:.1f} px ' + ('sharp' if sharp else
+                        f'BLURRED (over {MAX_EDGE_PX:g}): focus the lens, more light, hold still'),
+                        (10, args.height - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                        (0, 220, 0) if sharp else (0, 0, 255), 2)
         cv2.imshow('camera calibration: SPACE saves, Q quits', view)
         key = cv2.waitKey(30) & 0xFF
         if key in (ord('q'), 27):
             break
-        if key == ord(' ') and corners is not None:
+        if key == ord(' '):
+            if last_found is None or time.monotonic() - found_at > RECENT_S:
+                print('  not saved: the whole board has not been found sharply in the last '
+                      f'{RECENT_S:g} s (every inner corner in the picture, edges under '
+                      f'{MAX_EDGE_PX:g} px)')
+                continue
+            frame, corners = last_found
+            last_found = None
             name = os.path.join(args.shots, f'board-{time.strftime("%Y%m%d-%H%M%S")}'
                                 f'-{len(saved):03d}.png')
             cv2.imwrite(name, frame)
@@ -606,6 +911,8 @@ def main(argv=None):
     p = sub.add_parser('capture', help='photograph the board')
     common(p)
     p.add_argument('--shots', default=DEFAULT_SHOTS)
+    p.add_argument('--auto', action='store_true',
+                   help='also save by itself when the board is held still at a new view')
     p.set_defaults(run=cmd_capture)
 
     p = sub.add_parser('calibrate', help='photographs -> camera_info file')
@@ -618,6 +925,13 @@ def main(argv=None):
                    help="the profile's assumed field of view, to compare with")
     p.add_argument('--shots', default=DEFAULT_SHOTS)
     p.add_argument('--out', default=DEFAULT_OUT)
+    p.add_argument('--name', default='so101_overhead',
+                   help='camera_name in the file (so101_wrist for the wrist camera)')
+    p.add_argument('--free-board', action='store_true',
+                   help='fit the board\'s corners too: for a board that is not a '
+                        'perfect flat grid (a wooden or folding one)')
+    p.add_argument('--title', default='overhead camera',
+                   help='which camera, as the file\'s comment says it')
     p.set_defaults(run=cmd_calibrate)
 
     p = sub.add_parser('send', help='stream frames into the container')

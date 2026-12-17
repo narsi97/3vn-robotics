@@ -181,12 +181,75 @@ class TestCalibrate(unittest.TestCase):
 
     def test_a_photograph_with_a_wrong_corner_is_dropped_by_name(self):
         """
-        One of these photographs has a corner found 19 px from where it is
-        (the renderer's sampling, at the edge of a square). Kept, it moves
-        the image centre 20 px; the fit drops it and says which.
+        One photograph has a corner found 19 px from where it is. Kept, it
+        moves the image centre about 20 px; the fit drops it and says which.
+        (It used to come from the renderer: the classic finder put p7's
+        corner there. The finder that now goes first finds it right, so
+        the wrong corner is planted.)
         """
-        _, report = camera_host.calibrate(self.images, size=(WIDTH, HEIGHT))
+        target = self.images[7][1]
+        real = camera_host.find_corners
+
+        def finder(image, pattern=camera_host.PATTERN):
+            corners = real(image, pattern)
+            if image is target and corners is not None:
+                corners = corners.copy()
+                corners[10, 0, 0] += 19.0
+            return corners
+        camera_host.find_corners = finder
+        try:
+            _, report = camera_host.calibrate(self.images, size=(WIDTH, HEIGHT))
+        finally:
+            camera_host.find_corners = real
         self.assertEqual(report['rejected'], ['p7'])
+
+    def test_an_uneven_board_fools_the_grid_fit_but_not_the_free_one(self):
+        """
+        The user's folding wooden chess board, 2026-12-16: corners up to a
+        millimetre off a grid, bowed a millimetre or two. Corners drawn
+        exactly through the true lens from such a board: held to a perfect
+        grid, the fit bends the lens; with the board free, it finds it.
+        """
+        cols, rows = camera_host.PATTERN
+        grid = np.zeros((cols * rows, 3), np.float32)
+        grid[:, :2] = np.mgrid[0:cols, 0:rows].T.reshape(-1, 2) * SQUARE
+        x, y = grid[:, 0] / grid[:, 0].max() - 0.5, grid[:, 1] / grid[:, 1].max() - 0.5
+        real = grid.copy()
+        real[:, 2] = 0.0015 * (1 - 4 * (x ** 2 + y ** 2)) - 0.0008   # bowed 1.5 mm
+        real[:, 0] += 0.0008 * np.sin(np.pi * 2 * x)                   # uneven columns
+        rng = np.random.default_rng(3)
+        image_points = []
+        for rvec, tvec in poses():
+            p, _ = cv2.projectPoints(real, np.asarray(rvec, float), np.asarray(tvec, float),
+                                     TRUE_K, TRUE_D)
+            image_points.append((p.reshape(-1, 1, 2) + rng.normal(0, 0.05, p.shape)
+                                 .reshape(-1, 1, 2)).astype(np.float32))
+        object_points = [grid] * len(image_points)
+        flags = cv2.CALIB_FIX_K3
+        _, k_grid, _, _, _ = camera_host._fit(object_points, image_points, (WIDTH, HEIGHT), flags)
+        rms, k_free, _, _, fitted = camera_host._fit(object_points, image_points, (WIDTH, HEIGHT),
+                                                     flags, fixed=cols - 1)
+        free_off = abs(k_free[0, 0] - 455.0) / 455.0
+        grid_off = abs(k_grid[0, 0] - 455.0) / 455.0
+        # Measured: the 1.5 mm bow alone puts the grid fit's focal length
+        # 10% out; the free fit is within 0.12%, bowed or flat.
+        self.assertLess(free_off, 0.005)
+        self.assertGreater(grid_off, 0.05)
+        # The free fit's image centre is about 4 px out even on a flat
+        # board (measured: 4.2 to 4.3): the freed board can shear a little
+        # as a moved centre would. About half a degree of the camera's
+        # turn, which the hand-eye fit takes up.
+        self.assertLess(math.hypot(k_free[0, 2] - 316, k_free[1, 2] - 243), 6)
+        (median, worst, plane, _), _ = camera_host.board_shape(grid, fitted)
+        self.assertGreater(plane, 0.8)          # it found the bow
+        self.assertLess(rms, 0.1)
+
+    def test_the_halves_agree_on_a_good_set(self):
+        _, report = camera_host.calibrate(self.images, size=(WIDTH, HEIGHT))
+        st = report['stability']
+        self.assertIsNotNone(st)
+        self.assertLess(st['focal_pct'], camera_host.STABLE_FOCAL_PCT)
+        self.assertLess(st['centre_px'], camera_host.STABLE_CENTRE_PX)
 
     def test_the_file_it_writes_reads_back(self):
         model, _ = camera_host.calibrate(self.images, size=(WIDTH, HEIGHT))
@@ -199,6 +262,16 @@ class TestCalibrate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'never reached part of the picture'):
             camera_host.calibrate(middle, size=(WIDTH, HEIGHT))
 
+    def test_blurred_photographs_are_left_out_by_name(self):
+        # The wrist camera out of focus, 2026-12-16: edges ~10 px wide.
+        images = list(self.images)
+        name, image = images[0]
+        images[0] = ('blurred.png', cv2.GaussianBlur(image, (0, 0), 4))
+        _, report = camera_host.calibrate(images, size=(WIDTH, HEIGHT))
+        self.assertEqual(len(report['blurred']), 1)
+        self.assertTrue(report['blurred'][0].startswith('blurred.png'))
+        self.assertNotIn('blurred.png', report['used'])
+
     def test_too_few_photographs_are_refused(self):
         with self.assertRaisesRegex(ValueError, 'at least'):
             camera_host.calibrate(self.images[:5], size=(WIDTH, HEIGHT))
@@ -207,6 +280,92 @@ class TestCalibrate(unittest.TestCase):
         small = [(n, cv2.resize(i, (320, 240))) for n, i in self.images]
         with self.assertRaisesRegex(ValueError, 'one mode only'):
             camera_host.calibrate(small, size=(WIDTH, HEIGHT))
+
+
+class TestAutoCapture(unittest.TestCase):
+    """--auto: a board held still at a new view saves itself, once."""
+
+    def test_held_still_saves_once_then_a_new_view_saves_again(self):
+        import tempfile, shutil, types  # noqa: E401
+        (r1, t1), (r2, t2) = poses()[0], poses()[15]
+        still_a, still_b = photograph(r1, t1), photograph(r2, t2)
+        frames = [still_a] * 40 + [still_b] * 40
+        clock = [0.0]
+
+        class Camera:
+            def read(self):
+                clock[0] += 0.05
+                return (True, frames.pop(0)) if frames else (False, None)
+
+            def release(self):
+                pass
+        folder = tempfile.mkdtemp()
+        saved = dict(open_camera=camera_host.open_camera, imshow=cv2.imshow,
+                     waitKey=cv2.waitKey, destroy=cv2.destroyAllWindows,
+                     monotonic=camera_host.time.monotonic)
+        camera_host.open_camera = lambda *a, **k: Camera()
+        cv2.imshow = lambda *a: None
+        cv2.waitKey = lambda *a: -1
+        cv2.destroyAllWindows = lambda: None
+        camera_host.time.monotonic = lambda: clock[0]
+        try:
+            args = types.SimpleNamespace(shots=folder, camera='0', width=WIDTH, height=HEIGHT,
+                                         cols=camera_host.PATTERN[0], rows=camera_host.PATTERN[1],
+                                         auto=True)
+            camera_host.cmd_capture(args)
+            self.assertEqual(len(os.listdir(folder)), 2)
+        finally:
+            camera_host.open_camera = saved['open_camera']
+            cv2.imshow, cv2.waitKey = saved['imshow'], saved['waitKey']
+            cv2.destroyAllWindows = saved['destroy']
+            camera_host.time.monotonic = saved['monotonic']
+            shutil.rmtree(folder)
+
+    def test_the_same_view_numbered_backwards_is_not_new(self):
+        pattern = camera_host.PATTERN
+        corners = camera_host.find_corners(photograph(*poses()[0]))
+        backwards = corners.reshape(-1, 2)[camera_host.renumberings(pattern)[1]]
+        self.assertLess(camera_host.view_apart(backwards, [corners], pattern), 1e-9)
+        self.assertEqual(camera_host.view_apart(corners, [], pattern), math.inf)
+
+    def test_a_view_one_square_over_is_new(self):
+        # The bug seen on the real chess board (7 x 7, squares ~60 px): a
+        # view one square over has a saved corner at every corner, so the
+        # first, nearest-corner measure called it saved. Corresponding
+        # corners are a whole square apart.
+        pattern = (7, 7)
+        grid = np.mgrid[0:7, 0:7].T.reshape(-1, 2)[:, ::-1] * 60.0 + 100
+        grid = np.stack([grid[:, 1], grid[:, 0]], 1)
+        self.assertAlmostEqual(camera_host.view_apart(grid + [60, 0], [grid], pattern), 60.0)
+        self.assertLess(camera_host.view_apart(grid + [5, 0], [grid], pattern), camera_host.NEW_PX)
+
+    def test_a_board_numbered_from_another_corner_has_not_moved(self):
+        # A 7 x 7 board may be numbered from any corner in the next frame;
+        # the stillness timer must not take that for a move.
+        pattern = (7, 7)
+        grid = np.stack(np.meshgrid(np.arange(7) * 60.0, np.arange(7) * 60.0), -1).reshape(-1, 2)
+        for perm in camera_host.renumberings(pattern):
+            self.assertLess(camera_host.moved_px(grid, grid[perm], pattern), 1e-9)
+        self.assertAlmostEqual(camera_host.moved_px(grid, grid + [3, 0], pattern), 3.0)
+
+
+class TestRing(unittest.TestCase):
+    """A grid found one row off, onto a border, is refused."""
+
+    def test_the_real_grid_passes_and_one_row_off_does_not(self):
+        image = photograph(*poses()[5])
+        grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        pattern = camera_host.PATTERN
+        corners = camera_host.find_corners(image)
+        self.assertIsNotNone(corners)
+        self.assertGreaterEqual(camera_host.ring_agreement(grey, corners, pattern), 0.99)
+        # The same corners, one row on: the last row is extrapolated past
+        # the board's edge squares into the white margin, as the SB finder
+        # once did onto a chess board's border strip.
+        g = corners.reshape(pattern[1], pattern[0], 2)
+        off = np.concatenate([g[1:], 2 * g[-1:] - g[-2:-1]])
+        self.assertLess(camera_host.ring_agreement(grey, off.reshape(-1, 1, 2), pattern),
+                        camera_host.MIN_RING)
 
 
 class TestSend(unittest.TestCase):

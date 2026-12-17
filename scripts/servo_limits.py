@@ -50,7 +50,7 @@ def current(link, joints):
 
 
 def wanted(joints, now):
-    limits = bus.kin.joint_limits(bus.URDF.read_text())
+    limits = bus.kin.joint_limits(bus.arm_urdf(bus.URDF.read_text(), joints))
     out = {}
     for n, c in joints.items():
         ends = [bus.count_of(c, limits[n][0]), bus.count_of(c, limits[n][1]), bus.count_of(c, FOLDED[n])]

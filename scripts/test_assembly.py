@@ -313,6 +313,36 @@ class FittedParts(unittest.TestCase):
         self.assertTrue(errors and 'shoulder_pan' in errors[0] and 'Move the part' in errors[0], errors)
 
 
+class ArmRanges(unittest.TestCase):
+    """
+    Where THIS arm turns a joint, in place of the description's limit (the
+    profile's `range_rad`): the follower's wrist roll, its gripper a quarter
+    turn round on the roll's horn, turns -97..+250 deg, not -157..+163.
+    """
+
+    def test_the_profile_s_ranges_are_inside_their_servos(self):
+        self.assertEqual(build_lab.validate_ranges(ROBOT), [])
+
+    def test_a_range_kept_after_its_zero_moved_runs_past_the_servo(self):
+        moved = copy.deepcopy(ROBOT)
+        moved['joints']['wrist_roll']['zero_count'] = 2089      # the zero before 2026-12-16
+        errors = build_lab.validate_ranges(moved)
+        self.assertTrue(errors and 'wrist_roll' in errors[0] and 'past its servo' in errors[0], errors)
+
+    def test_a_range_is_lower_then_upper(self):
+        backwards = copy.deepcopy(ROBOT)
+        backwards['joints']['wrist_roll']['range_rad'] = [4.3, -1.6]
+        self.assertTrue(any('lower first' in e for e in build_lab.validate_ranges(backwards)))
+
+    @unittest.skipUnless((ROOT / build_lab.VENDOR / ROBOT['description']['urdf']).is_file(),
+                         'needs the fetched description (make so101-fetch)')
+    def test_the_lab_turns_the_roll_over_the_arm_s_range(self):
+        joints = {j['name']: j for j in build_lab.robot_model(ROOT, ROBOT)['joints']}
+        self.assertEqual([joints['wrist_roll']['lower'], joints['wrist_roll']['upper']],
+                         ROBOT['joints']['wrist_roll']['range_rad'])
+        self.assertLess(joints['shoulder_pan']['upper'], 2.0, 'the others keep the description\'s')
+
+
 class AnotherShape(unittest.TestCase):
     """
     The schema is not about a daisy chain: a controller with a signal wire

@@ -31,7 +31,7 @@ import pytest
 from threevn_control import same_move as sm
 
 #: The real SO-101's folded rest (so101_follower.yaml, hardware.feetech.resting).
-REST = [0.0, -1.850, 1.198, 1.591, 1.127]
+REST = [0.0, -1.850, 1.198, 1.591, 2.636]
 
 #: Wide limits, so a test fails on the thing it is about and no other.
 WIDE = [(-3.0, 3.0)] * 5
