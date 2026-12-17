@@ -105,8 +105,11 @@ LATE_STOP = 0.5      # s: a move this far behind its schedule (paused, Ctrl-Z) s
 # The arm folded at rest, limp, as read on 2026-12-09 (the lift and the wrist
 # sit on their own stops there). pick_place's fold stops short of it at
 # FOLD_ABOVE, every joint a little off its stop, and lets it settle limp.
+# The roll read 1.127 then, count 2824 through the zero of the time (2089);
+# through the zero the wrist camera measured on 2026-12-16 (1105) the same
+# count is 2.636.
 FOLDED = {'shoulder_pan': -0.046, 'shoulder_lift': -1.850, 'elbow_flex': 1.198,
-          'wrist_flex': 1.591, 'wrist_roll': 1.127, 'gripper': 0.0}
+          'wrist_flex': 1.591, 'wrist_roll': 2.636, 'gripper': 0.0}
 FOLD_ABOVE = dict(FOLDED, shoulder_lift=-1.69, elbow_flex=1.05, wrist_flex=1.56)
 
 
@@ -350,6 +353,14 @@ class Bus:
         limits = kin.joint_limits(self.urdf)
         self.lower = {n: limits[n][0] + MARGIN for n in self.names}
         self.upper = {n: limits[n][1] - MARGIN for n in self.names}
+        # And inside the servo: a joint turns over counts 0..4095 only, and
+        # its zero puts those where it does. Through wrist_roll's measured
+        # zero (1105, 2026-12-16) the roll reaches -97..+263 deg, so the
+        # URDF's -157 is past the servo: a plan must not go there.
+        for n in self.names:
+            ends = sorted((rad_of(self.cal[n], 0), rad_of(self.cal[n], COUNTS - 1)))
+            self.lower[n] = max(self.lower[n], ends[0] + MARGIN)
+            self.upper[n] = min(self.upper[n], ends[1] - MARGIN)
         self.urdf_lower, self.urdf_upper = dict(self.lower), dict(self.upper)
         self.setup_limits = self._apply_range_map()
         self.open_rad = profile['gripper']['open']

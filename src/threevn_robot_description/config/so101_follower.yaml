@@ -247,7 +247,7 @@ joints:
   shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   wrist_flex:    {servo: sts3215, id: 4, zero_count: 2061, direction: 1}  # measured 2026-12-08
-  wrist_roll:    {servo: sts3215, id: 5, zero_count: 2089, direction: 1}  # measured 2026-12-08
+  wrist_roll:    {servo: sts3215, id: 5, zero_count: 1105, direction: 1}  # 2026-12-16: by the wrist camera (scripts/wrist_camera.py: the camera solved 86.5 deg round this axis, the jaws in its picture where the mount puts them; datasets/calibration/wrist-roll-zero-2026-12-16.yaml); by eye it read 2089 on 12-08, 3136 (direction -1) on 12-10
   gripper:       {servo: sts3215, id: 6, zero_count: 2046, direction: 1, torque_limit: 500}  # measured 2026-12-08
 
 # Where the twelve numbers above came from. `assumed` until an arm is
@@ -396,11 +396,13 @@ hardware:
     # joint limiter found the lift out of bounds and took arm_controller
     # out of service as it started. describe() widens a description limit
     # to take in this pose plus slack_rad, for THIS target only, and no
-    # further. The pan is left out: its zero has moved since 12-09.
+    # further. The pan is left out: its zero has moved since 12-09. The
+    # roll's zero moved too (2089 -> 1105, 2026-12-16): it read 1.127 then,
+    # count 2824, which is 2.636 now.
     # provenance: measured.
     resting:
       date: 2026-12-09
-      pose: {shoulder_lift: -1.850, elbow_flex: 1.198, wrist_flex: 1.591, wrist_roll: 1.127}
+      pose: {shoulder_lift: -1.850, elbow_flex: 1.198, wrist_flex: 1.591, wrist_roll: 2.636}
       # 20 counts: the slack servo_limits.py left below the rest, so the
       # description's limit and the servo's own goal limit coincide.
       slack_rad: 0.0307
@@ -518,20 +520,23 @@ fitted:
     # are centred at (2.5, 71.85, -3.2), on the plate's top face. `look`
     # is the plate's normal, out of that face, toward the jaws; `up` is
     # the picture's up, away from the jaw, so the jaws are at the foot of
-    # the picture. Measured off the mesh, except: `at_mm` puts the lens
-    # 10 mm out from the plate (the board and its lens, assumed), and
-    # which way up the board was screwed on, and the lens's field of
-    # view, are assumed: put your camera's in (make camera-calibrate
-    # gives the field of view). 640 x 480 is upstream's advice for
-    # training.
+    # the picture. That design, off the mesh with the lens 10 mm out from
+    # the plate assumed, put it at (2.5, 67.6, 5.9) looking (0, -0.42262,
+    # 0.90631), 80 deg across. MEASURED 2026-12-16 (make wrist-cam-solve:
+    # 20 poses of the limp arm over a chess board, through the lens of
+    # so101_wrist_camera.yaml, Innomaker U20CAM-720P): 14.3 mm and 3.9 deg
+    # from the design, the jaws at the foot of the picture as designed,
+    # 49.5 deg across. Each pose alone puts the board 4 mm and 1.5 deg
+    # from the fit (median), most likely the gears' play on a limp arm.
+    # 640 x 480 is upstream's advice for training.
     camera:
-      at_mm: [2.5, 67.6, 5.9]
-      look: [0.0, -0.42262, 0.90631]
-      up: [0.0, 0.90631, 0.42262]
-      hfov_deg: 80
+      at_mm: [-6.96, 66.92, 16.66]
+      look: [0.01618, -0.48047, 0.87686]
+      up: [0.0085, 0.87701, 0.4804]
+      hfov_deg: 49.5
       width: 640
       height: 480
-      provenance: assumed
+      provenance: measured  # datasets/calibration/wrist-camera-2026-12-16_230712.yaml
     # WHAT IT MUST KEEP CLEAR OF. The camera's bracket stands out from the
     # gripper, so the folded arm drives it into itself: seen in the lab
     # 2026-12-16 at shoulder_lift -100, elbow_flex +90, wrist_flex +57,

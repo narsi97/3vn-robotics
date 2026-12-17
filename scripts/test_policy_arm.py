@@ -449,8 +449,9 @@ class WristCamera(unittest.TestCase):
         ds, opened = FakeDataset(), []
         stops = iter([False] * 39 + [True])
 
-        def open_dataset(name, names, fps, cameras):
+        def open_dataset(name, names, fps, cameras, zeros):
             opened.append(list(cameras))
+            self.assertEqual(zeros, pa.profile_zeros(rig.arm.cal, NAMES))
             return ds
         with mock.patch.object(pa, 'open_dataset', open_dataset), \
                 mock.patch.object(pa, 'enter_pressed', moving_hand(rig, stops)):
@@ -536,8 +537,11 @@ class BrowserEpisodes(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.ds = FakeDataset()
         self.opened = []
+        # The degrees go in through the profile's zeros, and the dataset is told so.
         patcher = mock.patch.object(pa, 'open_dataset',
-                                    lambda name, names, fps, cams: self.opened.append((name, list(cams))) or self.ds)
+                                    lambda name, names, fps, cams, zeros: self.opened.append(
+                                        (name, list(cams))) or self.zeros.append(zeros) or self.ds)
+        self.zeros = []
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -586,6 +590,7 @@ class BrowserEpisodes(unittest.TestCase):
         path = self.episode()
         self.run_import()
         self.assertEqual(self.opened, [('teleop', ['front'])])
+        self.assertEqual(self.zeros, [pa.profile_zeros(self.cal, self.names)])
         self.assertEqual(len(self.ds.episodes), 1)
         frames = self.ds.episodes[0]
         self.assertEqual(len(frames), 5)
@@ -754,6 +759,119 @@ class Training(unittest.TestCase):
 
 
 @unittest.skipUnless(os.environ.get('POLICY_SMOKE'), 'POLICY_SMOKE=1 runs LeRobot for real')
+class Zeros(unittest.TestCase):
+    """
+    Degrees are counts through the zeros in use when they were written: the
+    real arm's wrist_roll zero went 2089 -> 1105 on 2026-12-16 (measured by
+    the wrist camera), which put every demonstration before it 86.5 deg out.
+    """
+
+    SHIFT = math.degrees((2089 - 1105) * sb.RAD_PER_COUNT)       # 86.484375
+
+    def profile(self):
+        return pa.profile_zeros(sb.load_profile()['joints'], NAMES)
+
+    def dataset(self, rig, name='demo', zeros=None):
+        """A dataset as LeRobot 0.4 writes one: frames, per-episode and whole statistics."""
+        import pyarrow
+        import pyarrow.parquet as pq
+        root = rig.data / name
+        (root / 'data/chunk-000').mkdir(parents=True)
+        (root / 'meta/episodes/chunk-000').mkdir(parents=True)
+        feature = {'dtype': 'float32', 'shape': [6], 'names': [f'{n}.pos' for n in NAMES]}
+        (root / 'meta/info.json').write_text(json.dumps(
+            {'codebase_version': 'v3.0', 'fps': 30, 'total_episodes': 2,
+             'features': {pa.STATE: feature, pa.ACTION: feature}}))
+        state = np.arange(10 * 6, dtype=np.float32).reshape(10, 6)
+        vec = lambda a: pyarrow.FixedSizeListArray.from_arrays(  # noqa: E731
+            pyarrow.array(a.ravel(), type=pyarrow.float32()), 6)
+        pq.write_table(pyarrow.table({pa.STATE: vec(state), pa.ACTION: vec(state + 1),
+                                      'episode_index': np.repeat([0, 1], 5)}),
+                       root / 'data/chunk-000/file-000.parquet')
+        lists = lambda rows: pyarrow.array([list(map(float, r)) for r in rows],  # noqa: E731
+                                           type=pyarrow.list_(pyarrow.float64()))
+        episodes = {'episode_index': [0, 1]}
+        for key, values in ((pa.STATE, state), (pa.ACTION, state + 1)):
+            for stat, f in (('min', np.min), ('mean', np.mean), ('std', np.std)):
+                episodes[f'stats/{key}/{stat}'] = lists([f(values[:5], 0), f(values[5:], 0)])
+            episodes[f'stats/{key}/count'] = lists([[5], [5]])
+        pq.write_table(pyarrow.table(episodes), root / 'meta/episodes/chunk-000/file-000.parquet')
+        (root / 'meta/stats.json').write_text(json.dumps(
+            {key: {'min': v.min(0).tolist(), 'q50': np.median(v, 0).tolist(),
+                   'std': v.std(0).tolist(), 'count': [10]}
+             for key, v in ((pa.STATE, state), (pa.ACTION, state + 1))}))
+        if zeros:
+            pa.write_zeros(root / 'meta' / pa.ZEROS, zeros)
+        return root, state
+
+    def test_rezero_shifts_the_moved_zero_s_joint_and_nothing_else(self):
+        import pyarrow.parquet as pq
+        rig = Rig(self)
+        root, state = self.dataset(rig)
+        roll = NAMES.index('wrist_roll')
+        with self.assertRaises(SystemExit):                     # it must be told the old zeros
+            pa.mode_rezero(rig.args(name='demo', recorded=None))
+        pa.mode_rezero(rig.args(name='demo', recorded='wrist_roll=2089'))
+        table = pq.read_table(root / 'data/chunk-000/file-000.parquet')
+        got = np.stack(table.column(pa.STATE).to_pylist())
+        want = state.copy()
+        want[:, roll] += self.SHIFT
+        np.testing.assert_allclose(got, want, atol=1e-4)
+        np.testing.assert_allclose(np.stack(table.column(pa.ACTION).to_pylist()), want + 1, atol=1e-4)
+        episodes = pq.read_table(root / 'meta/episodes/chunk-000/file-000.parquet').to_pydict()
+        self.assertAlmostEqual(episodes[f'stats/{pa.STATE}/min'][1][roll], 30 + roll + self.SHIFT, 4)
+        self.assertAlmostEqual(episodes[f'stats/{pa.STATE}/std'][1][roll], np.std(state[5:, roll]), 6)
+        self.assertEqual(episodes[f'stats/{pa.STATE}/count'], [[5], [5]])
+        stats = json.loads((root / 'meta/stats.json').read_text())
+        self.assertAlmostEqual(stats[pa.ACTION]['q50'][roll], np.median(state[:, roll]) + 1 + self.SHIFT, 4)
+        self.assertAlmostEqual(stats[pa.STATE]['min'][0], 0.0)
+        self.assertAlmostEqual(stats[pa.STATE]['std'][roll], state[:, roll].std(), 6)
+        self.assertEqual(pa.read_zeros(root / 'meta' / pa.ZEROS), self.profile())
+        backups = list((rig.data / '.before-rezero').glob('demo-*'))
+        self.assertEqual(len(backups), 1)
+        before = pq.read_table(backups[0] / 'data/chunk-000/file-000.parquet')
+        np.testing.assert_allclose(np.stack(before.column(pa.STATE).to_pylist()), state)
+        pa.mode_rezero(rig.args(name='demo', recorded=None))   # through the profile's now: no change
+        np.testing.assert_allclose(np.stack(pq.read_table(root / 'data/chunk-000/file-000.parquet')
+                                            .column(pa.STATE).to_pylist()), want, atol=1e-4)
+
+    def test_a_dataset_through_other_zeros_is_not_added_to_or_trained_on(self):
+        rig = Rig(self)
+        old = dict(self.profile(), wrist_roll=[2089, 1])
+        self.dataset(rig, 'old', zeros=old)
+        self.dataset(rig, 'unsaid')
+        with self.assertRaisesRegex(RuntimeError, 'other servo zeros'):
+            pa.open_dataset('old', NAMES, zeros=self.profile())
+        with self.assertRaisesRegex(RuntimeError, 'does not say'):
+            pa.open_dataset('unsaid', NAMES, zeros=self.profile())
+        with mock.patch.object(pa.subprocess, 'call') as call, \
+                mock.patch.object(pa, 'best_device', return_value='mps'), \
+                self.assertRaisesRegex(SystemExit, 'other servo zeros'):
+            pa.mode_train(rig.args(name='old', device='mps'))
+        call.assert_not_called()
+
+    def test_a_model_says_its_zeros_and_one_through_others_is_not_run(self):
+        rig = Rig(self)
+        self.dataset(rig, 'cube', zeros=self.profile())
+        out = rig.data / 'runs/cube-act-x'
+
+        def train(cmd):                         # LeRobot leaves a checkpoint
+            (out / 'checkpoints/last/pretrained_model').mkdir(parents=True)
+            return 0
+        with mock.patch.object(pa.subprocess, 'call', side_effect=train), \
+                mock.patch.object(pa, 'best_device', return_value='mps'), \
+                mock.patch.object(pa, 'train_command', return_value=(['lerobot-train'], out)):
+            pa.mode_train(rig.args(name='cube', device='mps'))
+        model = out / 'checkpoints/last/pretrained_model'
+        self.assertEqual(pa.read_zeros(model / pa.ZEROS), self.profile())
+        cal = sb.load_profile()['joints']
+        with mock.patch.object(pa, 'Model', lambda path, device, **kw: FakeModel(np.zeros(6))):
+            pa.load_model(rig.args(model=str(model), device='cpu'), cal)
+            pa.write_zeros(model / pa.ZEROS, dict(self.profile(), wrist_roll=[2089, 1]))
+            with self.assertRaisesRegex(SystemExit, 'wrist_roll 2089 there, 1105 in the profile'):
+                pa.load_model(rig.args(model=str(model), device='cpu'), cal)
+
+
 class LeRobotSmoke(unittest.TestCase):
     """The whole software chain with LeRobot itself: dataset, training, loading, acting."""
 

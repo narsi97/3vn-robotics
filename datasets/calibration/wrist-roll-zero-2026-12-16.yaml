@@ -1,0 +1,385 @@
+what: the wrist camera on the SO-101, measured by scripts/wrist_camera.py
+provenance: measured
+session: datasets/wrist-camera/2026-12-16_230712
+lens: src/threevn_robot_description/config/so101_wrist_camera.yaml
+square_mm: 25.4
+pattern:
+- 7
+- 7
+zeros:
+  shoulder_pan: 2032
+  shoulder_lift: 2088
+  elbow_flex: 2037
+  wrist_flex: 2061
+  wrist_roll: 2089
+  gripper: 2046
+camera:
+  at_mm:
+  - 66.58
+  - 10.85
+  - 16.66
+  look:
+  - -0.47858
+  - -0.04561
+  - 0.87686
+  up:
+  - 0.87588
+  - 0.0453
+  - 0.4804
+  hfov_deg: 49.5
+  width: 640
+  height: 480
+against_assumed:
+  moved_mm: 86.3
+  look_deg: 35.51
+  turned_deg: 86.57
+fit:
+  poses: 20
+  dropped: []
+  turns_deg:
+  - 158.4
+  - 37.4
+  - 19.7
+  rms_px: 5.907
+  board_apart_mm:
+    median: 4.13
+    worst: 10.78
+  board_apart_deg:
+    median: 1.53
+    worst: 2.635
+  turn_mismatch_deg:
+    pose-000.png: 0.51
+    pose-001.png: 0.45
+    pose-002.png: 0.65
+    pose-003.png: 0.77
+    pose-004.png: 1.05
+    pose-005.png: 0.68
+    pose-006.png: 0.87
+    pose-007.png: 0.43
+    pose-008.png: 0.38
+    pose-009.png: 0.42
+    pose-010.png: 0.51
+    pose-011.png: 0.55
+    pose-012.png: 0.57
+    pose-013.png: 0.71
+    pose-014.png: 0.75
+    pose-015.png: 0.45
+    pose-016.png: 0.72
+    pose-017.png: 0.64
+    pose-018.png: 0.43
+    pose-019.png: 0.49
+table:
+  board_origin_mm:
+  - 370.6
+  - -94.6
+  - 13.9
+  board_tilt_deg: 3.04
+  note: the board's top face; the table is under it by the paper's thickness
+joints:
+- image: pose-000.png
+  q:
+    shoulder_pan: 0.171806
+    shoulder_lift: -1.848447
+    elbow_flex: 0.612058
+    wrist_flex: 1.682777
+    wrist_roll: -1.422
+    gripper: 0.00767
+  counts:
+    shoulder_pan: 2144
+    shoulder_lift: 883
+    elbow_flex: 2436
+    wrist_flex: 3158
+    wrist_roll: 1162
+    gripper: 2051
+- image: pose-001.png
+  q:
+    shoulder_pan: 0.383495
+    shoulder_lift: -1.848447
+    elbow_flex: 0.613592
+    wrist_flex: 1.682777
+    wrist_roll: -1.58
+    gripper: 0.00767
+  counts:
+    shoulder_pan: 2282
+    shoulder_lift: 883
+    elbow_flex: 2437
+    wrist_flex: 3158
+    wrist_roll: 1059
+    gripper: 2051
+- image: pose-002.png
+  q:
+    shoulder_pan: 0.053689
+    shoulder_lift: -0.731709
+    elbow_flex: -0.161068
+    wrist_flex: 1.787088
+    wrist_roll: 0.021476
+    gripper: 1.480291
+  counts:
+    shoulder_pan: 2067
+    shoulder_lift: 1611
+    elbow_flex: 1932
+    wrist_flex: 3226
+    wrist_roll: 2103
+    gripper: 3011
+- image: pose-003.png
+  q:
+    shoulder_pan: 0.003068
+    shoulder_lift: -0.837554
+    elbow_flex: -0.111981
+    wrist_flex: 1.785554
+    wrist_roll: 0.130388
+    gripper: 1.480291
+  counts:
+    shoulder_pan: 2034
+    shoulder_lift: 1542
+    elbow_flex: 1964
+    wrist_flex: 3225
+    wrist_roll: 2174
+    gripper: 3011
+- image: pose-004.png
+  q:
+    shoulder_pan: 0.28532
+    shoulder_lift: -1.25633
+    elbow_flex: 0.374291
+    wrist_flex: 1.785554
+    wrist_roll: -1.27167
+    gripper: 1.480291
+  counts:
+    shoulder_pan: 2218
+    shoulder_lift: 1269
+    elbow_flex: 2281
+    wrist_flex: 3225
+    wrist_roll: 1260
+    gripper: 3011
+- image: pose-005.png
+  q:
+    shoulder_pan: 0.069029
+    shoulder_lift: -1.854583
+    elbow_flex: 0.825282
+    wrist_flex: 1.586136
+    wrist_roll: 0.377359
+    gripper: 1.997243
+  counts:
+    shoulder_pan: 2077
+    shoulder_lift: 879
+    elbow_flex: 2575
+    wrist_flex: 3095
+    wrist_roll: 2335
+    gripper: 3348
+- image: pose-006.png
+  q:
+    shoulder_pan: 0.067495
+    shoulder_lift: -1.854583
+    elbow_flex: 0.826816
+    wrist_flex: 1.590738
+    wrist_roll: 0.211689
+    gripper: 1.997243
+  counts:
+    shoulder_pan: 2076
+    shoulder_lift: 879
+    elbow_flex: 2576
+    wrist_flex: 3098
+    wrist_roll: 2227
+    gripper: 3348
+- image: pose-007.png
+  q:
+    shoulder_pan: -0.009204
+    shoulder_lift: -1.854583
+    elbow_flex: 0.831418
+    wrist_flex: 1.592272
+    wrist_roll: -0.041417
+    gripper: 1.995709
+  counts:
+    shoulder_pan: 2026
+    shoulder_lift: 879
+    elbow_flex: 2579
+    wrist_flex: 3099
+    wrist_roll: 2062
+    gripper: 3347
+- image: pose-008.png
+  q:
+    shoulder_pan: 0.099709
+    shoulder_lift: -1.854583
+    elbow_flex: 0.829884
+    wrist_flex: 1.58767
+    wrist_roll: -0.233165
+    gripper: 1.995709
+  counts:
+    shoulder_pan: 2097
+    shoulder_lift: 879
+    elbow_flex: 2578
+    wrist_flex: 3096
+    wrist_roll: 1937
+    gripper: 3347
+- image: pose-009.png
+  q:
+    shoulder_pan: 0.084369
+    shoulder_lift: -1.853049
+    elbow_flex: 0.447922
+    wrist_flex: 1.79169
+    wrist_roll: 0.095107
+    gripper: 2.001845
+  counts:
+    shoulder_pan: 2087
+    shoulder_lift: 880
+    elbow_flex: 2329
+    wrist_flex: 3229
+    wrist_roll: 2151
+    gripper: 3351
+- image: pose-010.png
+  q:
+    shoulder_pan: 0.176408
+    shoulder_lift: -1.43734
+    elbow_flex: 0.246971
+    wrist_flex: 1.790156
+    wrist_roll: -0.254641
+    gripper: 2.000311
+  counts:
+    shoulder_pan: 2147
+    shoulder_lift: 1151
+    elbow_flex: 2198
+    wrist_flex: 3228
+    wrist_roll: 1923
+    gripper: 3350
+- image: pose-011.png
+  q:
+    shoulder_pan: 0.099709
+    shoulder_lift: -1.790156
+    elbow_flex: 0.500078
+    wrist_flex: 1.790156
+    wrist_roll: -0.254641
+    gripper: 2.000311
+  counts:
+    shoulder_pan: 2097
+    shoulder_lift: 921
+    elbow_flex: 2363
+    wrist_flex: 3228
+    wrist_roll: 1923
+    gripper: 3350
+- image: pose-012.png
+  q:
+    shoulder_pan: 0.147262
+    shoulder_lift: -1.133612
+    elbow_flex: -0.101243
+    wrist_flex: 1.788622
+    wrist_roll: 0.589049
+    gripper: 1.641359
+  counts:
+    shoulder_pan: 2128
+    shoulder_lift: 1349
+    elbow_flex: 1971
+    wrist_flex: 3227
+    wrist_roll: 2473
+    gripper: 3116
+- image: pose-013.png
+  q:
+    shoulder_pan: 0.19635
+    shoulder_lift: -1.484893
+    elbow_flex: 0.233165
+    wrist_flex: 1.78402
+    wrist_roll: 0.151864
+    gripper: 1.642893
+  counts:
+    shoulder_pan: 2160
+    shoulder_lift: 1120
+    elbow_flex: 2189
+    wrist_flex: 3224
+    wrist_roll: 2188
+    gripper: 3117
+- image: pose-014.png
+  q:
+    shoulder_pan: 0.197884
+    shoulder_lift: -1.667437
+    elbow_flex: 0.348214
+    wrist_flex: 1.787088
+    wrist_roll: 0.296058
+    gripper: 1.644427
+  counts:
+    shoulder_pan: 2161
+    shoulder_lift: 1001
+    elbow_flex: 2264
+    wrist_flex: 3226
+    wrist_roll: 2282
+    gripper: 3118
+- image: pose-015.png
+  q:
+    shoulder_pan: 0.041417
+    shoulder_lift: -1.820835
+    elbow_flex: 0.538427
+    wrist_flex: 1.785554
+    wrist_roll: 0.316
+    gripper: 1.644427
+  counts:
+    shoulder_pan: 2059
+    shoulder_lift: 901
+    elbow_flex: 2388
+    wrist_flex: 3225
+    wrist_roll: 2295
+    gripper: 3118
+- image: pose-016.png
+  q:
+    shoulder_pan: -0.004602
+    shoulder_lift: -1.851515
+    elbow_flex: 0.474
+    wrist_flex: 1.77635
+    wrist_roll: 1.013961
+    gripper: 1.644427
+  counts:
+    shoulder_pan: 2029
+    shoulder_lift: 881
+    elbow_flex: 2346
+    wrist_flex: 3219
+    wrist_roll: 2750
+    gripper: 3118
+- image: pose-017.png
+  q:
+    shoulder_pan: 0.02301
+    shoulder_lift: -1.849981
+    elbow_flex: 0.478602
+    wrist_flex: 1.780952
+    wrist_roll: 0.722505
+    gripper: 1.644427
+  counts:
+    shoulder_pan: 2047
+    shoulder_lift: 882
+    elbow_flex: 2349
+    wrist_flex: 3222
+    wrist_roll: 2560
+    gripper: 3118
+- image: pose-018.png
+  q:
+    shoulder_pan: 0.191748
+    shoulder_lift: -1.848447
+    elbow_flex: 0.612058
+    wrist_flex: 1.780952
+    wrist_roll: -0.668816
+    gripper: 1.644427
+  counts:
+    shoulder_pan: 2157
+    shoulder_lift: 883
+    elbow_flex: 2436
+    wrist_flex: 3222
+    wrist_roll: 1653
+    gripper: 3118
+- image: pose-019.png
+  q:
+    shoulder_pan: 0.283786
+    shoulder_lift: -1.849981
+    elbow_flex: 0.539961
+    wrist_flex: 1.779418
+    wrist_roll: -1.518641
+    gripper: 1.644427
+  counts:
+    shoulder_pan: 2217
+    shoulder_lift: 882
+    elbow_flex: 2389
+    wrist_flex: 3221
+    wrist_roll: 1099
+    gripper: 3118
+roll_off:
+  joint: wrist_roll
+  twist_deg: 86.5
+  swing_deg: 3.86
+  zero_count:
+    profile: 2089
+    implied: 1105
