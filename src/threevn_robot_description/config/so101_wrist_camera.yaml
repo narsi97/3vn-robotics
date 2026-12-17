@@ -1,0 +1,34 @@
+# The SO-101's wrist camera: intrinsics and lens distortion.
+#
+# provenance: measured, 2026-12-16, by scripts/camera_host.py calibrate:
+# 28 photographs of a 7 x 7 board, 25.4 mm squares (as measured with a ruler),
+# reprojection error 0.677 px rms, 49.5 deg across.
+#
+# The board was fitted as well as the lens (--free-board, calibrateCameraRO): 0.56 mm off a perfect grid (median), 1.25 worst, 1.12 out of its plane.
+# Self-check, every other photograph against the rest: focal lengths 0.9% apart, image centres 11 px apart.
+#
+# Measured at this size only. Refocusing, or another resolution, needs a new calibration.
+image_width: 640
+image_height: 480
+camera_name: board-20261216-195154-029.png
+provenance: measured
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [694.6520419085361, 0.0, 325.6741814826011, 0.0, 695.309921316311, 298.4839867164213,
+    0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [-0.5029044416265919, 0.3037370401147358, -0.0048896400824760084, 0.002420772325707641,
+    0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [694.6520419085361, 0.0, 325.6741814826011, 0.0, 0.0, 695.309921316311, 298.4839867164213,
+    0.0, 0.0, 0.0, 1.0, 0.0]
