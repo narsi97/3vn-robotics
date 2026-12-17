@@ -488,6 +488,52 @@ ul.teach li::marker { color: var(--teal); }
           text-decoration: none; margin-right: 10px; }
 .button:hover { filter: brightness(1.08); text-decoration: none; }
 
+/* --- the front page, below the course card --- */
+.hero.home h1 { max-width: 15em; }
+.hero.home .lede { max-width: 36em; }
+.cta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 22px 0 0; }
+.cta .button { margin-right: 4px; padding: 10px 18px; font-size: 16px; }
+.real-arm { margin-top: 48px; }
+.real-arm.with-shot { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                      gap: 0 28px; align-items: start; }
+.real-arm.with-shot h2 { grid-column: 1 / -1; }
+.arm-shot { margin: 4px 0 0; }
+.arm-shot img, .arm-shot video { display: block; width: 100%; height: auto; border-radius: 12px;
+                                 border: 1px solid var(--line); background: var(--sunken); }
+.arm-shot figcaption { color: var(--dim); font-size: 13.5px; margin-top: 8px; }
+.status > p:first-child { margin-top: 0; }
+ul.arm-status { list-style: none; padding: 0; margin: 12px 0; border-top: 1px solid var(--line); }
+ul.arm-status li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px;
+                   align-items: baseline; padding: 9px 2px; border-bottom: 1px solid var(--line);
+                   font-size: 15px; }
+ul.arm-status a { color: var(--ink); text-decoration: none; }
+ul.arm-status a:hover { color: var(--accent); text-decoration: underline; }
+ul.arm-status .mark { font-weight: 700; text-align: center; }
+ul.arm-status .ok .mark { color: var(--good); }
+ul.arm-status .no .mark { color: var(--bad); }
+ul.arm-status time { font: 12px/1.5 var(--mono); color: var(--dim); white-space: nowrap; }
+.real-arm .pick { color: var(--dim); font-size: 14px; }
+ol.seasons, .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+                     gap: 12px; list-style: none; padding: 0; margin: 14px 0; }
+ol.seasons li, .tile { border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+                       padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+ol.seasons li.now { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+ol.seasons li .eyebrow, .tile .eyebrow { margin: 0; }
+ol.seasons li.planned .eyebrow { color: var(--teal); }
+ol.seasons li.open .eyebrow { color: var(--dim); }
+ol.seasons b, .tile b { font: 600 19px/1.3 var(--serif); }
+ol.seasons b a { color: var(--ink); text-decoration: none; }
+ol.seasons b a:hover { color: var(--accent); }
+ol.seasons span, .tile span { color: var(--dim); font-size: 14.5px; }
+.tile { color: var(--ink); text-decoration: none; transition: border-color .15s; }
+.tile:hover { border-color: var(--accent); text-decoration: none; }
+.tile:hover b { color: var(--accent); }
+@media (max-width: 640px) {
+  .real-arm.with-shot { grid-template-columns: 1fr; }
+  ul.arm-status li { grid-template-columns: 20px minmax(0, 1fr); }
+  ul.arm-status time { grid-column: 2; }
+}
+
 /* --- anatomy of a lesson --- */
 ol.anatomy { list-style: none; padding: 0; margin: 18px 0;
              display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
@@ -3716,15 +3762,16 @@ def privacy_page():
     ])
 
 
-def home_html(meta, view, counts, sim=None):
+def home_html(meta, view, counts, sim=None, media=()):
     """
-    The site's front page: 3VN Robotics, and the courses it offers.
+    The site's front page: what 3VN Robotics is, for whom, and where to click.
 
-    One course for now, and its card is the course itself in one look:
-    a small drawing, the facts, the arm in the simulation with a button
-    per stage, then the way in. Short on words, because the arm shows
-    what the course does. The card says how much is written -- counted,
-    not claimed.
+    A hero with the way in, then the course's card, which is the course
+    itself in one look: a small drawing, the facts, the arm in the
+    simulation with a button per stage. Then the real arm, dated, failures
+    included; the seasons; the two readers it is for. The card says how
+    much is written -- counted, not claimed. `media`: the HOME_MEDIA keys
+    whose files exist (docs/homepage.md).
     """
     robot = meta['robot']
     ready, total = counts
@@ -3750,13 +3797,16 @@ def home_html(meta, view, counts, sim=None):
                                        len(build_lab.lab_lessons(view)), esc(robot['name']))
                + '</div>')
     parts = [
-        '<section class="hero">'
-        '<div class="eyebrow">3VN Robotics</div>'
-        '<h1>Robot software, taught the way software is built</h1>'
-        '<p class="lede">For software engineers who want to work on robots. '
-        'It starts in simulation, so you need no hardware to begin.</p>'
+        '<section class="hero home">'
+        f'<div class="eyebrow">{esc(meta["title"])} &middot; a course by 3VN Robotics</div>'
+        '<h1>Learn robot software on a real arm, starting in your browser</h1>'
+        '<p class="lede">For software engineers who want to work on robots: ROS 2, '
+        'simulation, tests and robot learning, on an open arm that costs about $130 in '
+        'parts. You need no hardware to begin.</p>'
+        '<p class="cta"><a class="button" href="#try">Try the arm now &rarr;</a>'
+        f'<a href="{course}">Start the course</a></p>'
         '</section>',
-        '<article class="robot course-card">'
+        '<article class="robot course-card" id="try">'
         f'<div class="course-head">{robot_art(robot, course)}<div class="body">'
         f'<div class="eyebrow">On the {esc(robot["name"])} &middot; '
         f'{esc(robot["kind"])}</div>'
@@ -3769,11 +3819,128 @@ def home_html(meta, view, counts, sim=None):
         f'&rarr;</a><a href="{meta["id"]}/lab.html">Open the full lab</a>'
         f'<a href="{meta["id"]}/robot.html">About the {esc(robot["name"])}</a></p>'
         '</article>',
+        real_arm_html(robot, media),
+        seasons_html(),
         how_it_works(short=True),
-        '<p class="more"><a href="reference.html">The project\'s reference '
-        'documentation &rarr;</a></p>',
+        in_the_open_html(),
     ]
     return '\n'.join(parts)
+
+
+#: The front page's pictures of the real arm, in course/media/home/ and
+#: served from media/home/. Each is optional: the page shows what is there
+#: and says nothing of what is not.
+HOME_MEDIA = {'photo': 'home/arm-bench.webp', 'clip': 'home/arm-moving.mp4'}
+
+#: What a search result or a shared link says of the front page. No
+#: og:image yet: a link preview needs an absolute URL, and the photo first.
+HOME_HEAD = (
+    '<meta name="description" content="Learn robot software on a real, open robot arm: '
+    'ROS 2, simulation, testing and robot learning, starting in your browser with no '
+    'hardware. A free course from 3VN Robotics.">\n'
+    '<meta property="og:title" content="Robotics Software Engineering: learn robot '
+    'software on a real arm">\n'
+    '<meta property="og:description" content="A course on a $130 open arm, starting in '
+    'your browser. ROS 2, simulation, tests and robot learning.">\n'
+    '<meta property="og:type" content="website">')
+
+#: Where the real arm stands, newest first: (date, done, what, page). The
+#: front page shows it as written, so each line is a fact with its date,
+#: and changing it is one line here. done: True works, False not yet.
+ARM_STATUS = [
+    ('2026-12-16', True, 'Wrist camera fitted, its lens and its place on the arm measured',
+     'so101.html'),
+    ('2026-12-13', False, 'Pick and place with a trained policy (ACT): it touched the block, '
+     'and picked it in 0 of 6 runs', 'so101.html'),
+    ('2026-12-12', True, 'Moves through ROS 2 on the real arm, holding its pose under torque',
+     'so101.html'),
+    ('2026-12-08', True, 'Calibrated, and driven from a laptop over USB', 'so101.html'),
+]
+
+#: The course's seasons: (name, robot, line, state, page or None). When
+#: Season 2 opens, its state becomes 'now' and the front page shows it as
+#: Season 1 is shown today (docs/homepage.md).
+SEASONS = [
+    ('Season 1', 'The SO-101 on a laptop',
+     'One arm, five joints and a jaw. Everything from a dev container to a trained policy.',
+     'now', 'so101.html'),
+    ('Season 2', 'The XLeRobot, part by part',
+     'The same arm on a mobile base, grown one part at a time. A Jetson as a bonus.',
+     'planned', 'xlerobot.html'),
+    ('Season 3', 'More than one robot',
+     'A fleet, perhaps. Open until Season 2 says what it needs.', 'open', None),
+]
+
+
+def real_arm_html(robot, media):
+    """
+    The real arm: a photo or a clip if there is one, and where it stands,
+    dated. The page claims what ARM_STATUS records, and no more.
+    """
+    name = esc(robot['name'])
+    shot = ''
+    if 'clip' in media:
+        poster = f' poster="{MEDIA_URL}{HOME_MEDIA["photo"]}"' if 'photo' in media else ''
+        shot = (f'<figure class="arm-shot"><video controls muted playsinline preload="none"'
+                f'{poster} src="{MEDIA_URL}{HOME_MEDIA["clip"]}"></video>'
+                f'<figcaption>The {name} on the bench, driven by the same code as the '
+                'simulation.</figcaption></figure>')
+    elif 'photo' in media:
+        shot = (f'<figure class="arm-shot"><img src="{MEDIA_URL}{HOME_MEDIA["photo"]}" '
+                f'alt="The {name} arm on a workbench, clamped to the table, with a small '
+                'camera on its wrist" loading="lazy" width="800" height="600">'
+                f'<figcaption>The {name} on the bench.</figcaption></figure>')
+    rows = ''.join(
+        f'<li class="{"ok" if done else "no"}"><span class="mark" aria-hidden="true">'
+        f'{"&#10003;" if done else "&#10007;"}</span><span class="vh">'
+        f'{"Works" if done else "Not yet"}: </span><a href="{page}">{esc(what)}</a>'
+        f'<time datetime="{day}">{day}</time></li>'
+        for day, done, what, page in ARM_STATUS)
+    return (f'<section class="real-arm{" with-shot" if shot else ""}">'
+            f'<h2>On a real arm, too</h2>{shot}'
+            f'<div class="status"><p>The course is taught in simulation and checked on a '
+            f'real {name}. What works on it, and what does not yet:</p>'
+            f'<ul class="arm-status">{rows}</ul>'
+            '<p class="pick">Updated as it happens. The failures stay listed.</p></div>'
+            '</section>')
+
+
+def seasons_html():
+    """The seasons, side by side: one now, one planned, one open."""
+    def title(robot, page):
+        return f'<a href="{page}">{esc(robot)}</a>' if page else esc(robot)
+    cards = ''.join(
+        f'<li class="{state}"><div class="eyebrow">{esc(season)} &middot; {state}</div>'
+        f'<b>{title(robot, page)}</b><span>{esc(line)}</span></li>'
+        for season, robot, line, state, page in SEASONS)
+    return f'<h2>One course, grown in seasons</h2><ol class="seasons">{cards}</ol>'
+
+
+#: The repository every page is generated from. Public, Apache-2.0.
+REPO_URL = 'https://github.com/narsi97/3vn-robotics'
+
+
+def in_the_open_html():
+    """
+    The proof that is not a picture: the code, the plan, and the reasons,
+    each one click away. The front page is for learners; the page for
+    businesses is linked from the reference, not from here.
+    """
+    tiles = [
+        (REPO_URL, 'The code', 'Apache 2.0',
+         'Every lesson, the lab and the arm\'s own drivers, in one public repository. '
+         'This page is generated from it.'),
+        ('roadmap.html', 'The roadmap', 'where it stands',
+         'What is done, what is in progress on the real arm, and what comes next.'),
+        ('reference.html', 'The reference', 'and the decisions',
+         'How the system is built, and why: the architecture, the tests, and each '
+         'decision written down as it was made.'),
+    ]
+    cards = ''.join(
+        f'<a class="tile" href="{href}"><div class="eyebrow">{esc(tag)}</div>'
+        f'<b>{esc(name)}</b><span>{esc(line)}</span></a>'
+        for href, name, tag, line in tiles)
+    return f'<h2>Built in the open</h2><div class="tiles">{cards}</div>'
 
 
 # ------------------------------------------------------------------ build
@@ -4049,9 +4216,16 @@ def build(root, out, stages, meta, tags):
     home_sim = ({'module': f'{meta["id"]}/lab/lab.js?v={lab_model["version"]}',
                  'extra_style': build_lab.LAB_STYLE,
                  'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
-    shared('index.html', 'Courses',
+    home_media = {key for key, name in HOME_MEDIA.items() if (root / MEDIA_DIR / name).is_file()}
+    for key in sorted(home_media):
+        target = out / MEDIA_URL / HOME_MEDIA[key]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / MEDIA_DIR / HOME_MEDIA[key], target)
+    home_sim['head_extra'] = '\n'.join(filter(None, [HOME_HEAD, home_sim.get('head_extra')]))
+    shared('index.html', meta['title'],
            home_html(meta, view, counts,
-                     front(f'{meta["id"]}/lab.html', f'{meta["id"]}/', compact=True)),
+                     front(f'{meta["id"]}/lab.html', f'{meta["id"]}/', compact=True),
+                     media=home_media),
            side='', active='course', **home_sim)
     (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
     (out / 'nav.js').write_text(NAV_JS)
