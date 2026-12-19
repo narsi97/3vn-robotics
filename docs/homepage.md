@@ -33,7 +33,7 @@ of the week of 2026-12-18), built on Day 2, polished and shipped on Day 3.
 | 1 | **Who is it for?** | **Learners.** Small businesses get a separate page with their own agenda (today `for-small-businesses.html`, reached from the reference). The front page does not link it. |
 | 2 | **What should a visitor do?** | Follows from 1: **Try the arm now** (the lab, no install), then **Start the course**. |
 | 3 | **What is the proof?** | **All of it:** the live lab, photos and a clip of the real arm, the dated status of the real arm (failures included), the roadmap, and the open source code. |
-| 4 | **Where does it live?** | **`index.html` is the front page of the course, Robotics Software Engineering.** One course, so no catalogue page and no `courses.html`. It will later be updated to show Season 2 as well. **Indexing, decided on Day 3 (2026-12-17): it drops `noindex`, and so do the course pages and the lab.** The reference, the page for businesses and privacy stay unlisted. |
+| 4 | **Where does it live?** | ~~`index.html` is the front page of the course.~~ **Changed 2026-12-18: `index.html` is 3VN Robotics' front page, broader than one course: a card per course, then the seasons and the roadmap. The course's own front page (`robotics-software-engineering/index.html`) carries the hero, the lab and the real arm's status.** The front page and the course frame it as the whole flow of building a robot (3D design, physical model, hardware, the code that drives it), not as "robot software" alone. **Indexing, decided on Day 3 (2026-12-17): it drops `noindex`, and so do the course pages and the lab.** The reference, the page for businesses and privacy stay unlisted. |
 
 ## The page, as built
 
@@ -107,7 +107,13 @@ on a wide window). On a phone everything stacks.
   `--window-size` under ~500 px lays out wider than it shows). Keyboard
   tab order. Contrast of the accents on both themes.
 
-### Shipped on Day 3 (2026-12-17)
+### Shipped on Day 3 (2026-12-17, reworked 2026-12-18)
+
+- **Two pages, not one.** The site's front page is light: no lab, no
+  WebGL, a card per course linking into it (to its arm, `#try`, and its
+  real arm, `#real-arm`). The course's front page took Day 2's sections
+  and kept its own stats, note, stage list and topics; nothing on it
+  appears twice.
 
 - **Pictures: none yet.** The real-arm section is the dated list alone.
   When there is a photo, it also replaces the link preview: a 1200 x 630
