@@ -51,9 +51,11 @@ RUN python3 scripts/build_site.py --root /src --out /site --clean
 
 # The stable line, pinned: an unpinned tag changes under a rebuild.
 FROM nginx:1.30-alpine
-# Unlisted means unlisted. robots.txt comes from the generator; this
-# adds the header form as well, since a crawler that ignores one may
-# still honour the other.
+# Listed or unlisted, page by page: the front page, the course and its
+# lab are open to search engines, and every other page carries noindex
+# in its <meta> (from the generator) and in an X-Robots-Tag header (from
+# default.conf), since a crawler that ignores one may still honour the
+# other.
 # Compressed, and the lab cached. The lab is 3.7 MB the first time a
 # learner reaches a simulation (2.1 MB gzipped), the same files on every
 # lesson, so browsers keep lab/ for a week: every URL into it carries a

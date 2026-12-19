@@ -90,9 +90,14 @@ Three constraints come from where this is served -- behind the shared
     beside the page, with three.js fetched at build time beside it, so
     the CSP holds; without JavaScript the lab page still lists the
     joints, their ranges and poses, and the lessons that have tasks.
-  * Every page carries noindex, and robots.txt disallows everything.
-    Unlisted means unlisted; this is obscurity, not security, exactly as
-    projects-for-businesses/README.md says of the client sites.
+  * Only the front page, the course and its lab are LISTED, that is,
+    open to search engines (decided 2026-12-17, docs/homepage.md). Every
+    other page -- the reference, the page for businesses, privacy, the
+    old addresses that redirect -- carries noindex, and so does nginx's
+    X-Robots-Tag for it (docker/nginx/default.conf). robots.txt
+    disallows none of them: a crawler has to fetch a page to read its
+    noindex, and a disallowed page that is linked can still be listed,
+    by its address alone.
 """
 
 import argparse
@@ -455,7 +460,7 @@ details > div { padding-bottom: 10px; }
 /* On a wide window the course card, the simulation in it, takes more of
    the width than the text column, centred on it. */
 @media (min-width: 1100px) {
-  .course-card { width: min(1180px, 100vw - 64px);
+  .wrap:not(.wide) .course-card.with-lab { width: min(1180px, 100vw - 64px);
                  margin-left: calc(50% - min(590px, 50vw - 32px)); }
 }
 .course-head { display: grid; grid-template-columns: 170px minmax(0, 1fr); align-items: center;
@@ -487,6 +492,52 @@ ul.teach li::marker { color: var(--teal); }
           background: var(--accent); color: var(--bg); font-weight: 600;
           text-decoration: none; margin-right: 10px; }
 .button:hover { filter: brightness(1.08); text-decoration: none; }
+
+/* --- the front page, below the course card --- */
+.hero.home h1 { max-width: 15em; }
+.hero.home .lede { max-width: 36em; }
+.cta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 22px 0 0; }
+.cta .button { margin-right: 4px; padding: 10px 18px; font-size: 16px; }
+.real-arm { margin-top: 48px; }
+.real-arm.with-shot { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                      gap: 0 28px; align-items: start; }
+.real-arm.with-shot h2 { grid-column: 1 / -1; }
+.arm-shot { margin: 4px 0 0; }
+.arm-shot img, .arm-shot video { display: block; width: 100%; height: auto; border-radius: 12px;
+                                 border: 1px solid var(--line); background: var(--sunken); }
+.arm-shot figcaption { color: var(--dim); font-size: 13.5px; margin-top: 8px; }
+.status > p:first-child { margin-top: 0; }
+ul.arm-status { list-style: none; padding: 0; margin: 12px 0; border-top: 1px solid var(--line); }
+ul.arm-status li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px;
+                   align-items: baseline; padding: 9px 2px; border-bottom: 1px solid var(--line);
+                   font-size: 15px; }
+ul.arm-status a { color: var(--ink); text-decoration: none; }
+ul.arm-status a:hover { color: var(--accent); text-decoration: underline; }
+ul.arm-status .mark { font-weight: 700; text-align: center; }
+ul.arm-status .ok .mark { color: var(--good); }
+ul.arm-status .no .mark { color: var(--bad); }
+ul.arm-status time { font: 12px/1.5 var(--mono); color: var(--dim); white-space: nowrap; }
+.real-arm .pick { color: var(--dim); font-size: 14px; }
+ol.seasons, .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+                     gap: 12px; list-style: none; padding: 0; margin: 14px 0; }
+ol.seasons li, .tile { border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+                       padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+ol.seasons li.now { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+ol.seasons li .eyebrow, .tile .eyebrow { margin: 0; }
+ol.seasons li.planned .eyebrow { color: var(--teal); }
+ol.seasons li.open .eyebrow { color: var(--dim); }
+ol.seasons b, .tile b { font: 600 19px/1.3 var(--serif); }
+ol.seasons b a { color: var(--ink); text-decoration: none; }
+ol.seasons b a:hover { color: var(--accent); }
+ol.seasons span, .tile span { color: var(--dim); font-size: 14.5px; }
+.tile { color: var(--ink); text-decoration: none; transition: border-color .15s; }
+.tile:hover { border-color: var(--accent); text-decoration: none; }
+.tile:hover b { color: var(--accent); }
+@media (max-width: 640px) {
+  .real-arm.with-shot { grid-template-columns: 1fr; }
+  ul.arm-status li { grid-template-columns: 20px minmax(0, 1fr); }
+  ul.arm-status time { grid-column: 2; }
+}
 
 /* --- anatomy of a lesson --- */
 ol.anatomy { list-style: none; padding: 0; margin: 18px 0;
@@ -1092,6 +1143,26 @@ MARK = (
     '</g><circle class="mark-dot" cx="128.5" cy="254" r="18.5"/></svg>')
 
 
+def favicon_svg():
+    """
+    The tab icon: MARK alone, in a square around its strokes, with its
+    dot dark on a light tab strip and light on a dark one. The query is
+    the SVG's own style, so it needs no script.
+    """
+    head = '<svg viewBox="0 0 260 290" aria-hidden="true">'
+    if not MARK.startswith(head):
+        raise SystemExit('favicon_svg: MARK no longer starts with ' + head)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 0 276 276">'
+            '<style>.mark-dot { fill: #1c2230; } @media (prefers-color-scheme: dark) '
+            '{ .mark-dot { fill: #e8ecf4; } }</style>' + MARK[len(head):] + '\n')
+
+
+#: The icon an iPhone puts on its home screen (and Safari beside a
+#: bookmark): MARK on the paper colour, 180 x 180, drawn from
+#: favicon_svg() in headless Chrome. Copied to the site's root.
+TOUCH_ICON = pathlib.Path('course') / 'media' / 'icons' / 'apple-touch-icon.png'
+
+
 def _hatch(x0, x1, y, step=12, depth=9):
     """Ground hatching under a line, the way a drawing shows a fixed surface."""
     return ''.join(f'M{x},{y} l-{depth},{depth} ' for x in range(x0, x1 + 1, step))
@@ -1156,10 +1227,11 @@ PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">{robots}
 <meta name="color-scheme" content="light dark">
-<title>{title} — 3VN Robotics</title>
+<title>{title} — 3VN Robotics</title>{head_meta}
+<link rel="icon" href="{root}favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{root}apple-touch-icon.png">
 <style>{style}</style>
 <script src="{theme_js}"></script>
 <script src="{script}" defer></script>
@@ -3534,8 +3606,13 @@ def how_it_works(short=False):
             f'<ol class="anatomy">{tiles}</ol>{render(HOW_IT_WORKS)}')
 
 
-def index_html(stages, meta, counts, vocab):
-    """Render the course's front page: what it is, and how far it has got."""
+def index_html(stages, meta, counts, vocab, sim=None, media=()):
+    """
+    Render the course's front page: the way in, the arm to try, where the
+    real arm stands, and how far the course has got. `sim`: the lab's
+    block, if there is a lab; `media`: the HOME_MEDIA keys whose files
+    exist (docs/homepage.md).
+    """
     robot = meta['robot']
     tracks = [st for st in stages if is_track(st)]
     stages = [st for st in stages if not is_track(st)]
@@ -3545,14 +3622,29 @@ def index_html(stages, meta, counts, vocab):
     paid = [st for st in stages if st.get('price') != 'free']
     cost = (f"${sum(int(st['price'].strip('$')) for st in paid)}" if paid else '$0')
     ready, total = counts
+    first = f'stage-{stages[0]["id"]}.html' if stages else 'index.html'
 
-    parts = [f'<section class="hero split">{robot_art(robot, "robot.html")}'
+    parts = ['<section class="hero home">'
              f'<div class="eyebrow">{esc(meta["title"])} &middot; on the '
              f'{esc(robot["name"])}</div>'
-             f'<h1>{esc(meta["tagline"])}</h1>'
-             f'<p class="lede">{inline(meta["summary"])}</p></section>',
-             f'<p>{inline(robot["summary"])} <a href="robot.html">About the '
-             f'{esc(robot["name"])} &rarr;</a></p>']
+             '<h1>Bring a real arm to life, with software you build</h1>'
+             '<p class="lede">For engineers who want to work on robots. The arm\'s parts '
+             'and 3D design are open, made by others; everything that makes it act is '
+             'built here: its description, checked and completed, the driver for its '
+             'servos, ROS 2 control, simulation, tests, perception and robot learning. It '
+             'costs about $130 in parts, and it starts in your browser: you need no '
+             'hardware to begin.</p>'
+             '<p class="cta"><a class="button" href="#try">Try the arm now &rarr;</a>'
+             f'<a href="{first}">Start with stage 1</a></p>'
+             '</section>',
+             course_card(meta, stages, counts, base='', sim=sim, facts=False,
+                         go=[(first, 'Start with stage 1 &rarr;'),
+                             ('lab.html', 'Open the full lab'),
+                             ('robot.html', f'About the {esc(robot["name"])}')]),
+             real_arm_html(robot, media, prefix='../')]
+    parts.append(f'<p>{inline(meta["summary"])}</p>')
+    parts.append(f'<p>{inline(robot["summary"])} <a href="robot.html">About the '
+                 f'{esc(robot["name"])} &rarr;</a></p>')
 
     stats = [
         f'<div class="stat"><b>{len(lessons)}</b><span>lessons</span></div>',
@@ -3577,8 +3669,8 @@ def index_html(stages, meta, counts, vocab):
                  f'they teach is here, their steps on the {esc(robot["name"])} '
                  f'are not written yet.')
     parts.append(note + '</div>')
-    # No simulation here: the home page's course card has one, and every
-    # lesson and stage page carries its own. The Lab is in the course map.
+    # The simulation is in the course card above; every lesson and stage
+    # page carries its own, and the Lab is in the course map.
     parts.append(how_it_works())
     parts.append('<h2>The course</h2>')
     parts.append(ladder_html(stages))
@@ -3718,21 +3810,20 @@ def privacy_page():
     ])
 
 
-def home_html(meta, view, counts, sim=None):
+def course_card(meta, view, counts, base, go, sim=None, facts=True):
     """
-    The site's front page: 3VN Robotics, and the courses it offers.
-
-    One course for now, and its card is the course itself in one look:
-    a small drawing, the facts, the arm in the simulation with a button
-    per stage, then the way in. Short on words, because the arm shows
-    what the course does. The card says how much is written -- counted,
-    not claimed.
+    One course in one look: a small drawing, the facts, and the way in.
+    With `sim` (the course's own front page) the arm in the simulation sits
+    under them, with a button per stage, and the card is #try. `base` is
+    the course's folder as seen from the page ('' inside it); `go` is the
+    (href, label) links at the foot, inside the folder, the first a button.
+    The facts are counted, not claimed.
     """
     robot = meta['robot']
     ready, total = counts
     path = [st for st in view if not is_track(st)]
     minutes = sum(st['minutes'] for st in path)
-    course = f'{meta["id"]}/index.html'
+    course = f'{base}index.html'
     paid = [st for st in path if st.get('price') != 'free']
     price = ('Free for now' if not paid else
              f'{sum(st.get("price") == "free" for st in path)} stages free, '
@@ -3741,41 +3832,219 @@ def home_html(meta, view, counts, sim=None):
                f'<span style="width:{round(100 * ready / total) if total else 0}%">'
                f'</span></div>' if ready < total else '')
     so_far = f', {ready} written so far' if ready < total else ''
-    if sim:
-        lab = f'<div class="course-lab">{sim}</div>'
-    else:
-        stage_list = ''.join(
-            f'<li><a href="{meta["id"]}/stage-{st["id"]}.html">{stage_name(st)}: '
-            f'{esc(st["title"])}</a></li>' for st in path)
-        lab = (f'<div class="course-lab"><ol>{stage_list}</ol>'
-               + build_lab.lab_callout(f'{meta["id"]}/lab.html',
-                                       len(build_lab.lab_lessons(view)), esc(robot['name']))
-               + '</div>')
+    lab = f'<div class="course-lab">{sim}</div>' if sim else ''
+    stated = (f'<div class="stage-facts expect">{total} lessons in {len(path)} stages, '
+              f'{hours(minutes)}{so_far}.</div>{written}' if facts else '')
+    button = ' class="button"'
+    links = ''.join(f'<a{button if n == 0 else ""} href="{base}{href}">{label}</a>'
+                    for n, (href, label) in enumerate(go))
+    card_id = ' id="try"' if sim else ''
+    return (f'<article class="robot course-card{" with-lab" if sim else ""}"{card_id}>'
+            f'<div class="course-head">{robot_art(robot, course)}<div class="body">'
+            f'<div class="eyebrow">On the {esc(robot["name"])} &middot; '
+            f'{esc(robot["kind"])}</div>'
+            f'<h2><a href="{course}">{esc(meta["title"])}</a></h2>'
+            f'<span class="price">{esc(price)}</span>{stated}</div></div>'
+            f'{lab}<p class="go">{links}</p></article>')
+
+
+def home_html(meta, view, counts):
+    """
+    The site's front page: what 3VN Robotics is, for whom, and where to click.
+
+    For learners (docs/homepage.md). A hero, then a card per course -- one
+    today -- each leading to the course's own front page, where the arm,
+    the real arm's status and the stages are. Then the seasons the courses
+    grow in, and the code, the roadmap and the reference.
+    """
+    robot = meta['robot']
+    base = f'{meta["id"]}/'
     parts = [
-        '<section class="hero">'
-        '<div class="eyebrow">3VN Robotics</div>'
-        '<h1>Robot software, taught the way software is built</h1>'
-        '<p class="lede">For software engineers who want to work on robots. '
-        'It starts in simulation, so you need no hardware to begin.</p>'
+        '<section class="hero home">'
+        '<div class="eyebrow">3VN Robotics &middot; courses in robotics software '
+        'engineering</div>'
+        '<h1>The software that brings a robot to life</h1>'
+        '<p class="lede">For engineers who want to work on robots. Each course takes an '
+        'open robot, its parts and 3D design already made by others, and builds '
+        'everything that makes it act: its description, the drivers for its hardware, '
+        'control, simulation, tests, perception and learning. It starts in a simulation '
+        'in your browser, with no hardware, and is checked on a real robot, with what '
+        'works and what does not written down.</p>'
+        f'<p class="cta"><a class="button" href="#courses">See the courses &rarr;</a>'
+        '<a href="roadmap.html">The roadmap</a></p>'
         '</section>',
-        '<article class="robot course-card">'
-        f'<div class="course-head">{robot_art(robot, course)}<div class="body">'
-        f'<div class="eyebrow">On the {esc(robot["name"])} &middot; '
-        f'{esc(robot["kind"])}</div>'
-        f'<h2><a href="{course}">{esc(meta["title"])}</a></h2>'
-        f'<span class="price">{esc(price)}</span>'
-        f'<div class="stage-facts expect">{total} lessons in {len(path)} stages, '
-        f'{hours(minutes)}{so_far}.</div>{written}</div></div>',
-        lab,
-        f'<p class="go"><a class="button" href="{course}">Start the course '
-        f'&rarr;</a><a href="{meta["id"]}/lab.html">Open the full lab</a>'
-        f'<a href="{meta["id"]}/robot.html">About the {esc(robot["name"])}</a></p>'
-        '</article>',
-        how_it_works(short=True),
-        '<p class="more"><a href="reference.html">The project\'s reference '
-        'documentation &rarr;</a></p>',
+        '<h2 id="courses">Courses</h2>',
+        course_card(meta, view, counts, base,
+                    go=[('index.html', 'Open the course &rarr;'),
+                        ('index.html#try', 'Try the arm in your browser'),
+                        ('index.html#real-arm', f'The real {esc(robot["name"])}, dated')]),
+        seasons_html(),
+        in_the_open_html(),
     ]
     return '\n'.join(parts)
+
+
+#: The front page's pictures of the real arm, in course/media/home/ and
+#: served from media/home/. Each is optional: the page shows what is there
+#: and says nothing of what is not.
+HOME_MEDIA = {'photo': 'home/arm-bench.webp', 'clip': 'home/arm-moving.mp4'}
+
+#: Where the site is served. Every link on it stays relative; this is
+#: only for what has to be a whole address: a link preview's og:url and
+#: og:image, and the front page's canonical address. Moving the site
+#: means changing it here.
+SITE_URL = 'https://3vnsystems.com/robotics/'
+
+#: The picture a link to the front page shows when it is shared
+#: (og:image), in course/media/home/ and served from media/home/. 1200 x
+#: 630, the shape the apps crop to. PNG or JPEG, not WebP: not every app
+#: that draws a link preview reads WebP. Until there is a photo of the
+#: real arm it is a card, the 3VN mark and the site's line (PNG, for its
+#: flat colour); never a stand-in for the arm.
+LINK_PREVIEW = {
+    'file': 'home/link-preview.png', 'width': 1200, 'height': 630,
+    'alt': 'The 3VN mark beside the words 3VN Robotics: the software that brings a robot '
+           'to life.'}
+
+#: What a search result or a shared link says of the front page.
+HOME_HEAD = (
+    '<meta name="description" content="Courses in robotics software engineering: take an '
+    'open robot and build everything that makes it act, from its description and drivers '
+    'to control, simulation, tests and learning. Starts in your browser with no hardware. '
+    'From 3VN Robotics.">\n'
+    f'<link rel="canonical" href="{SITE_URL}">\n'
+    '<meta property="og:title" content="3VN Robotics: the software that brings a robot '
+    'to life">\n'
+    '<meta property="og:description" content="Courses that start in your browser and are '
+    'checked on a real robot. First: Robotics Software Engineering, on the SO-101 '
+    'arm.">\n'
+    '<meta property="og:type" content="website">\n'
+    '<meta property="og:site_name" content="3VN Robotics">\n'
+    f'<meta property="og:url" content="{SITE_URL}">')
+
+
+def link_preview_head():
+    """The front page's og:image, at its whole address, and the card to show it."""
+    return (f'<meta property="og:image" content="{SITE_URL}{MEDIA_URL}{LINK_PREVIEW["file"]}">\n'
+            f'<meta property="og:image:width" content="{LINK_PREVIEW["width"]}">\n'
+            f'<meta property="og:image:height" content="{LINK_PREVIEW["height"]}">\n'
+            f'<meta property="og:image:alt" content="{esc(LINK_PREVIEW["alt"])}">\n'
+            '<meta name="twitter:card" content="summary_large_image">')
+
+
+#: The site's robots.txt. Crawlers read it only where the site is served
+#: at the root of a domain: under 3vnsystems.com/robotics/ they read the
+#: domain's own (3vnsystems-homepage). It disallows only api/, the
+#: learner service, which has nothing to find. The unlisted pages are not
+#: disallowed: each says noindex itself, and a crawler must fetch a page
+#: to read that.
+ROBOTS_TXT = """\
+# 3VN Robotics. The front page, the course and its lab are open to search
+# engines. Every other page says noindex itself, so none is disallowed
+# here: a crawler has to fetch a page to read its noindex.
+User-agent: *
+Disallow: /api/
+"""
+
+#: Where the real arm stands, newest first: (date, done, what, page). The
+#: front page shows it as written, so each line is a fact with its date,
+#: and changing it is one line here. done: True works, False not yet.
+ARM_STATUS = [
+    ('2026-12-16', True, 'Wrist camera fitted, its lens and its place on the arm measured',
+     'so101.html'),
+    ('2026-12-13', False, 'Pick and place with a trained policy (ACT): it touched the block, '
+     'and picked it in 0 of 6 runs', 'so101.html'),
+    ('2026-12-12', True, 'Moves through ROS 2 on the real arm, holding its pose under torque',
+     'so101.html'),
+    ('2026-12-08', True, 'Calibrated, and driven from a laptop over USB', 'so101.html'),
+]
+
+#: The course's seasons: (name, robot, line, state, page or None). When
+#: Season 2 opens, its state becomes 'now' and the front page shows it as
+#: Season 1 is shown today (docs/homepage.md).
+SEASONS = [
+    ('Season 1', 'The SO-101 on a laptop',
+     'One arm, five joints and a jaw. Everything from a dev container to a trained policy.',
+     'now', 'so101.html'),
+    ('Season 2', 'The XLeRobot, part by part',
+     'The same arm on a mobile base, grown one part at a time. A Jetson as a bonus.',
+     'planned', 'xlerobot.html'),
+    ('Season 3', 'More than one robot',
+     'A fleet, perhaps. Open until Season 2 says what it needs.', 'open', None),
+]
+
+
+def real_arm_html(robot, media, prefix=''):
+    """
+    The real arm: a photo or a clip if there is one, and where it stands,
+    dated. The page claims what ARM_STATUS records, and no more. `prefix`
+    leads from the page to the site's root, where media/home/ is.
+    """
+    name = esc(robot['name'])
+    media_url = prefix + MEDIA_URL
+    shot = ''
+    if 'clip' in media:
+        poster = f' poster="{media_url}{HOME_MEDIA["photo"]}"' if 'photo' in media else ''
+        shot = (f'<figure class="arm-shot"><video controls muted playsinline preload="none"'
+                f'{poster} src="{media_url}{HOME_MEDIA["clip"]}"></video>'
+                f'<figcaption>The {name} on the bench, driven by the same code as the '
+                'simulation.</figcaption></figure>')
+    elif 'photo' in media:
+        shot = (f'<figure class="arm-shot"><img src="{media_url}{HOME_MEDIA["photo"]}" '
+                f'alt="The {name} arm on a workbench, clamped to the table, with a small '
+                'camera on its wrist" loading="lazy" width="800" height="600">'
+                f'<figcaption>The {name} on the bench.</figcaption></figure>')
+    rows = ''.join(
+        f'<li class="{"ok" if done else "no"}"><span class="mark" aria-hidden="true">'
+        f'{"&#10003;" if done else "&#10007;"}</span><span class="vh">'
+        f'{"Works" if done else "Not yet"}: </span><a href="{page}">{esc(what)}</a>'
+        f'<time datetime="{day}">{day}</time></li>'
+        for day, done, what, page in ARM_STATUS)
+    return (f'<section class="real-arm{" with-shot" if shot else ""}" id="real-arm">'
+            f'<h2>On a real arm, too</h2>{shot}'
+            f'<div class="status"><p>The course is taught in simulation and checked on a '
+            f'real {name}. What works on it, and what does not yet:</p>'
+            f'<ul class="arm-status">{rows}</ul>'
+            '<p class="pick">Updated as it happens. The failures stay listed.</p></div>'
+            '</section>')
+
+
+def seasons_html():
+    """The seasons, side by side: one now, one planned, one open."""
+    def title(robot, page):
+        return f'<a href="{page}">{esc(robot)}</a>' if page else esc(robot)
+    cards = ''.join(
+        f'<li class="{state}"><div class="eyebrow">{esc(season)} &middot; {state}</div>'
+        f'<b>{title(robot, page)}</b><span>{esc(line)}</span></li>'
+        for season, robot, line, state, page in SEASONS)
+    return f'<h2>One course, grown in seasons</h2><ol class="seasons">{cards}</ol>'
+
+
+#: The repository every page is generated from. Public, Apache-2.0.
+REPO_URL = 'https://github.com/narsi97/3vn-robotics'
+
+
+def in_the_open_html():
+    """
+    The proof that is not a picture: the code, the plan, and the reasons,
+    each one click away. The front page is for learners; the page for
+    businesses is linked from the reference, not from here.
+    """
+    tiles = [
+        (REPO_URL, 'The code', 'Apache 2.0',
+         'Every lesson, the lab and the arm\'s own drivers, in one public repository. '
+         'This page is generated from it.'),
+        ('roadmap.html', 'The roadmap', 'where it stands',
+         'What is done, what is in progress on the real arm, and what comes next.'),
+        ('reference.html', 'The reference', 'and the decisions',
+         'How the system is built, and why: the architecture, the tests, and each '
+         'decision written down as it was made.'),
+    ]
+    cards = ''.join(
+        f'<a class="tile" href="{href}"><div class="eyebrow">{esc(tag)}</div>'
+        f'<b>{esc(name)}</b><span>{esc(line)}</span></a>'
+        for href, name, tag, line in tiles)
+    return f'<h2>Built in the open</h2><div class="tiles">{cards}</div>'
 
 
 # ------------------------------------------------------------------ build
@@ -3844,10 +4113,14 @@ def build(root, out, stages, meta, tags):
     stamp = f'v{version} · {commit or "no commit"} · built {datetime.date.today().isoformat()}'
 
     def page(title, body, home='index.html', tabs='', side='', label='', toc='',
-             body_class='', extra_style='', module='', head_extra='', family=''):
+             body_class='', extra_style='', module='', head_extra='', family='',
+             listed=False, head_meta=''):
         # A page with a side map is framed: map, page, and -- when the page
         # is long enough to have one -- its outline. Without one (the front
-        # page) it is the page alone, at reading width.
+        # page) it is the page alone, at reading width. Only a `listed` page
+        # (the front page, the course, the lab) goes without noindex.
+        # `head_meta` goes right after the title, ahead of the style, for
+        # link-preview fetchers that read only the start of a page.
         toggle = menu = wide = ''
         if side:
             body = (f'<div class="frame{" has-toc" if toc else ""}">'
@@ -3866,6 +4139,9 @@ def build(root, out, stages, meta, tags):
         theme_js = home[:-len('index.html')] + 'theme.js'
         root = home[:-len('index.html')]
         return PAGE.format(root=root, account_js=root + 'account.js',
+                           robots='' if listed else
+                           '\n<meta name="robots" content="noindex, nofollow">',
+                           head_meta=f'\n{head_meta}' if head_meta else '',
                            title=esc(title), style=STYLE + extra_style, meta=stamp,
                            body=body, home=home, mark=MARK, tabs=tabs,
                            toggle=toggle, menu=menu, wide=wide, script=script,
@@ -3921,7 +4197,8 @@ def build(root, out, stages, meta, tags):
     def fwrite(name, title, body, **extra):
         # Topic pages sit in tags/<slug>/ inside the course's folder. Doc
         # links are pointed up at the shared docs first, then the whole
-        # page is re-rooted for its depth.
+        # page is re-rooted for its depth. Every page in the course's
+        # folder is listed.
         prefix = '../' * name.count('/')
         body, toc = outline(body)
         html = page(f'{title} · {meta["title"]}',
@@ -3930,7 +4207,7 @@ def build(root, out, stages, meta, tags):
                     tabs=rebase(tabs_html('course', 'index.html', '../reference.html',
                                           'lab.html'), prefix),
                     side=rebase(course_nav(meta, view, name, counts), prefix),
-                    label='Course map', toc=toc, **extra)
+                    label='Course map', toc=toc, listed=True, **extra)
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(html)
@@ -3943,7 +4220,7 @@ def build(root, out, stages, meta, tags):
         return page(title, relink_docs(body, doc_pages), home='../index.html',
                     tabs=tabs_html('lab', 'index.html', '../reference.html', 'lab.html'),
                     body_class=body_class, extra_style=extra_style, module=module,
-                    head_extra=head_extra)
+                    head_extra=head_extra, listed=True)
     lab_inline = lambda t: relink_docs(inline(t), doc_pages)  # noqa: E731
     lab_render = lambda t: relink_docs(rewrite_links(render(t)), doc_pages)  # noqa: E731
     summary, lab_model = build_lab.build_lab(root, folder, view, meta, lab_page, esc,
@@ -4026,7 +4303,12 @@ def build(root, out, stages, meta, tags):
         for name, title, body in build_assembly.pages(assembly, lambda t: relink_docs(inline(t), doc_pages)):
             fwrite(name, title, body, extra_style=build_assembly.STYLE, family='physical')
     fwrite('robot.html', meta['robot']['name'], robot_page(meta, view, counts))
-    fwrite('index.html', 'The course', index_html(view, meta, counts, vocab))
+    # The course's own front page has the arm and the real arm's status;
+    # its pictures sit at the site's root, in media/home/.
+    home_media = {key for key, name in HOME_MEDIA.items() if (root / MEDIA_DIR / name).is_file()}
+    fwrite('index.html', 'The course',
+           index_html(view, meta, counts, vocab, sim=front('lab.html', '', compact=True),
+                      media=home_media), **sim_page)
 
 
     # Old addresses keep working. The course was once one copy per robot
@@ -4048,14 +4330,19 @@ def build(root, out, stages, meta, tags):
         redirect(out / name, f'{up}{meta["id"]}/{target}')
 
     # PAGE already appends " — 3VN Robotics" to every title.
-    home_sim = ({'module': f'{meta["id"]}/lab/lab.js?v={lab_model["version"]}',
-                 'extra_style': build_lab.LAB_STYLE,
-                 'head_extra': build_lab.INLINE_NOSCRIPT_STYLE} if lab_model else {})
-    shared('index.html', 'Courses',
-           home_html(meta, view, counts,
-                     front(f'{meta["id"]}/lab.html', f'{meta["id"]}/', compact=True)),
-           side='', active='course', **home_sim)
-    (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
+    preview = (root / MEDIA_DIR / LINK_PREVIEW['file']).is_file()
+    for name in ([HOME_MEDIA[key] for key in sorted(home_media)]
+                 + ([LINK_PREVIEW['file']] if preview else [])):
+        target = out / MEDIA_URL / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / MEDIA_DIR / name, target)
+    shared('index.html', 'Courses in robotics software engineering', home_html(meta, view, counts),
+           side='', active='course', listed=True,
+           head_meta='\n'.join(filter(None, [HOME_HEAD, link_preview_head() if preview else ''])))
+    (out / 'robots.txt').write_text(ROBOTS_TXT)
+    (out / 'favicon.svg').write_text(favicon_svg())
+    if (root / TOUCH_ICON).is_file():
+        shutil.copyfile(root / TOUCH_ICON, out / 'apple-touch-icon.png')
     (out / 'nav.js').write_text(NAV_JS)
     (out / 'theme.js').write_text(THEME_JS)
     (out / 'account.js').write_text(ACCOUNT_JS)
