@@ -3627,11 +3627,13 @@ def index_html(stages, meta, counts, vocab, sim=None, media=()):
     parts = ['<section class="hero home">'
              f'<div class="eyebrow">{esc(meta["title"])} &middot; on the '
              f'{esc(robot["name"])}</div>'
-             '<h1>Take a real arm from its design to the code that drives it</h1>'
-             '<p class="lede">For engineers who want to work on robots: the 3D design and '
-             'the physical model, ROS 2 and simulation, tests, the hardware, and robot '
-             'learning, all on one open arm that costs about $130 in parts. It starts in '
-             'your browser: you need no hardware to begin.</p>'
+             '<h1>Bring a real arm to life, with software you build</h1>'
+             '<p class="lede">For engineers who want to work on robots. The arm\'s parts '
+             'and 3D design are open, made by others; everything that makes it act is '
+             'built here: its description, checked and completed, the driver for its '
+             'servos, ROS 2 control, simulation, tests, perception and robot learning. It '
+             'costs about $130 in parts, and it starts in your browser: you need no '
+             'hardware to begin.</p>'
              '<p class="cta"><a class="button" href="#try">Try the arm now &rarr;</a>'
              f'<a href="{first}">Start with stage 1</a></p>'
              '</section>',
@@ -3859,14 +3861,15 @@ def home_html(meta, view, counts):
     base = f'{meta["id"]}/'
     parts = [
         '<section class="hero home">'
-        '<div class="eyebrow">3VN Robotics &middot; courses in robotics engineering</div>'
-        '<h1>Build a robot from scratch: its design, its model, and the code that '
-        'drives it</h1>'
-        '<p class="lede">For engineers who want to work on robots. Each course takes one '
-        'open robot through the whole flow: the 3D design and the physical model, the '
-        'hardware, and the software that drives it, tests it and teaches it. It starts in '
-        'a simulation in your browser, with no hardware, and is checked on a real robot, '
-        'with what works and what does not written down.</p>'
+        '<div class="eyebrow">3VN Robotics &middot; courses in robotics software '
+        'engineering</div>'
+        '<h1>The software that brings a robot to life</h1>'
+        '<p class="lede">For engineers who want to work on robots. Each course takes an '
+        'open robot, its parts and 3D design already made by others, and builds '
+        'everything that makes it act: its description, the drivers for its hardware, '
+        'control, simulation, tests, perception and learning. It starts in a simulation '
+        'in your browser, with no hardware, and is checked on a real robot, with what '
+        'works and what does not written down.</p>'
         f'<p class="cta"><a class="button" href="#courses">See the courses &rarr;</a>'
         '<a href="roadmap.html">The roadmap</a></p>'
         '</section>',
@@ -3900,17 +3903,18 @@ SITE_URL = 'https://3vnsystems.com/robotics/'
 #: flat colour); never a stand-in for the arm.
 LINK_PREVIEW = {
     'file': 'home/link-preview.png', 'width': 1200, 'height': 630,
-    'alt': 'The 3VN mark beside the words 3VN Robotics: build a robot from scratch, its '
-           'design, its model and the code that drives it.'}
+    'alt': 'The 3VN mark beside the words 3VN Robotics: the software that brings a robot '
+           'to life.'}
 
 #: What a search result or a shared link says of the front page.
 HOME_HEAD = (
-    '<meta name="description" content="Courses in robotics engineering: take an open '
-    'robot from its 3D design and physical model, through the hardware, to the code that '
-    'drives it. Starts in your browser with no hardware. From 3VN Robotics.">\n'
+    '<meta name="description" content="Courses in robotics software engineering: take an '
+    'open robot and build everything that makes it act, from its description and drivers '
+    'to control, simulation, tests and learning. Starts in your browser with no hardware. '
+    'From 3VN Robotics.">\n'
     f'<link rel="canonical" href="{SITE_URL}">\n'
-    '<meta property="og:title" content="3VN Robotics: build a robot from scratch, its '
-    'design, its model and the code that drives it">\n'
+    '<meta property="og:title" content="3VN Robotics: the software that brings a robot '
+    'to life">\n'
     '<meta property="og:description" content="Courses that start in your browser and are '
     'checked on a real robot. First: Robotics Software Engineering, on the SO-101 '
     'arm.">\n'
@@ -4332,7 +4336,7 @@ def build(root, out, stages, meta, tags):
         target = out / MEDIA_URL / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / MEDIA_DIR / name, target)
-    shared('index.html', 'Courses in robotics engineering', home_html(meta, view, counts),
+    shared('index.html', 'Courses in robotics software engineering', home_html(meta, view, counts),
            side='', active='course', listed=True,
            head_meta='\n'.join(filter(None, [HOME_HEAD, link_preview_head() if preview else ''])))
     (out / 'robots.txt').write_text(ROBOTS_TXT)
