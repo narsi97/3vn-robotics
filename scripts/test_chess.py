@@ -1,0 +1,544 @@
+#!/usr/bin/env python3
+# Copyright 2026 3VN Systems
+# SPDX-License-Identifier: Apache-2.0
+"""
+The scripted chess mover (chess_board.py, chess_mover.py), offline: no
+arm, no camera, nothing written to datasets/.
+
+    .venv-host/bin/python -I scripts/test_chess.py
+    VERBOSE=1 .venv-host/bin/python -I scripts/test_chess.py   prints what the mover says
+
+* the board: squares from a board pose and which side white sits on; a
+  picture of the board drawn from a known camera, found by camera_host's
+  finder and solved back to the board within a millimetre, shots whose
+  corners were numbered from different corners agreeing, the colours
+  saying whether a1 came out dark;
+* the position: captures, castling, en passant, promotion, and what is
+  refused;
+* reach and planning, on the profile's own kinematics: grips straight
+  down near the arm, leaning farther out, refused out of reach; the
+  piece put down on the square's centre; the arm resting over the board,
+  a refused square, a neighbour in the jaws' way, all refused;
+* a whole move on scripts/fake_arm.py's simulated bus (as
+  test_gain_test.py drives it), the jaw stopped by a piece between the
+  jaws, from the folded rest back to it.
+"""
+
+import math
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+import cv2
+import numpy as np
+import yaml
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import chess_board as cb  # noqa: E402
+import chess_mover as cm  # noqa: E402
+import fake_arm as fa  # noqa: E402
+import pick_place as pp  # noqa: E402
+import servo_ids as si  # noqa: E402
+import so101_bus as sb  # noqa: E402
+import test_gain_test as tg  # noqa: E402  (Clock and Link over a FakeArm)
+import wrist_camera as wc  # noqa: E402
+
+VERBOSE = bool(os.environ.get('VERBOSE'))
+
+#: A small set for 1 inch squares, as a test's own numbers (not the user's).
+PIECES = {
+    'what': 'a test set', 'provenance': 'assumed', 'board_thickness_mm': 12,
+    'pieces': {
+        'pawn': {'height_mm': 26, 'base_mm': 16, 'body_mm': 11, 'grip_height_mm': 21, 'grip_width_mm': 9},
+        'rook': {'height_mm': 30, 'base_mm': 17, 'body_mm': 13, 'grip_height_mm': 22, 'grip_width_mm': 12},
+        'knight': {'height_mm': 35, 'base_mm': 17, 'body_mm': 13, 'grip_height_mm': 22, 'grip_width_mm': 11},
+        'bishop': {'height_mm': 40, 'base_mm': 17, 'body_mm': 12, 'grip_height_mm': 24, 'grip_width_mm': 10},
+        'queen': {'height_mm': 46, 'base_mm': 18, 'body_mm': 12, 'grip_height_mm': 28, 'grip_width_mm': 10},
+        'king': {'height_mm': 50, 'base_mm': 18, 'body_mm': 12, 'grip_height_mm': 30, 'grip_width_mm': 11},
+    }}
+#: The board in front of the arm, its middle 215 mm out from the pan axis, rank 1 nearest.
+BOARD_AT = '215,0,0'
+#: The arm folded at its rest (2026-12-17) turned 69 deg to the side, away from the board.
+PAN_ASIDE = 1.2
+#: The 12-17 rest's counts, the pan turned aside: what the servos read there.
+REST_COUNTS = {1: 2032 + int(round(PAN_ASIDE / fa.RAD_PER_COUNT)), 2: 897, 3: 3060, 4: 2935,
+               5: 2136, 6: 2085}
+
+
+def pieces():
+    out = yaml.safe_load(yaml.safe_dump(PIECES))
+    for p in out['pieces'].values():
+        p.setdefault('base_height_mm', cb.BASE_HEIGHT_MM)
+    return out
+
+
+_PLANNER = None
+
+
+def planner():
+    """One offline planner for every test (about 3 s to build: the mount's mesh)."""
+    global _PLANNER
+    if _PLANNER is None:
+        _PLANNER = cm.Planner()
+    return _PLANNER
+
+
+def quiet(test):
+    said = []
+
+    def keep(text=''):
+        said.append(text)
+        if VERBOSE:
+            print(text, flush=True)
+    for target in (cm, pp, sb):
+        patcher = mock.patch.object(target, 'say', keep)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+    return said
+
+
+def rest(pan=PAN_ASIDE):
+    return dict(cm.REST, shoulder_pan=pan)
+
+
+# ------------------------------------------------------------ a picture of the board
+
+K = np.array([[600.0, 0, 320], [0, 600.0, 240], [0, 0, 1]])
+D = np.zeros(5)
+
+
+def look_at(eye, target, up=(1.0, 0.0, 0.0)):
+    """A camera at `eye` looking at `target`, OpenCV's axes (z out, y down the picture), 4 x 4."""
+    z = np.asarray(target, float) - eye
+    z /= np.linalg.norm(z)
+    x = np.cross(z, up)
+    x /= np.linalg.norm(x)
+    y = np.cross(z, x)
+    m = np.eye(4)
+    m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, y, z, eye
+    return m
+
+
+def draw_board(camera_in_base, corner0, truth, light=205, dark=70, wood=60, inlay=215):
+    """
+    The user's board as the camera sees it: the wood border, the light
+    inlay strip, the 64 squares, a1 dark as `truth` (a Board) names them.
+    `corner0` is the board frame (the first inner corner, x along a row
+    of corners, y along a column) in the base frame. Returns a BGR picture.
+    """
+    s = cb.SQUARE
+    into = np.linalg.inv(camera_in_base) @ corner0
+
+    def poly(points):
+        pts = np.array([into[:3, :3] @ np.array([u, v, 0.0]) + into[:3, 3] for u, v in points])
+        px, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), K, D)
+        return np.round(px.reshape(-1, 2) * 16).astype(np.int32)
+
+    image = np.full((480, 640), 150, np.uint8)
+    lo, hi = -s, 7 * s
+    for grow, shade in ((cm.BORDER, wood), (0.2 * 0.0254, inlay)):
+        cv2.fillConvexPoly(image, poly([(lo - grow, lo - grow), (hi + grow, lo - grow),
+                                        (hi + grow, hi + grow), (lo - grow, hi + grow)]),
+                           shade, lineType=cv2.LINE_AA, shift=4)
+    for i in range(8):
+        for j in range(8):
+            u, v = lo + i * s, lo + j * s
+            middle = corner0[:3, :3] @ np.array([u + s / 2, v + s / 2, 0.0]) + corner0[:3, 3]
+            f, r, _ = truth.local(middle)
+            shade = dark if cb.dark(cb.square_name(round(f), round(r))) else light
+            cv2.fillConvexPoly(image, poly([(u, v), (u + s, v), (u + s, v + s), (u, v + s)]), shade,
+                               lineType=cv2.LINE_AA, shift=4)
+    noisy = image.astype(np.float32) + np.random.default_rng(3).normal(0, 2.0, image.shape)
+    return cv2.cvtColor(np.clip(noisy, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+
+def corner0_at(centre, turn_deg):
+    """The board frame with the board's middle at `centre` (base frame, m), turned about up."""
+    a = math.radians(turn_deg)
+    m = np.eye(4)
+    m[:3, 0] = (math.cos(a), math.sin(a), 0.0)
+    m[:3, 1] = (-math.sin(a), math.cos(a), 0.0)
+    m[:3, 2] = (0.0, 0.0, 1.0)
+    m[:3, 3] = np.asarray(centre, float) - 3 * cb.SQUARE * (m[:3, 0] + m[:3, 1])
+    return m
+
+
+class StubArm:
+    """wrist_camera.Arm's link_pose for shots whose 'q' is the gripper link's pose itself."""
+
+    @staticmethod
+    def link_pose(q):
+        return q
+
+
+# ------------------------------------------------------------ the board
+
+class Squares(unittest.TestCase):
+
+    def test_white_near_puts_rank_1_nearest_and_a_on_whites_left(self):
+        board = cb.orient(corner0_at((0.25, 0.0, 0.014), 0), 'near', (0.04, 0.0))
+        a1, h1, a8 = (board.centre_of(n) for n in ('a1', 'h1', 'a8'))
+        self.assertLess(a1[0], a8[0], 'rank 8 is farther from the arm than rank 1')
+        # White sits between the arm and the board, facing +x: its left is +y.
+        self.assertGreater(a1[1], h1[1])
+        self.assertAlmostEqual(np.linalg.norm(h1 - a1), 7 * cb.SQUARE, places=9)
+        self.assertAlmostEqual(a1[2], 0.014, places=9)
+
+    def test_each_side_and_each_numbering_of_the_corners_gives_the_same_squares(self):
+        centre = np.array((0.25, 0.03, 0.014))
+        want = None
+        for turn in (0, 90, 180, 270):
+            board = cb.orient(corner0_at(centre, turn), 'far', (0.04, 0.0))
+            got = np.array([board.centre_of(n) for n in cb.all_squares()])
+            if want is None:
+                want = got
+            np.testing.assert_allclose(got, want, atol=1e-9)
+        far = cb.orient(corner0_at(centre, 0), 'far', (0.04, 0.0))
+        left = cb.orient(corner0_at(centre, 0), 'left', (0.04, 0.0))
+        self.assertGreater(far.centre_of('a1')[0], far.centre_of('a8')[0])
+        self.assertGreater(left.centre_of('a1')[1], left.centre_of('a8')[1])
+
+    def test_a_point_maps_back_to_its_square_and_offset(self):
+        board = cb.orient(corner0_at((0.25, 0.0, 0.0), 30), 'near', (0.04, 0.0))
+        p = board.centre_of('e4') + 0.003 * board.file_axis - 0.002 * board.rank_axis
+        along_files, along_ranks = board.offset_mm('e4', p)
+        self.assertAlmostEqual(along_files, 3.0, places=6)
+        self.assertAlmostEqual(along_ranks, -2.0, places=6)
+        self.assertTrue(cb.dark('a1') and cb.dark('h8') and not cb.dark('h1'))
+
+    def test_a_board_record_round_trips(self):
+        board = cb.orient(corner0_at((0.25, 0.01, 0.012), 12), 'near', (0.04, 0.0))
+        again = cb.Board.from_record({'board': board.as_record()})
+        np.testing.assert_allclose(again.centre_of('g7'), board.centre_of('g7'), atol=1e-4)
+
+
+class Picture(unittest.TestCase):
+
+    def setUp(self):
+        self.centre = np.array((0.25, 0.02, 0.014))
+        self.corner0 = corner0_at(self.centre, 7)
+
+    def shot(self, eye, cam):
+        camera = look_at(np.asarray(eye, float), self.centre)
+        image = draw_board(camera, self.corner0, cb.orient(self.corner0, 'near', (0.04, 0.0)))
+        import camera_host  # noqa: PLC0415
+        corners = camera_host.find_corners(image, cb.PATTERN)
+        self.assertIsNotNone(corners, 'the finder did not find the drawn board')
+        # The gripper link's pose that puts the camera there, for the given link -> camera.
+        return image, {'q': camera @ np.linalg.inv(cam), 'corners': corners.reshape(-1, 2)}
+
+    def test_a_drawn_board_is_found_and_solved_within_a_millimetre(self):
+        cam = np.eye(4)
+        cam[:3, 3] = (0.01, -0.06, 0.02)
+        shots, images = [], []
+        for eye in ((0.20, 0.0, 0.33), (0.24, 0.06, 0.32), (0.18, -0.05, 0.30)):
+            image, shot = self.shot(eye, cam)
+            shots.append(shot)
+            images.append(image)
+        # One shot numbered from another corner: the finder may start anywhere.
+        perm = wc.orderings(cb.PATTERN)[2]
+        shots[1]['corners'] = shots[1]['corners'][perm]
+        board, mean, _, report = cm.board_from_shots(wc, StubArm(), cam, shots, K, D, 'near', (0.04, 0.0))
+        truth = cb.orient(self.corner0, 'near', (0.04, 0.0))
+        for n in ('a1', 'h1', 'e4', 'h8'):
+            err = np.linalg.norm(board.centre_of(n) - truth.centre_of(n)) * 1000
+            self.assertLess(err, 1.0, f'{n} {err:.2f} mm off')
+        self.assertLess(max(report['apart_mm']), 1.0)
+        self.assertLess(max(report['apart_deg']), 0.3)
+        dark, light = cm.colour_check(wc, images[0], shots[0]['q'] @ cam, board, K, D)
+        self.assertLess(dark, light - 50, 'a1 comes out dark when white sits where it does')
+        wrong = cb.orient(mean, 'left', (0.04, 0.0))
+        dark, light = cm.colour_check(wc, images[0], shots[0]['q'] @ cam, wrong, K, D)
+        self.assertGreater(dark, light, 'white said to sit a quarter round: a1 comes out light')
+
+    def test_a_click_on_a_piece_top_comes_back_as_its_offset(self):
+        board = cb.orient(self.corner0, 'near', (0.04, 0.0))
+        camera = look_at(np.array((0.22, 0.03, 0.30)), self.centre)
+        top = board.centre_of('e4', 0.026) + 0.004 * board.file_axis + 0.0015 * board.rank_axis
+        into = np.linalg.inv(camera)
+        px, _ = cv2.projectPoints((into[:3, :3] @ top + into[:3, 3]).reshape(1, 3), np.zeros(3),
+                                  np.zeros(3), K, D)
+        u, v = px.reshape(2)
+        at = cm.pixel_on_plane(u, v, K, D, camera, board.centre_of('e4', 0.026), board.up)
+        a, b = board.offset_mm('e4', at)
+        self.assertAlmostEqual(a, 4.0, places=3)
+        self.assertAlmostEqual(b, 1.5, places=3)
+
+
+# ------------------------------------------------------------ the position
+
+class Position(unittest.TestCase):
+
+    def test_fen_round_trips(self):
+        for fen in (cb.START, 'r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R', '8/8/8/3p4/4P3/8/8/8'):
+            self.assertEqual(cb.to_fen(cb.parse_fen(fen + ' w KQkq - 0 1')), fen)
+
+    def test_a_quiet_move_is_one_step(self):
+        out, after = cb.steps(cb.parse_fen(cb.START), 'e2e4')
+        self.assertEqual(out, [('e2', 'e4', 'P')])
+        self.assertEqual(after['e4'], 'P')
+        self.assertNotIn('e2', after)
+
+    def test_a_capture_takes_the_piece_off_first(self):
+        out, after = cb.steps(cb.parse_fen('8/8/8/3p4/4P3/8/8/8'), 'e4d5')
+        self.assertEqual(out, [('d5', cb.CAPTURED, 'p'), ('e4', 'd5', 'P')])
+        self.assertEqual(after, {'d5': 'P'})
+
+    def test_castling_is_the_kings_move_then_the_rooks(self):
+        position = cb.parse_fen('r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R')
+        out, after = cb.steps(position, 'e1g1')
+        self.assertEqual(out, [('e1', 'g1', 'K'), ('h1', 'f1', 'R')])
+        out, after = cb.steps(position, 'e8c8')
+        self.assertEqual(out, [('e8', 'c8', 'k'), ('a8', 'd8', 'r')])
+        self.assertEqual(after['d8'], 'r')
+
+    def test_en_passant_takes_the_pawn_beside(self):
+        out, after = cb.steps(cb.parse_fen('8/8/8/3pP3/8/8/8/8'), 'e5d6')
+        self.assertEqual(out, [('d5', cb.CAPTURED, 'p'), ('e5', 'd6', 'P')])
+        self.assertEqual(after, {'d6': 'P'})
+
+    def test_promotion_changes_the_piece_in_the_position(self):
+        _, after = cb.steps(cb.parse_fen('8/4P3/8/8/8/8/8/8'), 'e7e8q')
+        self.assertEqual(after, {'e8': 'Q'})
+
+    def test_what_is_refused(self):
+        start = cb.parse_fen(cb.START)
+        for move in ('e3e4', 'e1e2', 'e2', 'e2e2', 'z2e4', 'e2e4k'):
+            with self.assertRaises(ValueError, msg=move):
+                cb.steps(start, move)
+        with self.assertRaises(ValueError):
+            cb.parse_fen('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP')
+
+    def test_the_pieces_file_needs_every_size(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        bad = pieces()
+        del bad['pieces']['rook']['grip_width_mm']
+        (tmp / 'p.yaml').write_text(yaml.safe_dump(bad))
+        with self.assertRaises(ValueError):
+            cb.load_pieces(tmp / 'p.yaml')
+        good = pieces()
+        del good['pieces']['rook']['body_mm']
+        (tmp / 'p.yaml').write_text(yaml.safe_dump(good))
+        loaded = cb.load_pieces(tmp / 'p.yaml')
+        self.assertEqual(loaded['pieces']['rook']['body_mm'], loaded['pieces']['rook']['base_mm'])
+
+
+# ------------------------------------------------------------ reach and planning
+
+class Jaws(unittest.TestCase):
+
+    def test_the_jaws_touch_at_this_arms_zero_and_open_about_1_3_mm_a_degree(self):
+        arm = planner()
+        self.assertAlmostEqual(arm.jaws.gap(0.0), 0.0, delta=0.0005)
+        slope = (arm.jaws.gap(math.radians(20)) - arm.jaws.gap(math.radians(10))) / 10
+        self.assertAlmostEqual(slope * 1000, 1.27, delta=0.15)
+        for gap in (0.01, 0.02, 0.03):
+            self.assertAlmostEqual(arm.jaws.gap(arm.jaws.angle_for(gap)), gap, delta=0.0005)
+
+    def test_the_grip_point_is_half_the_width_from_the_fixed_jaw(self):
+        s = pieces()['pieces']['pawn']
+        x, _, z = cm.grip_offset(s, held=True)
+        self.assertAlmostEqual(x, -0.0045)
+        self.assertAlmostEqual(cm.grip_offset(s, held=False)[0], -0.0045 - cm.GAP_FIXED)
+        low = dict(s, grip_height_mm=12)
+        _, _, z_low = cm.grip_offset(low, held=False)
+        self.assertGreater(z_low, z, 'a low grip moves the grip point toward the fingertips')
+        self.assertAlmostEqual(0.012 - (cm.TIP_Z - z_low), cm.TIP_CLEAR)
+        with self.assertRaises(cm.kin.Unreachable):
+            cm.grip_offset(dict(s, grip_height_mm=6), held=False)
+
+
+class Reach(unittest.TestCase):
+
+    def setUp(self):
+        quiet(self)
+
+    def test_near_squares_straight_down_far_ones_lean_too_far_ones_refused(self):
+        arm = planner()
+        board = cm.board_at(BOARD_AT)
+        r = {n: cm.reach_square(arm, board, pieces(), n) for n in ('e2', 'd4', 'e8')}
+        self.assertEqual(r['e2']['high']['tilt_deg'], 0)
+        self.assertEqual(r['d4']['low']['tilt_deg'], 0)
+        self.assertIn('diagonal toward h8', r['d4']['low']['lines'])
+        self.assertGreater(r['e8']['high'].get('tilt_deg', 99), 0)
+        far = cm.board_at('420,0,0')
+        out = cm.reach_square(arm, far, pieces(), 'e8')
+        self.assertIn('refused', out['low'])
+
+
+class Plans(unittest.TestCase):
+
+    def setUp(self):
+        self.said = quiet(self)
+        self.arm = planner()
+        self.board = cm.board_at(BOARD_AT)
+
+    def plan(self, move, fen=cb.START, q0=None, reach=None):
+        return cm.plan_move(self.arm, self.board, pieces(), cb.parse_fen(fen), move,
+                            q0 or rest(), reach)
+
+    def test_e2e4_puts_the_pawn_on_the_centre_of_e4(self):
+        plan = self.plan('e2e4')
+        (step,) = plan['steps']
+        s = step['sizes']
+        self.assertEqual(step['pick']['tilt'], 0)
+        self.assertEqual(step['place']['tilt'], 0)
+        for key, square, held, extra in (('pick', 'e2', False, 0.0), ('place', 'e4', True, cm.DROP)):
+            pose = self.arm.pose(step[key]['pinch'])
+            grip = pose[:3, 3] + pose[:3, :3] @ np.array(cm.grip_offset(s, held))
+            want = self.board.centre_of(square, s['grip_height_mm'] / 1000 + extra)
+            self.assertLess(np.linalg.norm(grip - want), 0.001, f'{key}: the grip point is off {square}')
+        # Held, the pawn sits on the fixed jaw: where it is let go is where it was put.
+        pose = self.arm.pose(step['place']['pinch'])
+        piece = pose[:3, 3] + pose[:3, :3] @ np.array(cm.grip_offset(s, True))
+        along_files, along_ranks = self.board.offset_mm('e4', piece)
+        self.assertLess(math.hypot(along_files, along_ranks), 1.0)
+        self.assertGreaterEqual(step['clear_m'], cm.CLEAR_MIN)
+        self.assertEqual(plan['after'], cb.steps(cb.parse_fen(cb.START), 'e2e4')[1])
+
+    def test_a_knight_jumps_and_castling_is_two_steps(self):
+        self.assertEqual(len(self.plan('g1f3')['steps']), 1)
+        plan = self.plan('e1g1', 'r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R')
+        # The rook first: lifted over the king on g1 the arm would have to lean into it.
+        self.assertEqual([(p['from'], p['to']) for p in plan['steps']], [('h1', 'f1'), ('e1', 'g1')])
+
+    def test_a_capture_puts_the_piece_off_the_board_first(self):
+        plan = self.plan('e4d5', '8/8/8/3p4/4P3/8/8/8')
+        first, second = plan['steps']
+        self.assertEqual((first['from'], first['to']), ('d5', cb.CAPTURED))
+        point, _ = first['plane']
+        f, r, _ = self.board.local(point)
+        self.assertTrue(f < -0.5 or f > 7.5 or r < -0.5 or r > 7.5, 'the spot is off the board')
+        self.assertEqual((second['from'], second['to']), ('e4', 'd5'))
+
+    def test_resting_over_the_board_is_refused(self):
+        with self.assertRaisesRegex(sb.PlanError, 'turned to the side'):
+            self.plan('e2e4', q0=rest(pan=0.0))
+
+    def test_a_square_the_reach_map_refused_is_refused(self):
+        with self.assertRaisesRegex(sb.PlanError, 'reach check'):
+            self.plan('e2e4', reach={'refused': ['e4']})
+
+    def test_fat_neighbours_leave_the_jaws_no_room(self):
+        fat = pieces()
+        fat['pieces']['pawn'].update(base_mm=24, body_mm=24)
+        with self.assertRaises(sb.PlanError) as caught:
+            cm.plan_move(self.arm, self.board, fat, cb.parse_fen(cb.START), 'e2e4', rest())
+        self.assertIn('pawn on', str(caught.exception))
+
+
+# ------------------------------------------------------------ a move on the simulated bus
+
+class FakeRig:
+    """chess_mover.ChessArm on fake_arm.FakeArm, a clock that runs while the code waits."""
+
+    def __init__(self, test, positions=REST_COUNTS):
+        self.clock = tg.Clock()
+        self.fake = fa.FakeArm(positions=dict(positions), clock=self.clock.monotonic, log=lambda *_: None)
+        self.said = quiet(test)
+        self.answers = []
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_'))
+        test.addCleanup(shutil.rmtree, tmp, True)
+        for target, name, value in (
+                (sb, 'time', self.clock), (cm, 'time', self.clock),
+                (si, 'Link', lambda port: tg.Link(self.fake, self.clock)),
+                (sb, 'port_users', lambda port: []),
+                (sb, 'CALIBRATION', tmp / 'calibration'), (sb, '_log', None)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            test.addCleanup(patcher.stop)
+        for target in (pp, sb):
+            patcher = mock.patch.object(target, 'input', self.reply, create=True)
+            patcher.start()
+            test.addCleanup(patcher.stop)
+        stops = mock.patch.dict(fa.STOPS, {})
+        stops.start()
+        test.addCleanup(stops.stop)
+        self.arm = cm.ChessArm('/dev/cu.usbmodemTEST')
+
+    def reply(self, prompt=''):
+        for pattern, answer in self.answers:
+            if pattern in prompt:
+                return answer(prompt) if callable(answer) else answer
+        return ''
+
+
+class FakeMove(unittest.TestCase):
+
+    def test_e2e4_from_the_rest_back_to_it_the_pawn_let_go_over_e4(self):
+        rig = FakeRig(self)
+        arm, board = rig.arm, cm.board_at(BOARD_AT)
+        sizes = pieces()['pieces']['pawn']
+        held = rig.arm.jaws.angle_for(sizes['grip_width_mm'] / 1000, cm.grip_offset(sizes, True)[2])
+        held_count = int(round(sb.count_of(arm.cal['gripper'], held)))
+        let_go = []
+
+        def close(_prompt):
+            fa.STOPS[6] = (held_count, None)      # the pawn between the jaws
+            return ''
+
+        def put_down(_prompt):
+            let_go.append(True)
+            return ''
+        rig.answers = [('Type go', 'go'), ('Close the jaw', close), ('Put it down', put_down)]
+        q0 = cm.check_rest(arm)
+        plan = cm.plan_move(arm, board, pieces(), cb.parse_fen(cb.START), 'e2e4', q0)
+        seen = {}
+        opened_at = []
+        move = arm.move
+
+        def watch(target, *a, **kw):
+            out = move(target, *a, **kw)
+            if let_go and 'gripper' in target and target['gripper'] > held + 0.05 and not opened_at:
+                opened_at.append(arm.positions())
+            return out
+        with mock.patch.object(arm, 'move', watch):
+            cm.run_move(arm, plan, types.SimpleNamespace(step=True), seen)
+        self.assertIn('back_at_rest', seen)
+        self.assertEqual(seen['steps'][0]['placed'], True)
+        self.assertAlmostEqual(seen['steps'][0]['jaw_closed_deg'], math.degrees(held), delta=1.0)
+        # Where the pawn was let go: the fixed jaw's grip point, as the servos read it.
+        q = opened_at[0]
+        pose = arm.pose(q)
+        piece = pose[:3, 3] + pose[:3, :3] @ np.array(cm.grip_offset(sizes, True))
+        off = math.hypot(*board.offset_mm('e4', piece))
+        self.assertLess(off, 6.0, f'let go {off:.1f} mm from e4\'s centre (the fake\'s sag)')
+        back = arm.positions()
+        for n in ('shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll'):
+            self.assertAlmostEqual(back[n], q0[n], delta=0.1, msg=n)
+
+    def test_a_missed_grip_goes_back_to_rest_and_says_so(self):
+        rig = FakeRig(self)
+        rig.answers = [('Type go', 'go')]
+        q0 = cm.check_rest(rig.arm)
+        plan = cm.plan_move(rig.arm, cm.board_at(BOARD_AT), pieces(), cb.parse_fen(cb.START), 'e2e4', q0)
+        with self.assertRaisesRegex(RuntimeError, 'nothing in the jaw'):
+            cm.run_move(rig.arm, plan, types.SimpleNamespace(step=False), {})
+        back = rig.arm.positions()
+        self.assertAlmostEqual(back['elbow_flex'], q0['elbow_flex'], delta=0.1)
+
+    def test_an_arm_not_at_its_rest_is_asked_to_be_folded(self):
+        away = dict(REST_COUNTS)
+        away[3] -= 600
+        rig = FakeRig(self, away)
+        folded = []
+
+        def fold(_prompt):
+            for sid, c in REST_COUNTS.items():
+                rig.fake.servos[sid].pos = float(c)
+            folded.append(True)
+            return ''
+        rig.answers = [('Fold it back', fold)]
+        cm.check_rest(rig.arm)
+        self.assertEqual(folded, [True])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

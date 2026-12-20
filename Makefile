@@ -563,6 +563,44 @@ arm-test: camera-host
 	$(HOST_PY) -I scripts/test_pick_place.py
 	$(HOST_PY) -I scripts/test_gain_test.py
 
+# The scripted chess mover (scripts/chess_mover.py): the real SO-101 moves
+# one piece on the wooden board, from the board's geometry, no trained model.
+# The camera steps run in Terminal.app (camera permission, as above).
+#   make chess-board WHITE=near      the board's place: hold the limp arm over the
+#                                    EMPTY board (WHITE: near|far|left|right, from the arm)
+#   make chess-reach                 which squares the arm can reach (offline)
+#   make chess-move MOVE=e2e4        the arm makes the move (FEN=... for the position)
+#   make chess-move MOVE=e2e4 ARGS=--plan-only   plan and check, nothing moves
+#   make chess-look SQUARE=e4        where the piece landed, from the wrist camera
+#   make chess-test                  offline tests: no arm, no camera
+.PHONY: chess-board chess-reach chess-move chess-look chess-test
+chess-board: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@test -n "$(WHITE)" || { echo "  WHITE=near|far|left|right: where white sits, seen from the arm"; exit 1; }
+	@f=$${TMPDIR:-/tmp}/3vn-chess-board.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py board --white %s --camera %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(WHITE)" "$(or $(WRIST_CAMERA),1)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-reach: camera-host
+	$(HOST_PY) -I scripts/chess_mover.py reach $(ARGS)
+
+chess-move: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@test -n "$(MOVE)" || { echo "  MOVE=e2e4: the move, as its two squares"; exit 1; }
+	$(HOST_PY) -I scripts/chess_mover.py move $(MOVE) $(if $(FEN),--fen '$(FEN)') $(if $(PORT),--port $(PORT)) $(ARGS)
+
+chess-look: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@test -n "$(SQUARE)" || { echo "  SQUARE=e4: the square the piece was put on"; exit 1; }
+	@f=$${TMPDIR:-/tmp}/3vn-chess-look.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py look %s --camera %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(or $(WRIST_CAMERA),1)" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-test: camera-host
+	$(HOST_PY) -I scripts/test_chess.py
+
 # Where each joint of the real arm really stops: a slow, low-torque sweep of
 # each joint, planned through the kinematics first. Prompts for go, so Terminal.
 arm-range:
