@@ -66,3 +66,15 @@ landed:
     files: 5.2
     ranks: 4.2
   off_centre_mm: 6.7
+- square: e5
+  piece_height_mm: 25
+  camera_from: the board's corners in the picture
+  arm_against_corners_mm: 10.5
+  picture: datasets/chess/look-2026-12-21_144654/marked.png
+  clicked_px:
+  - 304
+  - 178
+  offset_mm:
+    files: 5.5
+    ranks: 2.9
+  off_centre_mm: 6.2
