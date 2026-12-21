@@ -715,6 +715,11 @@ class FakeMove(unittest.TestCase):
         self.assertEqual(len(asked), 1, 'asked once, to hold the arm up first')
         self.assertTrue(any('fold it down by hand' in s for s in rig.said))
 
+    def test_a_fold_with_the_jaw_twisted_is_still_the_fold(self):
+        q = dict(cm.REST, shoulder_pan=1.18, gripper=0.0)
+        self.assertTrue(cm.at_rest(dict(q, wrist_roll=q['wrist_roll'] + 0.52)))   # 2026-12-21: 30 deg
+        self.assertFalse(cm.at_rest(dict(q, elbow_flex=1.18)))
+
     def test_an_arm_not_at_its_rest_is_asked_to_be_folded(self):
         away = dict(REST_COUNTS)
         away[3] -= 600

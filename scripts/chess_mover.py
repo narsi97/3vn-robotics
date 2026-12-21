@@ -1011,9 +1011,15 @@ def at_park(q, tolerance=REST_TOLERANCE):
     return all(abs(q[n] - v) <= tolerance for n, v in PARK.items())
 
 
+#: Folded by hand, the jaw may be twisted any way about its own axis: 2026-12-21 a good fold
+#: was refused for 30 deg of wrist roll. The way out of the fold is checked from the pose
+#: the arm is really in, roll and all, so only the joints that make the fold are checked.
+FOLD_JOINTS = ('shoulder_lift', 'elbow_flex', 'wrist_flex')
+
+
 def at_rest(q, tolerance=REST_TOLERANCE):
-    """Whether q is the folded rest (any pan)."""
-    return all(abs(q[n] - REST[n]) <= tolerance for n in REST if n != 'gripper')
+    """Whether q is the folded rest (any pan, any roll of the jaw)."""
+    return all(abs(q[n] - REST[n]) <= tolerance for n in FOLD_JOINTS)
 
 
 def park_pose(arm, board, start):
@@ -1527,7 +1533,7 @@ def check_start(arm):
         q = pp.show_state(arm)
         if at_park(q) or at_rest(q):
             return q
-        off = {n: abs(q[n] - REST[n]) for n in REST if n != arm.gripper}
+        off = {n: abs(q[n] - REST[n]) for n in FOLD_JOINTS}
         worst = max(off, key=off.get)
         say(f'  The arm is at neither rest (folded: {worst} {math.degrees(off[worst]):.0f} deg away).')
         pp.wait('Fold it back to its folded rest by hand, jaw closed, turned to the side of the '
