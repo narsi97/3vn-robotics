@@ -590,7 +590,10 @@ chess-reach: camera-host
 chess-move: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(MOVE)" || { echo "  MOVE=e2e4: the move, as its two squares"; exit 1; }
-	$(HOST_PY) -I scripts/chess_mover.py move $(MOVE) $(if $(FEN),--fen '$(FEN)') $(if $(PORT),--port $(PORT)) $(ARGS)
+	@f=$${TMPDIR:-/tmp}/3vn-chess-move.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py move %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(MOVE)" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-look: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
@@ -602,7 +605,10 @@ chess-look: camera-host
 
 chess-rest: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
-	$(HOST_PY) -I scripts/chess_mover.py rest $(if $(PORT),--port $(PORT))
+	@f=$${TMPDIR:-/tmp}/3vn-chess-rest.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py rest %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(if $(PORT),--port $(PORT))" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-test: camera-host
 	$(HOST_PY) -I scripts/test_chess.py
