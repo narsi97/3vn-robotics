@@ -40,6 +40,7 @@ import yaml
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import board_find as bf  # noqa: E402
 import chess_board as cb  # noqa: E402
 import chess_mover as cm  # noqa: E402
 import fake_arm as fa  # noqa: E402
@@ -125,7 +126,8 @@ def look_at(eye, target, up=(1.0, 0.0, 0.0)):
     return m
 
 
-def draw_board(camera_in_base, corner0, truth, light=205, dark=70, wood=60, inlay=215):
+def draw_board(camera_in_base, corner0, truth, light=205, dark=70, wood=60, inlay=215, k=K, d=D,
+               size=(640, 480)):
     """
     The user's board as the camera sees it: the wood border, the light
     inlay strip, the 64 squares, a1 dark as `truth` (a Board) names them.
@@ -137,10 +139,10 @@ def draw_board(camera_in_base, corner0, truth, light=205, dark=70, wood=60, inla
 
     def poly(points):
         pts = np.array([into[:3, :3] @ np.array([u, v, 0.0]) + into[:3, 3] for u, v in points])
-        px, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), K, D)
+        px, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), k, d)
         return np.round(px.reshape(-1, 2) * 16).astype(np.int32)
 
-    image = np.full((480, 640), 150, np.uint8)
+    image = np.full((size[1], size[0]), 150, np.uint8)
     lo, hi = -s, 7 * s
     for grow, shade in ((cm.BORDER, wood), (0.2 * 0.0254, inlay)):
         cv2.fillConvexPoly(image, poly([(lo - grow, lo - grow), (hi + grow, lo - grow),
@@ -167,6 +169,30 @@ def corner0_at(centre, turn_deg):
     m[:3, 2] = (0.0, 0.0, 1.0)
     m[:3, 3] = np.asarray(centre, float) - 3 * cb.SQUARE * (m[:3, 0] + m[:3, 1])
     return m
+
+
+def board_frame(board):
+    """draw_board's board frame (the first inner corner, x along the files) for a level Board."""
+    m = np.eye(4)
+    m[:3, 0], m[:3, 1], m[:3, 2] = board.file_axis, board.rank_axis, board.up
+    m[:3, 3] = board.point(0.5, 0.5)
+    return m
+
+
+#: The starting position's squares.
+START_SQUARES = [f + r for r in '1278' for f in 'abcdefgh']
+
+
+def with_pieces(image, board, camera, squares, k=K, d=D, seed=1):
+    """Pieces standing on `squares` as the camera sees them: a disc for the base, a thick line up 40 mm."""
+    rng = np.random.default_rng(seed)
+    out = image.copy()
+    for n in squares:
+        px, _ = bf.to_pixels(np.array([board.centre_of(n), board.centre_of(n, 0.04)]), camera, k, d)
+        g = int(rng.integers(40, 220))
+        cv2.line(out, tuple(int(v) for v in px[0]), tuple(int(v) for v in px[1]), (g, g, g), 18)
+        cv2.circle(out, tuple(int(v) for v in px[0]), 12, (g, g, g), -1)
+    return out
 
 
 class StubArm:
@@ -318,6 +344,79 @@ class Picture(unittest.TestCase):
         a, b = board.offset_mm('e4', at)
         self.assertAlmostEqual(a, 4.0, places=3)
         self.assertAlmostEqual(b, 1.5, places=3)
+
+
+class FindAgain(unittest.TestCase):
+    """The board found again in a picture, near where it was (scripts/board_find.py)."""
+
+    def setUp(self):
+        self.centre = np.array((0.25, 0.02, 0.025))
+        self.corner0 = corner0_at(self.centre, 7)
+        self.truth = cb.orient(self.corner0, 'near', (0.04, 0.0))
+        self.camera = look_at(np.array((0.17, 0.01, 0.29)), self.centre)
+        self.empty = draw_board(self.camera, self.corner0, self.truth)
+        self.full = with_pieces(self.empty, self.truth, self.camera, START_SQUARES)
+
+    def off_mm(self, board):
+        return max(np.linalg.norm(board.centre_of(n) - self.truth.centre_of(n)) for n in cb.all_squares()) * 1000
+
+    def nudged(self, dx, dy, turn_deg):
+        """Where the board was, before a hand slid it (dx, dy) m and turned it `turn_deg`."""
+        return bf.slid(bf.slid(self.truth, -dx, -dy, 0.0), 0.0, 0.0, math.radians(-turn_deg))
+
+    def test_a_board_nudged_under_the_starting_position_is_found_again(self):
+        # The drawing puts its squares' edges about two thirds of a pixel right and down.
+        for dx, dy, turn in ((0.006, -0.004, 1.5), (-0.009, 0.007, -3.0)):
+            found = bf.find(self.full, self.nudged(dx, dy, turn), self.camera, K, D)
+            self.assertIn('the pieces left in view', found['how'])
+            self.assertGreaterEqual(found['corners'], 30)
+            self.assertLess(self.off_mm(found['board']), 0.7)
+
+    def test_an_empty_board_is_found_from_its_whole_grid_wherever_it_is(self):
+        found = bf.find(self.empty, self.nudged(0.02, -0.01, 2.0), self.camera, K, D)
+        self.assertTrue(found['how'].startswith('the whole grid (49'))
+        self.assertLess(self.off_mm(found['board']), 0.7)
+
+    def test_a_board_moved_too_far_under_the_pieces_is_refused(self):
+        with self.assertRaisesRegex(bf.NotFound, 'moved more than 12 mm'):
+            bf.find(self.full, self.nudged(0.02, 0.0, 0.0), self.camera, K, D)
+        along = self.truth.file_axis * cb.SQUARE      # a whole square: never taken for its neighbour
+        with self.assertRaisesRegex(bf.NotFound, 'measure it again'):
+            bf.find(self.full, self.nudged(along[0], along[1], 0.0), self.camera, K, D)
+
+    def test_a_picture_without_the_board_is_refused(self):
+        noise = np.random.default_rng(2).integers(100, 140, self.empty.shape).astype(np.uint8)
+        with self.assertRaisesRegex(bf.NotFound, 'no board in the picture'):
+            bf.find(noise, self.truth, self.camera, K, D)
+
+    def grid_a_square_off(self):
+        """The finder's grid with the light strip along rank 8's edge taken for a row of corners."""
+        pts = np.array([self.truth.point(i + 0.5, j + 0.5) for j in range(1, 8) for i in range(7)])
+        px, _ = bf.to_pixels(pts, self.camera, K, D)
+        return px.astype(np.float32).reshape(-1, 1, 2)
+
+    def test_a_grid_named_a_square_off_is_named_again(self):
+        # 2026-12-21: 2 of 5 real shots so; their board 25 mm off, the shots' mean 10 mm.
+        import camera_host  # noqa: PLC0415
+        with mock.patch.object(camera_host, 'find_corners', lambda *a, **k: self.grid_a_square_off()):
+            found = bf.find(self.empty, self.truth, self.camera, K, D)
+        self.assertEqual(found['how'], 'the whole grid (42 of 49 corners)')
+        self.assertLess(self.off_mm(found['board']), 0.7)
+
+    def test_a_shot_whose_grid_is_a_square_off_is_left_out_of_the_board(self):
+        cam = np.eye(4)
+        cam[:3, 3] = (0.01, -0.06, 0.02)
+        shots, images = [], []
+        import camera_host  # noqa: PLC0415
+        for n, eye in enumerate(((0.20, 0.0, 0.33), (0.24, 0.06, 0.32), (0.18, -0.05, 0.30))):
+            camera = look_at(np.asarray(eye, float), self.centre)
+            image = draw_board(camera, self.corner0, self.truth)
+            corners = camera_host.find_corners(image, cb.PATTERN).reshape(7, 7, 2)
+            if n == 1:      # one row along, the last one past the squares, on the strip
+                corners = np.concatenate([corners[1:], corners[-1:] * 2 - corners[-2:-1]])
+            shots.append({'q': camera @ np.linalg.inv(cam), 'corners': corners.reshape(-1, 2)})
+            images.append(image)
+        self.assertEqual(cm.shifted_shots(wc, StubArm(), cam, shots, images, K, D, 'near', (0.04, 0.0)), [1])
 
 
 # ------------------------------------------------------------ the position
@@ -733,6 +832,122 @@ class FakeMove(unittest.TestCase):
         self.assertEqual(plan['start']['elbow_flex'], q0['elbow_flex'])
         self.assertIn('Fold it by hand', cm.fold_advice(rig.arm, q0))
         self.assertEqual(cm.fold_advice(rig.arm, dict(cm.REST, shoulder_pan=1.2, gripper=0.0)), '')
+
+class FakeCamera:
+    """The wrist camera over a drawn board: wherever the fake arm's joints put it, the real lens."""
+
+    def __init__(self, rig, board):
+        self.rig, self.board = rig, board
+        self.warm = wc.Arm(wc.load_profile())
+        self.model, self.k, self.d = wc.load_lens()
+        self.cam = self.warm.camera_on_link(self.warm.part['camera'])
+
+    def read(self):
+        camera = self.warm.link_pose(self.rig.arm.positions()) @ self.cam
+        return True, draw_board(camera, board_frame(self.board), self.board, k=self.k, d=self.d,
+                                size=(self.model.width, self.model.height))
+
+    def release(self):
+        pass
+
+
+class LookFirst(unittest.TestCase):
+    """chess-move looks for the board before it moves (the fake arm, a drawn board)."""
+
+    def setUp(self):
+        self.rig = FakeRig(self)
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_look_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / 'calibration').mkdir()
+        for target, name, value in ((cm, 'OUT', tmp / 'chess'), (cm, 'SEEN', tmp / 'chess/board-seen.yaml'),
+                                    (cm, 'POSITION', tmp / 'chess/position.txt'), (cm, 'TRIALS', tmp / 'trials'),
+                                    (cb, 'RECORDS', tmp / 'calibration')):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        (tmp / 'chess').mkdir()
+        raw = yaml.safe_load(yaml.safe_dump(PIECES))
+        for piece in raw['pieces'].values():
+            piece.setdefault('base_height_mm', cb.BASE_HEIGHT_MM)
+        self.pieces_path = tmp / 'pieces.yaml'
+        self.pieces_path.write_text(yaml.safe_dump(raw))
+        # Measured where the look pose sees all of it, its top the test set's board thickness up.
+        self.measured = cm.board_at('240,0,0,12')
+        self.board_path = tmp / 'calibration/chess-board-test.yaml'
+        self.board_path.write_text(yaml.safe_dump({
+            'board': self.measured.as_record(), 'white_sits': 'near', 'camera': '0',
+            'fit': {'apart_mm': [1.0]}, 'surface_mm': 12.0}))
+        reach = tmp / 'calibration/chess-reach-test.yaml'
+        reach.write_text(yaml.safe_dump({'board': cm.plain_path(self.board_path), 'refused': []}))
+        (tmp / 'calibration/chess-reach-latest.txt').write_text(reach.name + '\n')
+        self.truth = self.measured
+        self.cameras = []
+
+        def camera(number, model):
+            self.cameras.append(number)
+            return FakeCamera(self.rig, self.truth)
+        patcher = mock.patch.object(cm, 'open_look_camera', camera)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        sizes = pieces()['pieces']['pawn']
+        held = self.rig.arm.jaws.angle_for(sizes['grip_width_mm'] / 1000, cm.grip_offset(sizes, True)[2])
+        fa.STOPS[6] = (int(round(sb.count_of(self.rig.arm.cal['gripper'], held))), None)   # the pawn in the jaws
+        self.rig.answers = [('Type go', 'go')]
+
+    def move(self, move, fen):
+        args = types.SimpleNamespace(pieces=str(self.pieces_path), board=str(self.board_path), fen=fen,
+                                     move=move, port='/dev/cu.usbmodemTEST', camera=None, plan_only=False,
+                                     step=False, no_look=False)
+        self.assertEqual(cm.cmd_move(args), 0, '\n'.join(self.rig.said[-8:]))
+        return yaml.safe_load(sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].read_text())
+
+    def test_the_first_look_is_the_board_as_measured_a_later_one_follows_it_when_moved(self):
+        first = self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1')
+        self.assertEqual(self.cameras, ['0'], 'the camera the board was measured with')
+        self.assertTrue(first['board_seen']['first_look'])
+        self.assertGreaterEqual(first['board_seen']['corners'], 42)
+        self.assertNotIn('plan_after_look', first)
+        self.assertTrue(cm.SEEN.exists())
+        # A hand slides the board 5 mm and 4 mm and turns it a degree; the pawn goes with it.
+        self.truth = bf.slid(self.measured, 0.005, -0.004, math.radians(1.0))
+        planned = []
+        again = cm.plan_from_look
+
+        def spy(*a, **kw):
+            planned.append(again(*a, **kw))
+            return planned[-1]
+        with mock.patch.object(cm, 'plan_from_look', spy):
+            second = self.move('e4e5', '8/8/8/8/4P3/8/8/8 w - - 0 1')
+        seen = second['board_seen']
+        self.assertFalse(seen['first_look'])
+        moved = cm.furthest_mm(self.truth, self.measured)
+        self.assertAlmostEqual(seen['since_measured_mm'], moved, delta=0.7)
+        self.assertIn('plan_after_look', second)
+        # The pawn is gripped where it is now: as a plan made on the board as moved has it.
+        sizes = pieces()['pieces']['pawn']
+
+        def grip_centre(plan):
+            pose = self.rig.arm.pose(plan['steps'][0]['pick']['pinch'])
+            return pose[:3, 3] + pose[:3, :3] @ np.array(cm.grip_offset(sizes, True))
+        on_truth = cm.plan_from_look(self.rig.arm, cm.planning(self.truth), pieces(),
+                                     cb.parse_fen('8/8/8/8/4P3/8/8/8 w - - 0 1'), planned[0])
+        got, want = grip_centre(planned[0]), grip_centre(on_truth)
+        self.assertLess(np.linalg.norm(got - want) * 1000, 0.8)
+        self.assertGreater(np.linalg.norm(got[:2] - self.measured.centre_of('e4')[:2]) * 1000, moved - 4)
+
+    def test_a_board_that_cannot_be_found_stops_the_move_at_the_upright_rest(self):
+        self.rig.answers = [('Type go', 'go')]
+        with mock.patch.object(FakeCamera, 'read', lambda _self: (True, np.full((480, 640, 3), 128, np.uint8))):
+            args = types.SimpleNamespace(pieces=str(self.pieces_path), board=str(self.board_path),
+                                         fen='8/8/8/8/8/8/4P3/8 w - - 0 1', move='e2e4',
+                                         port='/dev/cu.usbmodemTEST', camera=None, plan_only=False,
+                                         step=False, no_look=False)
+            self.assertEqual(cm.cmd_move(args), 1)
+        trial = yaml.safe_load(sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].read_text())
+        self.assertIn('the board was not found from the look', trial['outcome'])
+        self.assertTrue(cm.at_park(self.rig.arm.positions()), 'up at the upright rest, not over the board')
+        self.assertFalse(cm.SEEN.exists(), 'nothing kept from a look that found nothing')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

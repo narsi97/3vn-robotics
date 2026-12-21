@@ -20,7 +20,9 @@ in the arm's base frame: base -> gripper (the joints through the URDF)
 -> camera (the profile's measured camera block) -> board (the corners
 through the measured lens). Their mean is kept, their spread says how
 far to trust it. Which side white sits on, as seen from the arm, says
-which edge is rank 1; the colours check it (a1 is dark).
+which edge is rank 1; the colours check it (a1 is dark). A shot whose
+corners come out a square off (the light strip along the board's edge
+taken for a row of them: 2 of 5 shots, 2026-12-21) is left out.
 -> datasets/calibration/chess-board-<time>.yaml
 
 `reach`: for every square, a pinch planned with the jaws straight down
@@ -33,7 +35,13 @@ gripper over the board. Which squares fail, how far each leans.
 `move`: from the upright rest the last move left it holding (PARK: the
 jaws pointing straight up over the base), or at the start of a session
 from the folded rest: if the fold faces the board, the arm first turns
-itself aside on its pan, still folded, then comes up out of the fold. Then for each piece to move: open the jaw, over the piece,
+itself aside on its pan, still folded, then comes up out of the fold.
+Then it goes up where the wrist camera sees the whole board (LOOK) and
+finds it again: a hand may have nudged it since the last move. The first
+look after `board` takes the board to be where it was measured; every
+later one says how far it has moved since, and the move is planned
+again on the board where it is now (scripts/board_find.py). Then for
+each piece to move: open the jaw, over the piece,
 straight down, grip, straight up, over the new square, straight down,
 let go, straight up; then up to the upright rest, where it stays,
 powered, until the next move. A capture first puts the captured piece
@@ -84,6 +92,7 @@ from so101_bus import PlanError, kin, say  # noqa: E402
 
 OUT = ROOT / 'datasets/chess'                 # pictures, the session log, the position: not in git
 LOG_PATH = OUT / 'session.log'
+SEEN = OUT / 'board-seen.yaml'                 # where the looks found the board
 POSITION = OUT / 'position.txt'
 TRIALS = ROOT / 'datasets/trials'
 
@@ -105,6 +114,22 @@ REST_TOLERANCE = 0.15    # rad, any joint but the pan
 #: on end and the lift sags back to its stop. Gravity puts 0.3 N.m on the elbow and next to
 #: nothing on the rest. The pan faces the board.
 PARK = {'shoulder_lift': -1.55, 'elbow_flex': 1.50, 'wrist_flex': -1.50, 'wrist_roll': 0.0}
+#: Where the arm holds still to look at the whole board before a move. Found offline
+#: 2026-12-21 from the measured board: all 49 corners in view with 40 px to spare were the
+#: board slid 12 mm any way, the camera 270 mm up and 25 deg from straight down, the jaw
+#: 175 mm up; the legs to it from both rests clear of the starting position. The pan faces
+#: the board's middle as measured, then LOOK_PAN more (the camera sits beside the jaw):
+#: the same pose every time, so the joints' error is the same every time.
+LOOK = {'shoulder_lift': -1.46, 'elbow_flex': 0.55, 'wrist_flex': 1.55, 'wrist_roll': 1.57}
+LOOK_PAN = 0.12
+LOOK_WARMUP = 10          # pictures thrown away while the camera sets its exposure
+LOOK_SETTLE_S = 1.0
+LOOK_FRAMES = 2           # pictures, the board found in each: they must agree
+LOOK_AGREE = 0.0015       # m
+LOOK_KEEP = 0.0007        # m: a board found no further than this from the plan's is not planned again
+#: Through the arm's joints the camera sees the grid a little warped, 2.6 to 4 mm on the
+#: average from the hand-held shots of 2026-12-21: the first look is let fit that loosely.
+LOOK_FIRST_RMS = 0.008
 
 # The jaws, from upstream's meshes (gripper_frame_link: z out of the tip,
 # the moving jaw on its -x side). The fixed jaw's inner face is the plane
@@ -922,10 +947,11 @@ def check_step(arm, board, pieces, occupied, p, here, tuck):
     return room
 
 
-def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None):
+def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None, look=None):
     """
-    Every leg of a move, planned and checked, before anything moves.
-    Returns {'steps': [...], 'tuck', 'rest', 'after'} or raises PlanError.
+    Every leg of a move, planned and checked, before anything moves; with `look` (a pose),
+    by way of it, where the camera looks for the board. Returns {'move', 'steps', 'start',
+    'parked', 'turned', 'tuck', 'park', 'after', 'look'} or raises PlanError.
     """
     moves, after = cb.steps(position, move)
     refused = set((reach or {}).get('refused', []))
@@ -968,6 +994,37 @@ def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None):
         arm.keep_clear_leg('rest -> tuck (up and back)', out_of, tuck, start[arm.gripper])
         say('  ok  out of the folded rest, beside the board')
         here = tuck
+    if look is not None:
+        jaw = start[arm.gripper]
+        for name, a, b in (('up to look at the board', here, look),
+                           ('from the look to the upright rest (the board not found)', look, park)):
+            arm.check_leg(name, a, b, 'transit')
+            arm.keep_clear_leg(name, a, b, jaw)
+            arm.leg_clearance(name, a, b, jaw, (board.centre, board.up), obstacles(board, pieces, position))
+        say('  ok  up to where the wrist camera sees the whole board, to look for it')
+        here = look
+    plans = steps_and_back(arm, board, pieces, position, moves, after, spot, tuck, here, park)
+    return {'move': move, 'steps': plans, 'start': start, 'parked': parked, 'turned': turned,
+            'tuck': tuck, 'park': park, 'after': after, 'look': look}
+
+
+def plan_from_look(arm, board, pieces, position, plan, spot=None):
+    """The rest of a planned move from its look, on the board where the look found it."""
+    moves, after = cb.steps(position, plan['move'])
+    if spot is None and any(b == cb.CAPTURED for _, b, _ in moves):
+        found = choose_capture_spot(arm, board, pieces)
+        if found is None:
+            raise PlanError('no spot off the board the arm can put a captured piece on')
+        spot = found[0]
+    park = park_pose(arm, board, plan['start'])
+    say('\n  planned again from the look, on the board where it is now:')
+    plans = steps_and_back(arm, board, pieces, position, moves, after, spot, plan['tuck'], plan['look'], park)
+    return dict(plan, steps=plans, park=park, after=after)
+
+
+def steps_and_back(arm, board, pieces, position, moves, after, spot, tuck, here, park):
+    """Each step from `here`, castling's other order if need be, then to the upright rest: the plans."""
+    first_here = here
     try:
         plans, here = plan_steps(arm, board, pieces, position, moves, spot, tuck, here)
     except PlanError as first:
@@ -977,8 +1034,7 @@ def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None):
         # The rook first: it crosses the king's empty square, the king then hops the shorter rook.
         say(f'  king first: {first}\n  the rook first, then:')
         try:
-            plans, here = plan_steps(arm, board, pieces, position, moves[::-1], spot, tuck,
-                                     start if parked else tuck)
+            plans, here = plan_steps(arm, board, pieces, position, moves[::-1], spot, tuck, first_here)
         except PlanError as second:
             raise PlanError(f'{first}; the rook first: {second}') from second
     over = (board.centre, board.up)
@@ -1002,8 +1058,7 @@ def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None):
         if p['to'] != cb.CAPTURED:
             standing[p['to']] = p['piece']
     say('  ok  back to the upright rest')
-    return {'move': move, 'steps': plans, 'start': start, 'parked': parked, 'turned': turned,
-            'tuck': tuck, 'park': park, 'after': after}
+    return plans
 
 
 def at_park(q, tolerance=REST_TOLERANCE):
@@ -1029,6 +1084,133 @@ def park_pose(arm, board, start):
     out = {n: start[n] for n in arm.names}
     out.update(PARK, shoulder_pan=facing)
     return out
+
+
+def look_pose(measured, start):
+    """Where the camera looks for the board: LOOK, the pan from the board as measured."""
+    axis = pan_axis()
+    facing = math.atan2(measured.centre[1] - axis[1], measured.centre[0] - axis[0])
+    out = dict(start)
+    out.update(LOOK, shoulder_pan=facing + LOOK_PAN)
+    return out
+
+
+def planning(board):
+    """The board as the plans use it: ARM_LOW higher (the arm reaches that much low)."""
+    return cb.Board(board.centre + ARM_LOW * board.up, board.file_axis, board.rank_axis,
+                    board.up, board.square)
+
+
+def carry(board, before, after):
+    """`board` slid and turned (about up) the way `before` went to `after`."""
+    turn = (math.atan2(after.rank_axis[1], after.rank_axis[0])
+            - math.atan2(before.rank_axis[1], before.rank_axis[0]))
+    c, s = math.cos(turn), math.sin(turn)
+    r = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    centre = r @ (board.centre - before.centre) + after.centre
+    centre[2] = board.centre[2]
+    return cb.Board(centre, r @ board.file_axis, r @ board.rank_axis, board.up, board.square)
+
+
+def load_seen(board_path):
+    """Where the looks found the board measured in `board_path` ({'reference', 'last', 'look_q'}), or None."""
+    if not SEEN.exists():
+        return None
+    state = yaml.safe_load(SEEN.read_text()) or {}
+    return state if state.get('measured') == pathlib.Path(board_path).name else None
+
+
+def as_seen(measured, state):
+    """
+    The measured board moved as the looks found it moved: from the first look (the board
+    where it was measured) to the last. The joints' error from the look pose is in both.
+    """
+    if not state:
+        return measured
+    return carry(measured, cb.Board.from_record(state['reference']), cb.Board.from_record(state['last']))
+
+
+def furthest_mm(a, b):
+    """How far apart two boards put any square's centre, mm."""
+    return max(float(np.linalg.norm(a.centre_of(n) - b.centre_of(n))) for n in cb.all_squares()) * 1000
+
+
+def open_look_camera(camera, model):
+    import camera_host  # noqa: PLC0415
+    return camera_host.open_camera(camera_host.camera_source(camera), model.width, model.height,
+                                   autofocus=False)
+
+
+def look_pictures(arm, camera, model, count=LOOK_FRAMES):
+    """At the look, still: `count` pictures, each with the joints read just after it."""
+    cam = open_look_camera(camera, model)
+    try:
+        for _ in range(LOOK_WARMUP):
+            cam.read()
+        time.sleep(LOOK_SETTLE_S)
+        for _ in range(3):
+            cam.read()          # what the camera held while it waited
+        out = []
+        for _ in range(count):
+            ok, frame = cam.read()
+            if not ok:
+                raise RuntimeError('the wrist camera gave no picture')
+            out.append((frame, arm.positions()))
+    finally:
+        cam.release()
+    return out
+
+
+def look_at_board(arm, camera, measured, board_path, state, look_q):
+    """
+    At the look: the board found in each picture. Returns (state, found, picture, first).
+    The first look since the board was measured is the reference: the board taken to be
+    where it was measured, and how the camera sees its grid warped from here kept.
+    """
+    import board_find as bf  # noqa: PLC0415
+    import wrist_camera as wc  # noqa: PLC0415
+    warm = wc.Arm(wc.load_profile())
+    model, k, d = wc.load_lens()
+    cam = warm.camera_on_link(warm.part['camera'])
+    first = state is None
+    prior = measured if first else cb.Board.from_record(state['last'])
+    offsets = None
+    if not first:
+        offsets = np.array([[math.nan, math.nan] if o is None else o for o in state['reference']['offsets_mm']],
+                           float) / 1000
+    founds = []
+    for image, q in look_pictures(arm, camera, model):
+        cib = warm.link_pose(q) @ cam
+        try:
+            found = bf.find(image, prior, cib, k, d, offsets,
+                            rms_max=LOOK_FIRST_RMS if first else bf.FIT_RMS_MAX)
+        except bf.NotFound as exc:
+            folder = OUT / f'look-move-{stamp()}'
+            folder.mkdir(parents=True, exist_ok=True)
+            import cv2  # noqa: PLC0415
+            cv2.imwrite(str(folder / 'not-found.png'), image)
+            raise RuntimeError(f'the board was not found from the look: {exc} '
+                               f'(the picture: {plain_path(folder / "not-found.png")})') from exc
+        founds.append((found, image, cib))
+    apart = max(furthest_mm(f['board'], founds[0][0]['board']) for f, _, _ in founds)
+    if apart > LOOK_AGREE * 1000:
+        raise RuntimeError(f'the look\'s pictures put the board {apart:.1f} mm apart: was the arm still?')
+    found, image, cib = founds[-1]
+    picture = bf.draw(image, found, cib, k, d, offsets)
+    now = datetime.datetime.now().isoformat(timespec='seconds')
+    seen = {'board': found['board'].as_record(), 'at': now, 'how': found['how'],
+            'rms_mm': found['rms_mm']}
+    if first:
+        state = {'what': 'where the looks before each move found the board (scripts/chess_mover.py)',
+                 'measured': pathlib.Path(board_path).name,
+                 'look_q': {n: round(float(v), 4) for n, v in look_q.items()},
+                 'reference': dict(seen, offsets_mm=[None if np.isnan(o).any() else [round(float(v) * 1000, 2)
+                                                                                     for v in o]
+                                                     for o in found['offsets']]),
+                 'last': seen}
+    else:
+        state = dict(state, last=seen)
+    return state, found, picture, first
 
 
 def plan_steps(arm, board, pieces, position, moves, spot, tuck, here):
@@ -1115,6 +1297,25 @@ def board_from_shots(wc, arm, camera, shots, k, d, white, pan_axis_xy):
     report = {'shots': len(poses), 'apart_mm': [round(v, 1) for v in apart],
               'apart_deg': [round(v, 2) for v in turned]}
     return board, mean, corners, report
+
+
+def shifted_shots(wc, arm, camera, shots, images, k, d, white, pan_axis_xy):
+    """
+    The shots whose grid of corners is a square off, by their own squares' shades: the
+    finder may take the light strip along the board's edge for a row of corners
+    (2026-12-21: 2 of 5 shots, which put the shots' mean 10 mm off). Through such a shot
+    the squares named dark come out light. A shot that cannot say is kept. Returns their
+    indexes; none when most look so (white on another side, then: said apart).
+    """
+    points = wc.board_points(cb.PATTERN, cb.SQUARE * 1000)
+    poses, _ = board_poses(wc, arm, camera, shots, k, d, points)
+    out = []
+    for n, (shot, pose, image) in enumerate(zip(shots, poses, images)):
+        board = cb.orient(pose, white, pan_axis_xy)
+        dark, light = colour_check(wc, image, arm.link_pose(shot['q']) @ camera, board, k, d)
+        if dark is not None and dark > light:
+            out.append(n)
+    return out if len(out) * 2 < len(shots) else []
 
 
 def colour_check(wc, image, camera_in_base, board, k, d):
@@ -1220,6 +1421,13 @@ def cmd_board(args):
     if len(shots) < 1:
         say('  no shot taken')
         return 1
+    images = [cv2.imread(str(folder / s['image'])) for s in shots]
+    off = shifted_shots(wc, warm, cam, shots, images, k, d, args.white, pan_axis())
+    for n in off:
+        say(f'  {shots[n]["image"]} not used: its grid of corners is a square off (the light strip along '
+            'the board\'s edge taken for a row of corners)')
+    dropped = [shots[n] for n in off]
+    shots = [s for n, s in enumerate(shots) if n not in off]
     board, mean, _, report = board_from_shots(wc, warm, cam, shots, k, d, args.white, pan_axis())
     image = cv2.imread(str(folder / shots[0]['image']))
     dark, light = colour_check(wc, image, warm.link_pose(shots[0]['q']) @ cam, board, k, d)
@@ -1251,6 +1459,7 @@ def cmd_board(args):
                   'profile\'s camera block) -> board (solvePnP on the 7 x 7 inner corners, the '
                   'measured lens); the mean of the shots',
         'white_sits': args.white,
+        'camera': str(args.camera),
         'calibration': warm.profile['calibration']['record'],
         'zeros': {n: warm.profile['joints'][n]['zero_count'] for n in shots[0]['counts']},
         'camera_block': warm.part['camera'],
@@ -1265,6 +1474,9 @@ def cmd_board(args):
         'shots': [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
                    'q': {n: round(v, 5) for n, v in s['q'].items()}, 'counts': s['counts']} for s in shots],
     }
+    if dropped:
+        record['shots_a_square_off'] = [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
+                                         'q': {n: round(v, 5) for n, v in s['q'].items()}} for s in dropped]
     if args.surface:
         record['surface_mm'] = args.surface if args.surface == 'measured' else float(args.surface)
     if doubts:
@@ -1552,8 +1764,12 @@ def fold_advice(arm, q):
             'turned to the side of the board; then run again.')
 
 
-def run_move(arm, plan, args, seen):
-    """Drive a planned move. What happens goes into `seen` as it happens."""
+def run_move(arm, plan, args, seen, look=None):
+    """
+    Drive a planned move. What happens goes into `seen` as it happens. At the plan's look,
+    `look(arm, plan)` gives the plan to go on with (planned again on the board where it is
+    now); if it fails, the arm goes to the upright rest first.
+    """
     step = pp.go_on if args.step else (lambda _text: None)
     pp.arm_with_go(arm, plan['start'])
     seen['moving_since'] = time.monotonic()
@@ -1561,6 +1777,14 @@ def run_move(arm, plan, args, seen):
         arm.move(plan['turned'], speed=bus.SPEED / 2, label='turn aside, still folded', clip=False)
     if not plan['parked']:
         arm.move(plan['tuck'], label='up and back, out of the fold', clip=False)
+    if plan.get('look') is not None:
+        arm.move(plan['look'], label='up to look at the board', clip=False)
+        if look is not None:
+            try:
+                plan = look(arm, plan)
+            except Exception:
+                arm.move(plan['park'], label='to the upright rest', clip=False)
+                raise
     for k, p in enumerate(plan['steps']):
         name = cb.NAMES[p['piece'].lower()]
         to = 'off the board' if p['to'] == cb.CAPTURED else p['to']
@@ -1618,6 +1842,20 @@ def run_move(arm, plan, args, seen):
     seen['back_at_rest'] = time.monotonic()
 
 
+def plan_record(plan):
+    """A plan's steps as the trial's record keeps them."""
+    return [{'piece': cb.NAMES[p['piece'].lower()], 'from': p['from'],
+             'to': 'off the board' if p['to'] == cb.CAPTURED else p['to'],
+             'pick_tilt_deg': p['pick']['tilt'], 'place_tilt_deg': p['place']['tilt'],
+             'line': line_name(p['pick']['line']),
+             'clear_mm': round(p['pick']['clear_m'] * 1000, 1),
+             'jaw_open_deg': round(math.degrees(p['pick']['jaw']), 1),
+             'targets': {k: pp.rounded(v) for k, v in (
+                 ('over_from', p['pick']['hover']), ('pick', p['pick']['pinch']),
+                 ('over_to', p['place']['hover']), ('place', p['place']['pinch']))}}
+            for p in plan['steps']]
+
+
 def read_position(args):
     if args.fen:
         return cb.parse_fen(args.fen), 'given'
@@ -1628,8 +1866,15 @@ def read_position(args):
 
 def cmd_move(args):
     pieces = load_pieces(args.pieces)
-    board, board_record, board_path = load_board(args.board, pieces)
+    measured, board_record, board_path = load_board(args.board, pieces, plan=False)
     reach = load_reach(board_path)
+    state = None if args.no_look else load_seen(board_path)
+    board = planning(as_seen(measured, state))
+    say(f'  planned as if {ARM_LOW * 1000:.0f} mm higher: the arm reaches that much low (ARM_LOW)')
+    if state:
+        say(f'  the board where the last look found it ({state["last"]["at"]}): '
+            f'{furthest_mm(as_seen(measured, state), measured):.1f} mm from where it was measured')
+    camera = args.camera or str(board_record.get('camera', '1'))
     position, source = read_position(args)
     say(f'  board {board_path.name}; position ({source}): {cb.to_fen(position)}')
     spot = None
@@ -1649,25 +1894,50 @@ def cmd_move(args):
     seen = {}
     try:
         q0 = check_start(arm)
+        look_q = None if args.no_look else look_pose(measured, q0)
+        if state and any(abs(state['look_q'].get(n, math.inf) - look_q[n]) > 0.01
+                         for n in ('shoulder_pan', *LOOK)):
+            say('  the look is from another pose than the last ones: it is taken as the first again')
+            state = None
+            board = planning(measured)
         try:
-            plan = plan_move(arm, board, pieces, position, args.move, q0, reach, spot)
+            plan = plan_move(arm, board, pieces, position, args.move, q0, reach, spot, look=look_q)
         except PlanError as exc:
             raise PlanError(f'{exc}.{fold_advice(arm, q0)}') from exc
+
+        def look(arm_, plan_):
+            nonlocal state
+            import cv2  # noqa: PLC0415
+            before = as_seen(measured, state)
+            new, found, picture, first = look_at_board(arm_, camera, measured, board_path, state, look_q)
+            folder = OUT / f'look-move-{stamp()}'
+            folder.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(folder / 'seen.png'), picture)
+            SEEN.write_text(yaml.safe_dump(new, sort_keys=False))
+            state = new
+            now = as_seen(measured, state)
+            moved, since = furthest_mm(now, before), furthest_mm(now, measured)
+            record['board_seen'] = {'how': found['how'], 'first_look': first, 'corners': found['corners'],
+                                    'rms_mm': found['rms_mm'], 'moved_mm': round(moved, 1),
+                                    'since_measured_mm': round(since, 1),
+                                    'picture': plain_path(folder / 'seen.png')}
+            if first:
+                say(f'  the first look since the board was measured ({found["how"]}): the board is taken '
+                    'to be where it was measured; later looks say how far it has moved since')
+                return plan_
+            say(f'  the board found again ({found["how"]}, {found["rms_mm"]:.1f} mm rms): '
+                f'{moved:.1f} mm from where the plan had it, {since:.1f} mm from where it was measured')
+            if moved < LOOK_KEEP * 1000:
+                return plan_
+            again = plan_from_look(arm_, planning(now), pieces, position, plan_, spot)
+            record['plan_after_look'] = plan_record(again)
+            return again
         if plan['turned']:
             record['turned_aside_deg'] = [round(math.degrees(q0['shoulder_pan']), 1),
                                           round(math.degrees(plan['turned']['shoulder_pan']), 1)]
         if any(p['to'] == cb.CAPTURED for p in plan['steps']):
             pp.wait('A piece will be put down off the board: is that spot clear?')
-        record['plan'] = [{'piece': cb.NAMES[p['piece'].lower()], 'from': p['from'],
-                           'to': 'off the board' if p['to'] == cb.CAPTURED else p['to'],
-                           'pick_tilt_deg': p['pick']['tilt'], 'place_tilt_deg': p['place']['tilt'],
-                           'line': line_name(p['pick']['line']),
-                           'clear_mm': round(p['pick']['clear_m'] * 1000, 1),
-                           'jaw_open_deg': round(math.degrees(p['pick']['jaw']), 1),
-                           'targets': {k: pp.rounded(v) for k, v in (
-                               ('over_from', p['pick']['hover']), ('pick', p['pick']['pinch']),
-                               ('over_to', p['place']['hover']), ('place', p['place']['pinch']))}}
-                          for p in plan['steps']]
+        record['plan'] = plan_record(plan)
         if args.plan_only:
             say('\n  planned only: nothing moved')
             return 0
@@ -1677,7 +1947,7 @@ def cmd_move(args):
         say('\n  Hand on the power switch. ' + (
             'From the upright rest the arm unfolds over the board.' if plan['parked'] else
             'The arm comes up out of its fold first, then goes over the board.'))
-        run_move(arm, plan, args, seen)
+        run_move(arm, plan, args, seen, look=None if args.no_look else look)
         record['outcome'] = 'done'
         record['position_after'] = cb.to_fen(plan['after'])
         OUT.mkdir(parents=True, exist_ok=True)
@@ -1704,7 +1974,7 @@ def cmd_move(args):
         record['ended'] = datetime.datetime.now().isoformat(timespec='seconds')
         if record['outcome'] is not None or 'plan' in record:
             path.write_text(yaml.safe_dump(record, sort_keys=False))
-            say(f'  saved {path.relative_to(ROOT)}')
+            say(f'  saved {plain_path(path)}')
         try:
             if record['outcome'] == 'done':
                 # Held upright: limp, it would fall. make chess-rest lets it down.
@@ -1787,6 +2057,7 @@ def cmd_look(args):
     else:
         raise RuntimeError(f'which piece is on {args.square}? Give PIECE=pawn (or another)')
     top = sizes['height_mm'] / 1000
+    args.camera = args.camera or str(record.get('camera', '1'))
     args.what, args.any_view = 'look', True
     shots, model, k, d, warm, cam, folder = capture_shots(
         wc, args, 1,
@@ -1799,6 +2070,16 @@ def cmd_look(args):
         image = cv2.imread(str(folder / shot['image']))
         saved = np.array(record['corner0_in_base'], float)
         if shot['corners'] is not None:
+            points = wc.board_points(cb.PATTERN, cb.SQUARE * 1000)
+            _, corners = board_poses(wc, warm, cam, [shot], k, d, points, reference=saved)
+            through = saved @ np.linalg.inv(wc.board_in_camera(corners[0], points, k, d))
+            dark, light = colour_check(wc, image, through, board, k, d)
+            if dark is not None and dark > light:
+                # The light strip along the board's edge taken for a row of corners.
+                say('  WARN  the board\'s corners came out a square off in this picture: the camera\'s '
+                    'place is taken from the arm\'s joints instead')
+                shot['corners'] = None
+        if shot['corners'] is not None:
             # The board's own corners: the camera against the board, no joint in between.
             points = wc.board_points(cb.PATTERN, cb.SQUARE * 1000)
             poses, corners = board_poses(wc, warm, cam, [shot], k, d, points, reference=saved)
@@ -1810,6 +2091,7 @@ def cmd_look(args):
             say(f'  the arm\'s joints put the board {moved:.1f} mm from where the corners do')
         else:
             camera_in_base = warm.link_pose(shot['q']) @ cam
+            board = as_seen(board, load_seen(board_path))
             result['camera_from'] = 'the arm\'s joints (the corners were not all in view)'
             say('  WARN  the board\'s corners were not all in view: the camera\'s place is from the '
                 'arm\'s joints, and their error is in the answer')
@@ -1870,7 +2152,8 @@ def main(argv=None):
         s.add_argument('--board', help='a chess-board-*.yaml (default: the latest)')
         s.add_argument('--pieces', help=f'the piece sizes (default {cb.PIECES.relative_to(ROOT)})')
         s.add_argument('--port', help='the servo board (default: the only one plugged in)')
-        s.add_argument('--camera', default='1', help='the wrist camera\'s number (camera-list)')
+        s.add_argument('--camera', help='the wrist camera\'s number (camera-list; default: the one the '
+                                        'board was measured with, else 1)')
         if name == 'board':
             s.add_argument('--white', required=True, choices=cb.SIDES,
                            help='where white sits, seen from the arm looking out over the board')
@@ -1890,11 +2173,15 @@ def main(argv=None):
             s.add_argument('--plan-only', action='store_true', help='plan and check, move nothing')
             s.add_argument('--step', action=argparse.BooleanOptionalAction, default=True,
                            help='ask before each phase (default on)')
+            s.add_argument('--no-look', action='store_true',
+                           help='do not look for the board first: plan on it where it was last seen')
         if name == 'look':
             s.add_argument('square')
             s.add_argument('--piece', choices=list(cb.NAMES.values()))
             s.add_argument('--fen')
     args = p.parse_args(argv)
+    if args.command == 'board' and args.camera is None:
+        args.camera = '1'
     if args.command == 'move':
         try:
             cb.parse_move(args.move)
