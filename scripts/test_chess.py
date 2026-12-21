@@ -328,6 +328,15 @@ class Position(unittest.TestCase):
         (tmp / 'p.yaml').write_text(yaml.safe_dump(good))
         loaded = cb.load_pieces(tmp / 'p.yaml')
         self.assertEqual(loaded['pieces']['rook']['body_mm'], loaded['pieces']['rook']['base_mm'])
+        good['pieces']['knight']['close_along'] = 'diagonal'
+        (tmp / 'p.yaml').write_text(yaml.safe_dump(good))
+        with self.assertRaisesRegex(ValueError, 'close_along'):
+            cb.load_pieces(tmp / 'p.yaml')
+
+    def test_the_measured_set_loads(self):
+        loaded = cb.load_pieces()
+        self.assertEqual(loaded['provenance'], 'measured')
+        self.assertEqual(loaded['pieces']['knight']['close_along'], 'rank')
 
 
 # ------------------------------------------------------------ reach and planning
@@ -417,6 +426,37 @@ class Plans(unittest.TestCase):
         f, r, _ = self.board.local(point)
         self.assertTrue(f < -0.5 or f > 7.5 or r < -0.5 or r > 7.5, 'the spot is off the board')
         self.assertEqual((second['from'], second['to']), ('e4', 'd5'))
+
+    def test_a_knight_facing_along_the_file_is_held_across_its_head(self):
+        thin = pieces()
+        thin['pieces']['knight'].update(grip_width_mm=5, close_along='rank')
+        plan = cm.plan_move(self.arm, self.board, thin, cb.parse_fen('8/8/8/8/8/8/8/6N1'), 'g1f3', rest())
+        (step,) = plan['steps']
+        for key in ('pick', 'place'):
+            line = step[key]['line']
+            off = abs(pp.wrap(cm.line_angle(line) - cm.line_angle((1, 0))))
+            self.assertLessEqual(min(off, math.pi - off), cm.CLOSE_TURN + 1e-9,
+                                 f'{key}: closing {cm.line_name(line)}')
+
+    def test_a_thick_board_is_a_block_the_gripper_keeps_clear_of(self):
+        block = cm.Block(self.board, 0.025)
+        edge = self.board.centre + self.board.rank_axis * (4 * self.board.square + cm.BORDER)
+        self.assertAlmostEqual(block.gap(np.array([edge + 0.01 * self.board.rank_axis
+                                                   - 0.01 * self.board.up])), 0.01)
+        self.assertAlmostEqual(block.gap(np.array([edge - 0.004 * self.board.rank_axis
+                                                   - 0.01 * self.board.up])), -0.004)
+        self.assertAlmostEqual(block.gap(np.array([self.board.centre + 0.02 * self.board.up])), 0.02)
+        thick = pieces()
+        thick['board_thickness_mm'] = 25
+        raised = cm.board_at(BOARD_AT + ',25')
+        self.assertAlmostEqual(raised.centre[2], 0.025)
+        plan = cm.plan_move(self.arm, raised, thick, cb.parse_fen('8/8/8/3p4/4P3/8/8/8'), 'e4d5', rest())
+        first = plan['steps'][0]
+        point, _ = first['plane']
+        self.assertAlmostEqual(float((point - raised.centre) @ raised.up), -0.025, msg='put down on the table')
+        q = first['place']['pinch']
+        gap = cm.Block(raised, 0.025).gap(self.arm.gripper_points(q, first['place']['jaw']))
+        self.assertGreaterEqual(gap, cm.CLEAR_MIN)
 
     def test_resting_over_the_board_is_refused(self):
         with self.assertRaisesRegex(sb.PlanError, 'turned to the side'):

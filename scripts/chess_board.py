@@ -197,6 +197,9 @@ def load_pieces(path=PIECES):
                 raise ValueError(f'{path.name}: {name} needs {key}, a size in mm')
         p.setdefault('base_height_mm', BASE_HEIGHT_MM)
         p.setdefault('body_mm', p['base_mm'])
+        if p.get('close_along') not in (None, 'rank', 'file'):
+            raise ValueError(f'{path.name}: {name}: close_along is rank or file (the board line the '
+                             'jaws must close along), not {p["close_along"]!r}')
         if p['grip_height_mm'] >= p['height_mm']:
             raise ValueError(f'{path.name}: {name} is held at {p["grip_height_mm"]} mm, '
                              f'above its top ({p["height_mm"]} mm)')

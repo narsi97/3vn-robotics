@@ -111,6 +111,9 @@ LEG_CHECKS = 8           # poses checked along each leg for the gripper against 
 COARSE = 0.003           # m: the gripper's points thinned to this, for the checks against pieces
 GRIP_TILTS = (0, 10, 20, 30)   # deg the jaw may lean out from straight down
 JAW_TURN = math.radians(10)    # the jaws may close this far off the line asked for
+#: A piece held along one line only (a knight, across its head) may be held this far off it:
+#: its 5 x 15 mm head turned 15 deg is still under 9 mm across.
+CLOSE_TURN = math.radians(15)
 HELD_MIN = 0.03          # rad: a jaw that stops wider than this has something in it
 JAW_SPAN = math.radians(12)    # the jaw may stop this far from where the piece's width says
 KEEP_CLEAR_SAMPLES = 12
@@ -143,6 +146,12 @@ def line_angle(line):
     return math.atan2(line[1], line[0])
 
 
+#: The board lines, either way along them.
+LINE_KINDS = {(1, 1): 'the a1-h8 diagonal', (-1, -1): 'the a1-h8 diagonal',
+              (-1, 1): 'the a8-h1 diagonal', (1, -1): 'the a8-h1 diagonal',
+              (1, 0): 'the rank', (-1, 0): 'the rank', (0, 1): 'the file', (0, -1): 'the file'}
+
+
 def line_name(line):
     """A closing line in words; one of `across`'s by the board line nearest it."""
     key = tuple(line)
@@ -150,7 +159,8 @@ def line_name(line):
         return LINE_NAMES[key]
     near = min(LINES, key=lambda ln: abs(pp.wrap(line_angle(ln) - line_angle(key))))
     off = math.degrees(abs(pp.wrap(line_angle(near) - line_angle(key))))
-    return f"across the arm's reach, {off:.0f} deg off the {LINE_NAMES[near]}"
+    side = '' if key[0] > 0 or (key[0] == 0 and key[1] > 0) else ', the other way'
+    return f"across the arm's reach ({off:.0f} deg off {LINE_KINDS[near]}{side})"
 
 
 # ------------------------------------------------------------------ the jaws
@@ -286,7 +296,11 @@ class Grips:
         out = [(float(((pts - point) @ up).min()), 'the board')]
         if held is not None:
             pts = np.vstack([pts, self.held_points(q, held, up)])
-        for centre, radius, low, high, name in obstacles:
+        for obstacle in obstacles:
+            if isinstance(obstacle, Block):
+                out.append((obstacle.gap(pts), obstacle.name))
+                continue
+            centre, radius, low, high, name = obstacle
             d = pts - centre
             h = d @ up
             across = np.linalg.norm(d - np.outer(h, up), axis=1) - radius
@@ -573,6 +587,35 @@ def obstacles(board, pieces, position, near=None, reach=2):
     return out
 
 
+class Block:
+    """
+    The board itself as a solid: its outline (squares and border), from
+    the table up to its playing surface. Beside a thick board the jaws
+    work below its top, putting a captured piece down on the table.
+    """
+
+    def __init__(self, board, thickness):
+        self.board, self.thickness = board, thickness
+        self.half = 4 * board.square + BORDER
+        self.name = "the board's edge"
+
+    def gap(self, pts):
+        """The least distance of `pts` from the block, m (negative inside)."""
+        b = self.board
+        d = pts - b.centre
+        q = np.stack([np.abs(d @ b.file_axis) - self.half, np.abs(d @ b.rank_axis) - self.half,
+                      np.abs(d @ b.up + self.thickness / 2) - self.thickness / 2], axis=1)
+        outside = np.linalg.norm(np.maximum(q, 0.0), axis=1)
+        inside = np.minimum(q.max(axis=1), 0.0)
+        return float((outside + inside).min())
+
+
+def board_block(board, pieces):
+    """[the board as a Block], or [] for a board as thin as a sheet."""
+    thickness = pieces.get('board_thickness_mm', 0) / 1000
+    return [Block(board, thickness)] if thickness > 0 else []
+
+
 def tallest(pieces, position):
     return max((cb.piece_sizes(pieces, p)['height_mm'] / 1000 for p in position.values()), default=0.0)
 
@@ -605,7 +648,21 @@ def face_lean(arm, q, up):
     return math.asin(min(1.0, abs(float(arm.pose(q)[:3, 0] @ up))))
 
 
-def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=LINES,
+def lines_for(sizes):
+    """
+    The closing lines a piece may be held along, best first: all of LINES,
+    or only along the rank or the file if the piece says so (a knight's
+    head is thin one way: the jaws must close across it).
+    """
+    along = sizes.get('close_along')
+    if along == 'rank':
+        return ((1, 0), (-1, 0))
+    if along == 'file':
+        return ((0, 1), (0, -1))
+    return LINES
+
+
+def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=None,
                  seed=None, table=None, every=False):
     """
     The best grip at a point (on the board, or the capture spot) over the
@@ -615,8 +672,13 @@ def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=L
     'line', 'jaw' (open angle), 'clear_m', 'clear_of'; with `every`,
     also 'options': every line that would do.
     """
-    lines = [tuple(ln) for ln in lines]
-    lines += [ln for ln in across(board, place_point)
+    lines = [tuple(ln) for ln in (lines_for(sizes) if lines is None else lines)]
+    extra = across(board, place_point)
+    if sizes.get('close_along'):
+        # Held across its thin side a few degrees off, the piece still fits the open jaws.
+        extra = [ln for ln in extra if any(abs(pp.wrap(line_angle(ln) - line_angle(m))) <= CLOSE_TURN
+                                           for m in lines_for(sizes))]
+    lines += [ln for ln in extra
               if all(abs(pp.wrap(line_angle(ln) - line_angle(m))) > math.radians(2) for m in lines)]
     width = sizes['grip_width_mm'] / 1000
     offset = grip_offset(sizes, held)
@@ -683,7 +745,8 @@ def choose_capture_spot(arm, board, pieces):
     best = None
     for point, up in capture_spots(board, thickness):
         try:
-            g = plan_grip_at(arm, board, point, up, s, [], 0.05, held=True, table=(point, up))
+            g = plan_grip_at(arm, board, point, up, s, board_block(board, pieces), 0.05, held=True,
+                             table=(point, up))
         except kin.Unreachable:
             continue
         if best is None or g['tilt'] < best[1]:
@@ -704,11 +767,11 @@ def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
         raise PlanError(f'cannot pick the {name} on {a}: {exc}') from exc
     if b == cb.CAPTURED:
         point, up = spot
-        where, near_b = 'the spot off the board', []
+        where, near_b = 'the spot off the board', board_block(board, pieces)
     else:
         point, up, where = board.centre_of(b), board.up, b
         near_b = obstacles(board, pieces, occupied, b)
-    lines = [pick['line']] + [ln for ln in LINES if list(ln) != pick['line']]
+    lines = [tuple(pick['line'])] + [ln for ln in lines_for(sizes) if list(ln) != pick['line']]
     try:
         place = plan_grip_at(arm, board, point, up, sizes, near_b, rise, held=True, lines=lines,
                              table=(point, up))
@@ -730,6 +793,8 @@ def check_step(arm, board, pieces, occupied, p, here, tuck):
     over_board = (board.centre, board.up)
     under_b = p['plane'] if p['to'] == cb.CAPTURED else over_board
     others = obstacles(board, pieces, occupied)
+    # Down to the table beside a thick board, and up again: its side is in the way too.
+    at_b = others + (board_block(board, pieces) if p['to'] == cb.CAPTURED else [])
     open_a, open_b = (p['pick']['jaw'], None), (p['place']['jaw'], None)
     held = (p['held_jaw'], p['sizes'])
     legs = [(f'-> over {a}', here, p['pick']['hover'], 'transit', open_a, over_board),
@@ -754,7 +819,8 @@ def check_step(arm, board, pieces, occupied, p, here, tuck):
             p['carry'] = 'by the tuck'
             continue
         arm.keep_clear_leg(name, qa, qb, jaw)
-        room = min(room, arm.leg_clearance(name, qa, qb, jaw, under, others, holding))
+        room = min(room, arm.leg_clearance(name, qa, qb, jaw, under,
+                                           at_b if under is under_b else others, holding))
     return room
 
 
@@ -1061,23 +1127,37 @@ def load_board(path=None):
 
 
 def board_at(text):
-    """'x,y,turn' (mm from the pan axis, deg) -> a Board where the user might put it, for `reach`."""
-    x, y, turn = (float(v) for v in text.split(','))
+    """
+    'x,y,turn[,height]' (mm from the pan axis, deg; the playing surface's
+    height over the table, mm, 0 if left out) -> a Board where the user
+    might put it, for `reach`.
+    """
+    values = [float(v) for v in text.split(',')]
+    if len(values) not in (3, 4):
+        raise ValueError(f'{text!r}: x,y,turn or x,y,turn,height')
+    x, y, turn = values[:3]
+    height = values[3] if len(values) == 4 else 0.0
     axis = pan_axis()
     a = math.radians(turn)
     file_axis = np.array([-math.sin(a), math.cos(a), 0.0])
     rank_axis = np.array([math.cos(a), math.sin(a), 0.0])
-    return cb.Board(np.array([axis[0] + x / 1000, axis[1] + y / 1000, 0.0]), file_axis, rank_axis,
-                    np.array([0.0, 0.0, 1.0]))
+    return cb.Board(np.array([axis[0] + x / 1000, axis[1] + y / 1000, height / 1000]), file_axis,
+                    rank_axis, np.array([0.0, 0.0, 1.0]))
 
 
 # ------------------------------------------------------------------ reach
 
 def reach_square(arm, board, pieces, name, rise=0.05):
-    """One square, at the lowest and the highest grip of the pieces: the lines that work, the lean."""
+    """
+    One square, at the lowest and the highest grip of the pieces, and for
+    each piece that must be held along one line (a knight): the lines
+    that work, the lean.
+    """
     sizes = sorted(pieces['pieces'].values(), key=lambda s: s['grip_height_mm'])
+    checks = [('low', sizes[0]), ('high', sizes[-1])]
+    checks += [(piece, s) for piece, s in pieces['pieces'].items() if s.get('close_along')]
     out = {}
-    for label, s in (('low', sizes[0]), ('high', sizes[-1])):
+    for label, s in checks:
         try:
             g = plan_grip_at(arm, board, board.centre_of(name), board.up, s, [], rise, held=False,
                              every=True)
@@ -1109,13 +1189,17 @@ def cmd_reach(args):
             print(f'  {i + 1} of {len(names)} squares', flush=True)
     refused = sorted(n for n, r in result.items() if any('refused' in v for v in r.values()))
     say(f'\n  reach, {source}; {time.monotonic() - t0:.0f} s')
-    say('  lean of the jaw from straight down, deg, at the highest grip ("x": refused):')
+    say('  lean of the jaw from straight down, deg, at the highest grip ("x": refused; a piece\'s '
+        'letter: only that piece refused):')
     say('      ' + '   '.join(cb.FILES))
+    letters = {name: letter.upper() for letter, name in cb.NAMES.items()}
     for rank in range(7, -1, -1):
         row = []
         for f in range(8):
             r = result.get(cb.square_name(f, rank))
+            alone = [k for k, v in (r or {}).items() if 'refused' in v and k not in ('low', 'high')]
             row.append('  ' if r is None else ' x' if 'refused' in r['high'] or 'refused' in r['low']
+                       else ' ' + ''.join(letters.get(k, '?') for k in alone) if alone
                        else f'{r["high"]["tilt_deg"]:2d}')
         say(f'   {rank + 1} ' + ' '.join(f'{c:>3}' for c in row))
     for n in refused:
@@ -1455,8 +1539,8 @@ def main(argv=None):
             s.add_argument('--shots', type=int, default=3)
         if name == 'reach':
             s.add_argument('--squares', help='only these, e.g. e2,e4')
-            s.add_argument('--board-at', help='a board not yet measured: x,y,turn (mm from the pan '
-                                              'axis, deg: 0 has rank 1 nearest the arm)')
+            s.add_argument('--board-at', help='a board not yet measured: x,y,turn[,height] (mm from the pan '
+                                              'axis, deg: 0 has rank 1 nearest the arm; mm over the table)')
             s.add_argument('--verbose', action='store_true')
         if name == 'move':
             s.add_argument('move', help='e.g. e2e4; castling is the king\'s move, e1g1')
