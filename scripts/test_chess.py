@@ -507,9 +507,21 @@ class Plans(unittest.TestCase):
         gap = cm.Block(raised, 0.025).gap(self.arm.gripper_points(q, first['place']['jaw']))
         self.assertGreaterEqual(gap, cm.CLEAR_MIN)
 
-    def test_resting_over_the_board_is_refused(self):
-        with self.assertRaisesRegex(sb.PlanError, 'turned to the side'):
-            self.plan('e2e4', q0=rest(pan=0.0))
+    def test_a_fold_facing_the_board_turns_itself_aside_first(self):
+        plan = self.plan('e2e4', q0=rest(pan=0.0))
+        turned = plan['turned']
+        self.assertIsNotNone(turned)
+        self.assertGreater(abs(turned['shoulder_pan']), 0.5)
+        for n in ('shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper'):
+            self.assertEqual(turned[n], plan['start'][n], f'{n}: only the pan turns')
+        self.assertEqual(plan['tuck']['shoulder_pan'], turned['shoulder_pan'])
+        self.assertIsNone(self.plan('e2e4', q0=rest())['turned'], 'already aside: no turn')
+
+    def test_a_turn_that_swings_the_jaw_over_the_board_is_refused(self):
+        arm, board = self.arm, cm.board_at(BOARD_AT)
+        start = rest(pan=-1.2)
+        with self.assertRaisesRegex(sb.PlanError, 'swing low over the board'):
+            arm.turn_aside_leg(start, dict(start, shoulder_pan=1.2), board)
 
     def test_a_fold_facing_the_board_is_told_which_way_to_turn(self):
         arm, board = self.arm, cm.board_at(BOARD_AT)
@@ -650,6 +662,28 @@ class FakeMove(unittest.TestCase):
             cm.run_move(arm, plan, types.SimpleNamespace(step=False), {})
         self.assertNotIn('up and back, out of the fold', labels)
         self.assertEqual(labels[-1], 'to the upright rest')
+        self.assertTrue(cm.at_park(arm.positions()))
+
+    def test_a_fold_facing_the_board_turns_aside_before_it_rises(self):
+        rig = FakeRig(self)
+        arm = rig.arm
+        rig.fake.servos[arm.cal['shoulder_pan']['id']].pos = float(sb.count_of(arm.cal['shoulder_pan'], 0.0))
+        rig.answers = [('Type go', 'go')]
+        q0 = cm.check_start(arm)
+        plan = cm.plan_move(arm, cm.board_at(BOARD_AT), pieces(), cb.parse_fen('8/8/8/8/8/8/4P3/8 w - - 0 1'),
+                            'e2e4', q0)
+        labels = []
+        move = arm.move
+
+        def watch(target, *a, **kw):
+            labels.append(kw.get('label'))
+            return move(target, *a, **kw)
+        sizes = pieces()['pieces']['pawn']
+        held = arm.jaws.angle_for(sizes['grip_width_mm'] / 1000, cm.grip_offset(sizes, True)[2])
+        fa.STOPS[6] = (int(round(sb.count_of(arm.cal['gripper'], held))), None)
+        with mock.patch.object(arm, 'move', watch):
+            cm.run_move(arm, plan, types.SimpleNamespace(step=False), {})
+        self.assertEqual(labels[:2], ['turn aside, still folded', 'up and back, out of the fold'])
         self.assertTrue(cm.at_park(arm.positions()))
 
     def test_rest_lets_the_arm_down_into_a_hand(self):

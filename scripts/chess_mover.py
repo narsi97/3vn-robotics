@@ -32,8 +32,8 @@ gripper over the board. Which squares fail, how far each leans.
 
 `move`: from the upright rest the last move left it holding (PARK: the
 jaws pointing straight up over the base), or at the start of a session
-from the folded rest, turned to the side of the board, up out of the
-fold first. Then for each piece to move: open the jaw, over the piece,
+from the folded rest: if the fold faces the board, the arm first turns
+itself aside on its pan, still folded, then comes up out of the fold. Then for each piece to move: open the jaw, over the piece,
 straight down, grip, straight up, over the new square, straight down,
 let go, straight up; then up to the upright rest, where it stays,
 powered, until the next move. A capture first puts the captured piece
@@ -377,6 +377,36 @@ class Grips:
                 if np.any((f < edge) & (r < edge)):
                     raise PlanError('out of the rest: the jaw would pass low over the board. Fold the '
                                     'arm to its rest turned to the side, away from the board')
+
+    def low_over_board(self, q, jaw, board, margin=0.01):
+        """How far inside the board's outline (+ margin) the gripper's low part is, m (<= 0: outside)."""
+        edge = (4 * board.square + BORDER + margin)
+        d = self.gripper_points(q, jaw) - board.centre
+        low = (d @ board.up) < pp.LOW_JAW
+        if not low.any():
+            return -math.inf
+        f = edge - np.abs(d[low] @ board.file_axis)
+        r = edge - np.abs(d[low] @ board.rank_axis)
+        return float(np.minimum(f, r).max())
+
+    def turn_aside_leg(self, rest, turned, board):
+        """
+        The fold turned on its pan alone, under power, before it rises: the
+        jaw keeps its height, and its low part only ever gets farther from
+        the board, ending outside it.
+        """
+        self.check_servo_limits('turning aside', turned)
+        jaw = rest[self.gripper]
+        before = self.low_over_board(rest, jaw, board)
+        for s in np.linspace(0.0, 1.0, LEG_SAMPLES)[1:]:
+            q = dict(rest, shoulder_pan=rest['shoulder_pan'] + s * (turned['shoulder_pan'] - rest['shoulder_pan']))
+            inside = self.low_over_board(q, jaw, board)
+            if inside > max(before, 0.0) + 1e-4:
+                raise PlanError('turning aside: the jaw would swing low over the board')
+            before = inside
+        if before > 0:
+            raise PlanError('turning aside: the jaw would still be over the board')
+        self.keep_clear_leg('turning aside (folded)', rest, turned, jaw)
 
     def with_jaw(self, q, jaw):
         """q with the jaw `jaw` rad open (from closed), as keep_clear takes it."""
@@ -858,8 +888,22 @@ def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None):
         spot = found[0]
     start = {n: q0[n] for n in arm.names}
     parked = at_park(q0)
+    turned = None
+    if not parked:
+        try:
+            arm.exit_leg(start, arm.tuck(start), board)
+        except PlanError:
+            aside = turn_to_leave(arm, board, start, extra=math.radians(10))
+            if aside is None:
+                raise
+            turned = dict(start, shoulder_pan=aside[0])
+            arm.turn_aside_leg(start, turned, board)
+            say(f'  ok  the fold faces the board: the arm turns itself aside first, still folded, '
+                f'{math.degrees(start["shoulder_pan"]):+.0f} -> {math.degrees(aside[0]):+.0f} deg, '
+                f'{aside[1]}')
+    out_of = turned or start
     # Carries that cannot go straight go up by the tuck: the folded rest's, wherever the arm is.
-    tuck = arm.tuck(dict(start, **REST) if parked else start)
+    tuck = arm.tuck(dict(start, **REST) if parked else out_of)
     park = park_pose(arm, board, start)
     say(f'\n  planning {move}: ' + ', then '.join(
         f'{cb.NAMES[p.lower()]} {a} -> {"off the board" if b == cb.CAPTURED else b}' for a, b, p in moves))
@@ -868,8 +912,8 @@ def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None):
         here = start
         say('  ok  starting from the upright rest')
     else:
-        arm.exit_leg(start, tuck, board)
-        arm.keep_clear_leg('rest -> tuck (up and back)', start, tuck, start[arm.gripper])
+        arm.exit_leg(out_of, tuck, board)
+        arm.keep_clear_leg('rest -> tuck (up and back)', out_of, tuck, start[arm.gripper])
         say('  ok  out of the folded rest, beside the board')
         here = tuck
     try:
@@ -906,8 +950,8 @@ def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None):
         if p['to'] != cb.CAPTURED:
             standing[p['to']] = p['piece']
     say('  ok  back to the upright rest')
-    return {'move': move, 'steps': plans, 'start': start, 'parked': parked, 'tuck': tuck,
-            'park': park, 'after': after}
+    return {'move': move, 'steps': plans, 'start': start, 'parked': parked, 'turned': turned,
+            'tuck': tuck, 'park': park, 'after': after}
 
 
 def at_park(q, tolerance=REST_TOLERANCE):
@@ -1380,12 +1424,12 @@ def load_reach(board_path):
 
 # ------------------------------------------------------------------ the move, on the arm
 
-def turn_to_leave(arm, board, q0):
+def turn_to_leave(arm, board, q0, extra=math.radians(15)):
     """
     Where a folded arm the board is in the way of should be turned: (the
     pan that clears it with a margin, which way in words), or None when
     no turn of this fold does. The nearest pan out of the board's way,
-    then 15 deg more, within the pan's range.
+    then `extra` more, within the pan's range.
     """
     here = q0['shoulder_pan']
     best = None
@@ -1399,7 +1443,7 @@ def turn_to_leave(arm, board, q0):
                 arm.exit_leg(q, arm.tuck(q), board)
             except PlanError:
                 continue
-            aim = pan + sign * math.radians(15)
+            aim = pan + sign * extra
             aim = min(max(aim, arm.lower['shoulder_pan'] + 0.05), arm.upper['shoulder_pan'] - 0.05)
             if best is None or abs(aim - here) < abs(best - here):
                 best = aim
@@ -1440,6 +1484,8 @@ def run_move(arm, plan, args, seen):
     step = pp.go_on if args.step else (lambda _text: None)
     pp.arm_with_go(arm, plan['start'])
     seen['moving_since'] = time.monotonic()
+    if plan.get('turned'):
+        arm.move(plan['turned'], speed=bus.SPEED / 2, label='turn aside, still folded', clip=False)
     if not plan['parked']:
         arm.move(plan['tuck'], label='up and back, out of the fold', clip=False)
     for k, p in enumerate(plan['steps']):
@@ -1516,19 +1562,11 @@ def cmd_move(args):
     path = TRIALS / f'chess-{stamp()}.yaml'
     seen = {}
     try:
-        for attempt in range(3):
-            q0 = check_start(arm)
-            try:
-                plan = plan_move(arm, board, pieces, position, args.move, q0, reach, spot)
-                break
-            except PlanError as exc:
-                turn = turn_to_leave(arm, board, q0) if 'out of the rest' in str(exc) else None
-                if turn is None or attempt == 2:
-                    raise
-                pan, words = turn
-                say(f'\n  {exc}.\n  The arm is turned {math.degrees(q0["shoulder_pan"]):+.0f} deg; '
-                    f'turn it to about {math.degrees(pan):+.0f} deg: {words}.')
-                pp.wait('Turn the folded arm that way, keep it folded, let go')
+        q0 = check_start(arm)
+        plan = plan_move(arm, board, pieces, position, args.move, q0, reach, spot)
+        if plan['turned']:
+            record['turned_aside_deg'] = [round(math.degrees(q0['shoulder_pan']), 1),
+                                          round(math.degrees(plan['turned']['shoulder_pan']), 1)]
         if any(p['to'] == cb.CAPTURED for p in plan['steps']):
             pp.wait('A piece will be put down off the board: is that spot clear?')
         record['plan'] = [{'piece': cb.NAMES[p['piece'].lower()], 'from': p['from'],
@@ -1544,6 +1582,9 @@ def cmd_move(args):
         if args.plan_only:
             say('\n  planned only: nothing moved')
             return 0
+        if plan['turned']:
+            pp.wait('The arm turns itself aside first, still folded, its jaw low over the table: '
+                    'is the table clear beside it on that side?')
         say('\n  Hand on the power switch. ' + (
             'From the upright rest the arm unfolds over the board.' if plan['parked'] else
             'The arm comes up out of its fold first, then goes over the board.'))
