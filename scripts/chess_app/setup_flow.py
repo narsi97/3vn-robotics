@@ -16,6 +16,7 @@ and, when a run fails, what went wrong in plain words.
 import datetime
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -61,6 +62,24 @@ def when(name):
     """'chess-board-2026-12-21_153951.yaml' -> '2026-12-21 15:39'."""
     m = STAMP.search(str(name))
     return f'{m.group(1)} {m.group(2)}:{m.group(3)}' if m else None
+
+
+def changed_at(path):
+    """
+    When a file's contents last changed: its last commit, if the file is as git has it (a
+    checkout or a merge writes files anew, and their date then says nothing), else its date.
+    """
+    path = pathlib.Path(path)
+    mtime = datetime.datetime.fromtimestamp(path.stat().st_mtime)
+    try:
+        def git(*args):
+            return subprocess.run(['git', *args], cwd=path.parent, capture_output=True, text=True, timeout=5)
+        if git('diff', '--quiet', 'HEAD', '--', path.name).returncode != 0:
+            return mtime
+        out = git('log', '-1', '--format=%ct', '--', path.name).stdout.strip()
+        return datetime.datetime.fromtimestamp(int(out)) if out else mtime
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return mtime
 
 
 def stamp_time(name):
@@ -194,7 +213,7 @@ def reach_step(paths, board_path=None):
                                          'not the one in use: run the reach map again.')
     else:
         pieces_changed = paths.pieces.exists() and stamp_time(path.name) and \
-            datetime.datetime.fromtimestamp(paths.pieces.stat().st_mtime) > stamp_time(path.name)
+            changed_at(paths.pieces) > stamp_time(path.name)
         if pieces_changed:
             out.update(state='warn', summary=words + ' The piece sizes changed since: run the reach map again.')
         else:
