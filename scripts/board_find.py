@@ -60,6 +60,12 @@ EDGE_CONTRAST_MAX = 0.5  # of the board's contrast: squares past the edge mean i
 SADDLE_AT = 0.25         # squares from a corner, crosswise, its four squares are looked at
 SADDLE_MIN = 0.35        # of the board's contrast, every corner's four squares must show
 CORNERS_MIN = 12
+#: Further than the tracking looks (`wide`, from the look over the whole board): the shades
+#: tried coarsely first, each top apart then checked at the board's edge, then finely.
+WIDE_STEP = 0.003
+WIDE_TURN_STEP = math.radians(2)
+WIDE_PLATEAU = 0.85
+WIDE_KEEP = 0.8
 OUTLIER = 0.002          # m: a corner this far from the fit is dropped
 FIT_RMS_MAX = 0.0012     # m
 
@@ -207,27 +213,38 @@ def _island(good, start):
     return seen
 
 
-def _best(grey, board, trials, camera_in_base, k, d, offsets=None, shape=None):
+def _best(grey, board, trials, camera_in_base, k, d, offsets=None, shape=None, radius=None):
     """
     The middle of the boards tried that fit about as well as the best, the best contrast,
     the worst (the most negative: dark and light the wrong way round, a board slid by one
     square), and whether any of those that fit as well is at the edge of what was tried
     (the board may then be further). Each square is looked at well inside it, so the
     board slid a few mm fits as well as the true one: a flat top, whose middle is the true
-    board. Only the top joined to the best counts: the board one square along a diagonal
-    has the same shades.
+    board. The board one square along a diagonal has the same shades: of the tops apart,
+    the one whose middle is the least slide. With `radius`, slides only up to that far are
+    tried, a disc (a square's corners would reach a diagonal neighbour's top sooner).
     """
     score = _contrast(_shades(grey, trials, board, SQUARES, SAMPLE_AT, camera_in_base, k, d, offsets), DARK)
+    slide = np.hypot(trials[:, 0], trials[:, 1])
+    if radius is not None:
+        score = np.where(slide <= radius + 1e-9, score, np.nan)
     if np.all(np.isnan(score)):
         raise NotFound('the board is not in the picture')
     top = float(np.nanmax(score))
     good = np.nan_to_num(score, nan=-1e9) >= PLATEAU * top
     if shape is not None:
-        best = np.unravel_index(int(np.nanargmax(score)), shape)
-        good = _island(good.reshape(shape), best).reshape(-1)
+        grid, left, tops = good.reshape(shape), good.reshape(shape).copy(), []
+        while left.any():
+            island = _island(grid, np.unravel_index(int(np.argmax(left)), shape))
+            left &= ~island
+            tops.append(island.reshape(-1))
+        good = min(tops, key=lambda top_: float(np.hypot(*trials[top_, :2].mean(axis=0))))
     near = trials[good]
     lo, hi = trials.min(axis=0), trials.max(axis=0)
-    edge = bool(np.any(np.isclose(near, lo) | np.isclose(near, hi)))
+    tried = hi > lo         # a turn not tried is no edge
+    edge = bool(np.any((np.isclose(near, lo) | np.isclose(near, hi))[:, tried]))
+    if radius is not None:
+        edge = edge or bool(np.any(slide[good] > radius - SLIDE_STEP / 2))
     return near.mean(axis=0), top, float(np.nanmin(score)), edge
 
 
@@ -241,13 +258,47 @@ def _grid(span, step, turn_span, turn_step, around=(0.0, 0.0, 0.0)):
     return g + np.asarray(around), (len(ax), len(ax), len(turns))
 
 
-def by_shades(grey, board, camera_in_base, k, d, offsets=None):
+def by_shades(grey, board, camera_in_base, k, d, offsets=None, slide_max=SLIDE_MAX, turns=True):
     """
     (dx, dy, turn), contrast, worst, at the edge: the slide and turn whose squares' shades
-    fit best, to a few mm.
+    fit best, to a few mm. Without `turns`, slides only: seen close by, a few squares
+    turned about the board's middle look much like the same squares slid.
     """
-    trials, shape = _grid(SLIDE_MAX + SEARCH_PAST, SLIDE_STEP, TURN_MAX + TURN_PAST, TURN_STEP)
-    return _best(grey, board, trials, camera_in_base, k, d, offsets, shape)
+    trials, shape = _grid(slide_max + SEARCH_PAST, SLIDE_STEP, (TURN_MAX + TURN_PAST) if turns else 0.0,
+                          TURN_STEP)
+    return _best(grey, board, trials, camera_in_base, k, d, offsets, shape, radius=slide_max + SEARCH_PAST)
+
+
+def wide_shades(grey, board, camera_in_base, k, d, offsets, wide):
+    """
+    The board further off than the tracking looks, up to `wide`: ((dx, dy, turn), contrast)
+    or None. Tried coarsely first; every top apart (WIDE_PLATEAU: coarsely, the true board's
+    may come out a little under a look-alike's) then finely about its middle. The board one
+    square along a diagonal, or two along a side, shows the same shades, but squares past
+    its edge where the frame should be: of the fine fits as good as WIDE_KEEP of the best,
+    the nearest whose edge shows none.
+    """
+    trials, shape = _grid(wide + SEARCH_PAST, WIDE_STEP, TURN_MAX + TURN_PAST, WIDE_TURN_STEP)
+    score = _contrast(_shades(grey, trials, board, SQUARES, SAMPLE_AT, camera_in_base, k, d, offsets), DARK)
+    score = np.where(np.hypot(trials[:, 0], trials[:, 1]) <= wide + SEARCH_PAST, score, np.nan)
+    if np.all(np.isnan(score)) or np.nanmax(score) < CONTRAST_MIN:
+        return None
+    good = (np.nan_to_num(score, nan=-1e9) >= WIDE_PLATEAU * float(np.nanmax(score))).reshape(shape)
+    left, fits = good.copy(), []
+    while left.any():
+        island = _island(good, np.unravel_index(int(np.argmax(left)), shape))
+        left &= ~island
+        middle = trials[island.reshape(-1)].mean(axis=0)
+        fine, fine_shape = _grid(WIDE_STEP * 2, SLIDE_STEP, WIDE_TURN_STEP * 2, TURN_STEP, around=middle)
+        best, contrast, _, _ = _best(grey, board, fine, camera_in_base, k, d, offsets, fine_shape)
+        edge = edge_contrast(grey, slid(board, *best), camera_in_base, k, d, offsets)
+        fits.append((best, contrast, edge))
+    top = max(c for _, c, _ in fits)
+    fair = [(b, c) for b, c, e in fits
+            if c >= WIDE_KEEP * top and (math.isnan(e) or e <= EDGE_CONTRAST_MAX * c)]
+    if not fair:
+        return None
+    return min(fair, key=lambda f: float(np.hypot(f[0][0], f[0][1])))
 
 
 def edge_contrast(grey, board, camera_in_base, k, d, offsets=None):
@@ -304,7 +355,7 @@ def expected_sign(n):
     return -1 if (i + j) % 2 == 0 else 1
 
 
-def corners_near(grey, board, camera_in_base, k, d, contrast, offsets=None):
+def corners_near(grey, board, camera_in_base, k, d, contrast, offsets=None, corners_min=CORNERS_MIN):
     """
     The inner corners found near where `board` (and the offsets) put them, each kept only
     where its four squares show light and dark crosswise: [(n, pixel)], n its place in INNER
@@ -320,7 +371,7 @@ def corners_near(grey, board, camera_in_base, k, d, contrast, offsets=None):
     win = int(np.clip(0.2 * np.nanmin(np.where(front, square_px, np.nan)), 3, 12))
     inside = (front & (predicted[:, 0] > win + 2) & (predicted[:, 1] > win + 2)
               & (predicted[:, 0] < w - win - 3) & (predicted[:, 1] < h - win - 3))
-    if inside.sum() < CORNERS_MIN:
+    if inside.sum() < corners_min:
         raise NotFound(f'only {int(inside.sum())} of the board\'s 49 corners are in the picture')
     pts = predicted[inside].astype(np.float32).reshape(-1, 1, 2)
     refined = cv2.cornerSubPix(grey, pts.copy(), (win, win), (-1, -1),
@@ -415,7 +466,7 @@ def whole_grid(image, board, camera_in_base, k, d, offsets=None):
     return [int(w) for w in which[keep]], px[keep]
 
 
-def fit_corners(board, found, camera_in_base, k, d, offsets=None, drop=True):
+def fit_corners(board, found, camera_in_base, k, d, offsets=None, drop=True, corners_min=CORNERS_MIN):
     """
     The board slid and turned to fit the corners found ([(n, pixel)]): (dx, dy, turn,
     residuals m, kept mask). With `drop`, the corner furthest from the fit is dropped
@@ -430,13 +481,14 @@ def fit_corners(board, found, camera_in_base, k, d, offsets=None, drop=True):
     while True:
         dx, dy, turn, residual = fit_slide(model[keep], seen[keep], board.centre[:2])
         worst = int(np.argmax(residual))
-        if not drop or residual[worst] <= OUTLIER or keep.sum() <= CORNERS_MIN:
+        if not drop or residual[worst] <= OUTLIER or keep.sum() <= corners_min:
             break
         keep[np.flatnonzero(keep)[worst]] = False
     return dx, dy, turn, residual, keep, seen
 
 
-def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX):
+def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX, corners_min=CORNERS_MIN,
+         slide_max=SLIDE_MAX, turns=True, wide=None):
     """
     The board found again near `board` (its top, laid flat) in a picture taken from
     `camera_in_base`. `offsets` (49 x 2, m) are how far the camera saw each corner from
@@ -445,7 +497,11 @@ def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX):
     same from the same pose), and with them a slide is told from that warp.
     Returns {'board', 'how', 'slid_mm', 'along_mm', 'turned_deg', 'corners', 'rms_mm',
     'contrast', 'pixels', 'offsets'} ('offsets': each corner's, found against the board
-    found, NaN where not seen) or raises NotFound saying why.
+    found, NaN where not seen) or raises NotFound saying why. Close over one square
+    fewer corners are in view: `corners_min` and `slide_max` say how few will do, and
+    how far it may have gone; without `turns`, the squares' shades are tried slid only
+    (the corners then say how it is turned). With `wide`, a board not found within
+    `slide_max` is looked for up to `wide` away (wide_shades).
     """
     level(board)
     whole = whole_grid(image, board, camera_in_base, k, d, offsets)
@@ -463,7 +519,18 @@ def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX):
         return _result(board, dx, dy, turn, rms, None, found, keep, camera_in_base, k, d,
                        f'the whole grid ({len(found)} of 49 corners)')
     grey = (image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)).astype(np.float32)
-    (dx, dy, turn), contrast, worst, at_edge = by_shades(grey, board, camera_in_base, k, d, offsets)
+    (dx, dy, turn), contrast, worst, at_edge = by_shades(grey, board, camera_in_base, k, d, offsets, slide_max,
+                                                         turns)
+    how = 'the pieces left in view'
+    if wide:
+        edge = math.nan if at_edge or contrast < CONTRAST_MIN else edge_contrast(
+            grey, slid(board, dx, dy, turn), camera_in_base, k, d, offsets)
+        if at_edge or contrast < CONTRAST_MIN or (not math.isnan(edge) and edge > EDGE_CONTRAST_MAX * contrast):
+            further = wide_shades(grey, board, camera_in_base, k, d, offsets, wide)
+            if further is not None:
+                (dx, dy, turn), contrast = further
+                at_edge, slide_max = False, wide
+                how = f'the pieces left in view, the board looked for up to {wide * 1000:.0f} mm off'
     if contrast < CONTRAST_MIN and -worst >= CONTRAST_MIN:
         raise NotFound('the board has moved by about a whole square (its light squares are where '
                        'the dark ones were): measure it again (make chess-board)')
@@ -471,7 +538,7 @@ def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX):
         raise NotFound(f'no board in the picture: its light and dark squares differ by only '
                        f'{contrast:.0f} grey levels (is it the wrist camera?)')
     if at_edge:
-        raise NotFound(f'the board has moved more than {SLIDE_MAX * 1000:.0f} mm or '
+        raise NotFound(f'the board has moved more than {slide_max * 1000:.0f} mm or '
                        f'{math.degrees(TURN_MAX):.0f} deg from where it was: measure it again '
                        '(make chess-board)')
     near = slid(board, dx, dy, turn)
@@ -479,20 +546,21 @@ def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX):
     if not math.isnan(edge) and edge > EDGE_CONTRAST_MAX * contrast:
         raise NotFound('the squares go on past where the board\'s edge should be: it has moved by '
                        'whole squares. Measure it again (make chess-board)')
-    found = corners_near(grey, near, camera_in_base, k, d, contrast, offsets)
-    if len(found) < CORNERS_MIN:
+    found = corners_near(grey, near, camera_in_base, k, d, contrast, offsets, corners_min)
+    if len(found) < corners_min:
         raise NotFound(f'only {len(found)} of the board\'s corners could be seen clearly '
-                       f'(at least {CORNERS_MIN} wanted): pieces in the way, or the light')
-    dx, dy, turn, residual, keep, _ = fit_corners(board, found, camera_in_base, k, d, offsets)
+                       f'(at least {corners_min} wanted): pieces in the way, or the light')
+    dx, dy, turn, residual, keep, _ = fit_corners(board, found, camera_in_base, k, d, offsets,
+                                                  corners_min=corners_min)
     rms = float(np.sqrt(np.mean(residual ** 2)))
-    if keep.sum() < CORNERS_MIN or rms > rms_max:
+    if keep.sum() < corners_min or rms > rms_max:
         raise NotFound(f'the corners seen do not fit one board: {rms * 1000:.1f} mm apart '
                        f'over {int(keep.sum())} corners')
-    if math.hypot(dx, dy) > SLIDE_MAX or abs(turn) > TURN_MAX:
+    if math.hypot(dx, dy) > slide_max or abs(turn) > TURN_MAX:
         raise NotFound(f'the board has moved {math.hypot(dx, dy) * 1000:.0f} mm, '
                        f'{math.degrees(turn):.1f} deg: measure it again (make chess-board)')
     return _result(board, dx, dy, turn, rms, contrast, found, keep, camera_in_base, k, d,
-                   f'{int(keep.sum())} corners the pieces left in view')
+                   f'{int(keep.sum())} corners {how}')
 
 
 def _result(board, dx, dy, turn, rms, contrast, found, keep, camera_in_base, k, d, how):

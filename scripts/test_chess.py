@@ -126,37 +126,56 @@ def look_at(eye, target, up=(1.0, 0.0, 0.0)):
     return m
 
 
+_RAYS = {}
+
+
+def _rays(k, d, size, over):
+    """Each picture point's ray in the camera frame (z 1), `over` x `over` points a pixel."""
+    key = (np.asarray(k, float).tobytes(), np.asarray(d, float).tobytes(), size, over)
+    if key not in _RAYS:
+        w, h = size
+        u, v = np.meshgrid((np.arange(w * over) + 0.5) / over - 0.5, (np.arange(h * over) + 0.5) / over - 0.5)
+        xy = cv2.undistortPoints(np.c_[u.ravel(), v.ravel()].reshape(-1, 1, 2), k, d).reshape(-1, 2)
+        _RAYS[key] = np.c_[xy, np.ones(len(xy))]
+    return _RAYS[key]
+
+
 def draw_board(camera_in_base, corner0, truth, light=205, dark=70, wood=60, inlay=215, k=K, d=D,
-               size=(640, 480)):
+               size=(640, 480), over=2):
     """
     The user's board as the camera sees it: the wood border, the light
     inlay strip, the 64 squares, a1 dark as `truth` (a Board) names them.
     `corner0` is the board frame (the first inner corner, x along a row
-    of corners, y along a column) in the base frame. Returns a BGR picture.
+    of corners, y along a column) in the base frame. Each pixel is the
+    mean of `over` x `over` rays traced from the camera to the board's top
+    (so a board partly under or behind the camera, close by, comes out
+    right too). Returns a BGR picture.
     """
     s = cb.SQUARE
-    into = np.linalg.inv(camera_in_base) @ corner0
-
-    def poly(points):
-        pts = np.array([into[:3, :3] @ np.array([u, v, 0.0]) + into[:3, 3] for u, v in points])
-        px, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), k, d)
-        return np.round(px.reshape(-1, 2) * 16).astype(np.int32)
-
-    image = np.full((size[1], size[0]), 150, np.uint8)
     lo, hi = -s, 7 * s
-    for grow, shade in ((cm.BORDER, wood), (0.2 * 0.0254, inlay)):
-        cv2.fillConvexPoly(image, poly([(lo - grow, lo - grow), (hi + grow, lo - grow),
-                                        (hi + grow, hi + grow), (lo - grow, hi + grow)]),
-                           shade, lineType=cv2.LINE_AA, shift=4)
+    dirs = _rays(k, d, size, over) @ camera_in_base[:3, :3].T
+    origin, normal, at = camera_in_base[:3, 3], corner0[:3, 2], corner0[:3, 3]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = ((at - origin) @ normal) / (dirs @ normal)
+    hit = origin + np.where(t > 0, t, np.nan)[:, None] * dirs
+    u, v = ((hit - at) @ corner0[:3, :2]).T
+    shades = np.empty((8, 8))
     for i in range(8):
         for j in range(8):
-            u, v = lo + i * s, lo + j * s
-            middle = corner0[:3, :3] @ np.array([u + s / 2, v + s / 2, 0.0]) + corner0[:3, 3]
+            middle = corner0[:3, :3] @ np.array([lo + (i + 0.5) * s, lo + (j + 0.5) * s, 0.0]) + corner0[:3, 3]
             f, r, _ = truth.local(middle)
-            shade = dark if cb.dark(cb.square_name(round(f), round(r))) else light
-            cv2.fillConvexPoly(image, poly([(u, v), (u + s, v), (u + s, v + s), (u, v + s)]), shade,
-                               lineType=cv2.LINE_AA, shift=4)
-    noisy = image.astype(np.float32) + np.random.default_rng(3).normal(0, 2.0, image.shape)
+            shades[i, j] = dark if cb.dark(cb.square_name(round(f), round(r))) else light
+    image = np.full(len(u), 150.0)
+    with np.errstate(invalid='ignore'):
+        for grow, shade in ((cm.BORDER, wood), (0.2 * 0.0254, inlay)):
+            image[(u > lo - grow) & (u < hi + grow) & (v > lo - grow) & (v < hi + grow)] = shade
+        on = (u > lo) & (u < hi) & (v > lo) & (v < hi)
+    i = np.floor((u[on] - lo) / s).astype(int).clip(0, 7)
+    j = np.floor((v[on] - lo) / s).astype(int).clip(0, 7)
+    image[on] = shades[i, j]
+    w, h = size
+    image = cv2.resize(image.reshape(h * over, w * over).astype(np.float32), (w, h), interpolation=cv2.INTER_AREA)
+    noisy = image + np.random.default_rng(3).normal(0, 2.0, image.shape)
     return cv2.cvtColor(np.clip(noisy, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
 
 
@@ -383,6 +402,15 @@ class FindAgain(unittest.TestCase):
         along = self.truth.file_axis * cb.SQUARE      # a whole square: never taken for its neighbour
         with self.assertRaisesRegex(bf.NotFound, 'measure it again'):
             bf.find(self.full, self.nudged(along[0], along[1], 0.0), self.camera, K, D)
+
+    def test_a_board_moved_a_square_under_the_pieces_is_told_from_its_look_alikes_by_its_edge(self):
+        # 2026-12-21 16:37: moved 23 mm by hand. A square along a side the shades are the other
+        # way round, one along a diagonal the same: the board's own edge tells which it is.
+        along = self.truth.file_axis * cb.SQUARE
+        for dx, dy, turn in ((0.007, 0.022, 0.8), (along[0], along[1], 0.0), (-0.02, -0.02, -1.5)):
+            found = bf.find(self.full, self.nudged(dx, dy, turn), self.camera, K, D, wide=cm.LOOK_WIDE)
+            self.assertIn('up to 35 mm off', found['how'])
+            self.assertLess(self.off_mm(found['board']), 0.7, (dx, dy, turn))
 
     def test_a_picture_without_the_board_is_refused(self):
         noise = np.random.default_rng(2).integers(100, 140, self.empty.shape).astype(np.uint8)
@@ -834,16 +862,27 @@ class FakeMove(unittest.TestCase):
         self.assertEqual(cm.fold_advice(rig.arm, dict(cm.REST, shoulder_pan=1.2, gripper=0.0)), '')
 
 class FakeCamera:
-    """The wrist camera over a drawn board: wherever the fake arm's joints put it, the real lens."""
+    """
+    The wrist camera over a drawn board: wherever the fake arm's joints put it, the real lens;
+    `error` (4 x 4, base frame, or a function of the joints giving one) is how far the arm
+    really is from where its joints say.
+    """
 
-    def __init__(self, rig, board):
+    def __init__(self, rig, board, error=None):
         self.rig, self.board = rig, board
+        self.error = error
         self.warm = wc.Arm(wc.load_profile())
         self.model, self.k, self.d = wc.load_lens()
         self.cam = self.warm.camera_on_link(self.warm.part['camera'])
 
+    def error_at(self, q):
+        if self.error is None:
+            return np.eye(4)
+        return self.error(q) if callable(self.error) else self.error
+
     def read(self):
-        camera = self.warm.link_pose(self.rig.arm.positions()) @ self.cam
+        q = self.rig.arm.positions()
+        camera = self.error_at(q) @ self.warm.link_pose(q) @ self.cam
         return True, draw_board(camera, board_frame(self.board), self.board, k=self.k, d=self.d,
                                 size=(self.model.width, self.model.height))
 
@@ -881,11 +920,11 @@ class LookFirst(unittest.TestCase):
         reach.write_text(yaml.safe_dump({'board': cm.plain_path(self.board_path), 'refused': []}))
         (tmp / 'calibration/chess-reach-latest.txt').write_text(reach.name + '\n')
         self.truth = self.measured
-        self.cameras = []
+        self.cameras, self.error = [], None
 
         def camera(number, model):
             self.cameras.append(number)
-            return FakeCamera(self.rig, self.truth)
+            return FakeCamera(self.rig, self.truth, self.error)
         patcher = mock.patch.object(cm, 'open_look_camera', camera)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -934,6 +973,62 @@ class LookFirst(unittest.TestCase):
         got, want = grip_centre(planned[0]), grip_centre(on_truth)
         self.assertLess(np.linalg.norm(got - want) * 1000, 0.8)
         self.assertGreater(np.linalg.norm(got[:2] - self.measured.centre_of('e4')[:2]) * 1000, moved - 4)
+
+    def test_low_over_the_board_the_arm_aims_off_and_the_close_look_puts_the_jaw_on_the_square(self):
+        # The arm 7 mm shorter and 4 mm to one side of where its joints say, everywhere. The look
+        # from high up takes that for where the board is; over the square, close by, it shows.
+        self.error = np.eye(4)
+        self.error[:3, 3] = (-0.007, 0.004, 0.0)
+        trial = self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1')
+        self.assertEqual(trial['outcome'], 'done')
+        done, planned = trial['steps'][0], trial['plan'][0]['targets']
+        sizes = pieces()['pieces']['pawn']
+        arm = self.rig.arm
+        for which, target, held in (('pick', 'pick', False), ('place', 'place', True)):
+            tries = done[f'near_{which}']['tries']
+            self.assertAlmostEqual(math.hypot(*tries[0]['jaw_off_mm']), 8.1, delta=1.0)
+            self.assertLess(math.hypot(*tries[-1]['jaw_off_mm']), 1.0)
+            down = done[f'down_{which}']['tries']
+            self.assertLess(math.hypot(*down[0]['jaw_off_mm']), 1.5)
+            self.assertLessEqual(done[f'nudge_{which}_mm'][-1], cm.NUDGE_MM)
+            # Where the jaw really was: the arm's error and all, against a perfect arm's plan.
+            arm.use_grip(cm.grip_offset(sizes, held))
+            really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
+            self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[target])) * 1000, 1.5, which)
+
+    def test_down_where_it_lets_go_the_camera_puts_the_piece_on_the_square_where_the_look_over_it_could_not(self):
+        # 2026-12-21: the close look over the square left the jaw 1.6-3.6 mm off; down there
+        # the camera saw 2.9-3.3. Here the arm is 3 mm and 3 mm from where its joints say as
+        # far down as the piece, and right where they say from 45 mm over the board up. Down
+        # at the pick it only looks (too unsteady there to move the open jaws by, 17:08).
+        arm, top = self.rig.arm, self.measured.centre[2]
+
+        def error(q):
+            e = np.eye(4)
+            e[:3, 3] = np.array([-0.003, 0.003, 0.0]) * float(np.clip((0.045 - (arm.tool_at(q)[2] - top)) / 0.02,
+                                                                      0.0, 1.0))
+            return e
+        self.error = error
+        trial = self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1')
+        self.assertEqual(trial['outcome'], 'done')
+        done, planned = trial['steps'][0], trial['plan'][0]['targets']
+        sizes = pieces()['pieces']['pawn']
+        for which, target, held in (('pick', 'pick', False), ('place', 'place', True)):
+            self.assertLess(math.hypot(*done[f'near_{which}']['tries'][0]['jaw_off_mm']), 1.0,
+                            'over the square the arm is where its joints say')
+            down = done[f'down_{which}']['tries']
+            self.assertAlmostEqual(math.hypot(*down[0]['jaw_off_mm']), 4.2, delta=1.0)
+            arm.use_grip(cm.grip_offset(sizes, held))
+            q = done[f'reached_{which}']
+            really = np.linalg.norm((error(q) @ np.append(arm.pinch_at(q), 1.0))[:3]
+                                    - arm.pinch_at(planned[target])) * 1000
+            if which == 'pick':
+                self.assertEqual(len(down), 1, 'down at the pick it only looks')
+                self.assertAlmostEqual(really, 4.2, delta=1.0)
+            else:
+                self.assertEqual(len(down), 2, 'moved by what it saw, and looked again')
+                self.assertLess(math.hypot(*down[-1]['jaw_off_mm']), 1.0)
+                self.assertLess(really, 1.2)
 
     def test_a_board_that_cannot_be_found_stops_the_move_at_the_upright_rest(self):
         self.rig.answers = [('Type go', 'go')]

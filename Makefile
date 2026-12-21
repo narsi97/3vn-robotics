@@ -524,7 +524,10 @@ same-move-compare:
 # The *-terminal targets: on a Mac, only an app the user granted camera
 # permission (Terminal.app) may open the camera, so the command is written
 # to a .command file ($$f) and opened there. Linux and Windows have no such
-# gate: it runs right here, in this terminal.
+# gate: it runs right here, in this terminal. The chess targets name the
+# file after the shell's process id: opened again while the last run's
+# window still waits for Enter, the same file only brings that window
+# forward and nothing runs (2026-12-21, twice).
 IN_TERMINAL = if [ "$$(uname)" = Darwin ]; then open -a Terminal $$f; echo "  opened Terminal: $$f"; \
 	  else sh $$f; fi
 
@@ -582,7 +585,7 @@ arm-test: camera-host
 chess-board: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(WHITE)" || { echo "  WHITE=near|far|left|right: where white sits, seen from the arm"; exit 1; }
-	@f=$${TMPDIR:-/tmp}/3vn-chess-board.command; \
+	@f=$${TMPDIR:-/tmp}/3vn-chess-board-$$$$.command; \
 	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py board --white %s --camera %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(WHITE)" "$(or $(WRIST_CAMERA),1)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
@@ -593,7 +596,7 @@ chess-reach: camera-host
 chess-move: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(MOVE)" || { echo "  MOVE=e2e4: the move, as its two squares"; exit 1; }
-	@f=$${TMPDIR:-/tmp}/3vn-chess-move.command; \
+	@f=$${TMPDIR:-/tmp}/3vn-chess-move-$$$$.command; \
 	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py move %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(MOVE)" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
@@ -601,14 +604,14 @@ chess-move: camera-host
 chess-look: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(SQUARE)" || { echo "  SQUARE=e4: the square the piece was put on"; exit 1; }
-	@f=$${TMPDIR:-/tmp}/3vn-chess-look.command; \
+	@f=$${TMPDIR:-/tmp}/3vn-chess-look-$$$$.command; \
 	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-rest: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
-	@f=$${TMPDIR:-/tmp}/3vn-chess-rest.command; \
+	@f=$${TMPDIR:-/tmp}/3vn-chess-rest-$$$$.command; \
 	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py rest %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(if $(PORT),--port $(PORT))" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)

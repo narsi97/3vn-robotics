@@ -1,0 +1,137 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move b7b5)
+date: '2026-12-21'
+started: '2026-12-21T17:36:29'
+provenance: measured
+board: chess-board-2026-12-21_153951.yaml
+move: b7b5
+position_before: 8/1p6/8/8/8/8/8/8
+outcome: done
+plan:
+- piece: pawn
+  from: b7
+  to: b5
+  pick_tilt_deg: 10
+  place_tilt_deg: 10
+  line: diagonal toward a8
+  clear_mm: .inf
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.2623
+      shoulder_lift: -0.1964
+      elbow_flex: 0.2042
+      wrist_flex: 1.3885
+      wrist_roll: 1.075
+    pick:
+      shoulder_pan: 0.2624
+      shoulder_lift: -0.1751
+      elbow_flex: 0.4048
+      wrist_flex: 1.1666
+      wrist_roll: 1.0652
+    over_to:
+      shoulder_pan: 0.2066
+      shoulder_lift: 0.2869
+      elbow_flex: -0.4131
+      wrist_flex: 1.5223
+      wrist_roll: 1.0036
+    place:
+      shoulder_pan: 0.2066
+      shoulder_lift: 0.2724
+      elbow_flex: -0.1697
+      wrist_flex: 1.2936
+      wrist_roll: 0.9994
+board_seen:
+  how: 33 corners the pieces left in view
+  first_look: false
+  corners: 33
+  rms_mm: 0.94
+  moved_mm: 0.5
+  since_measured_mm: 25.1
+  picture: datasets/chess/look-move-2026-12-21_173630/seen.png
+position_after: 8/8/8/1p6/8/8/8/8
+cycle_s: 106.9
+steps:
+- piece: pawn
+  from: b7
+  to: b5
+  near_pick:
+    tries:
+    - how: 10 corners the pieces left in view
+      rms_mm: 0.72
+      jaw_off_mm:
+      - 6.3
+      - -2.4
+      picture: datasets/chess/look-move-2026-12-21_173630/0-pick-b7-0.png
+    - how: 7 corners the pieces left in view
+      rms_mm: 0.97
+      jaw_off_mm:
+      - -0.7
+      - 2.9
+      picture: datasets/chess/look-move-2026-12-21_173630/0-pick-b7-1.png
+    - how: 9 corners the pieces left in view
+      rms_mm: 0.85
+      jaw_off_mm:
+      - 2.7
+      - -1.6
+      picture: datasets/chess/look-move-2026-12-21_173630/0-pick-b7-2.png
+  nudge_pick_mm:
+  - 4.0
+  - 2.4
+  - 2.4
+  - 2.4
+  - 2.4
+  down_pick:
+    tries:
+    - not_found: 'only 5 of the board''s corners could be seen clearly (at least 6
+        wanted): pieces in the way, or the light'
+      picture: datasets/chess/look-move-2026-12-21_173630/0-pick-b7-down.png
+  reached_pick:
+    shoulder_pan: 0.2884
+    shoulder_lift: -0.1549
+    elbow_flex: 0.3927
+    wrist_flex: 1.1689
+    wrist_roll: 1.0723
+    gripper: 0.2746
+  jaw_closed_deg: 6.2
+  jaw_expected_deg: 7.9
+  jaw_hold:
+    squeeze_deg: 4.0
+    load: 0.2
+  near_place:
+    tries:
+    - how: 11 corners the pieces left in view
+      rms_mm: 0.84
+      jaw_off_mm:
+      - 10.6
+      - 0.2
+      picture: datasets/chess/look-move-2026-12-21_173630/0-place-b5-0.png
+    - how: 10 corners the pieces left in view
+      rms_mm: 0.86
+      jaw_off_mm:
+      - 3.1
+      - -1.4
+      picture: datasets/chess/look-move-2026-12-21_173630/0-place-b5-1.png
+    - not_found: 'only 0 of the board''s corners could be seen clearly (at least 6
+        wanted): pieces in the way, or the light'
+      picture: datasets/chess/look-move-2026-12-21_173630/0-place-b5-2.png
+  nudge_place_mm:
+  - 11.1
+  - 10.5
+  - 0.8
+  down_place:
+    tries:
+    - how: 9 corners the pieces left in view
+      jaw_off_mm:
+      - -0.6
+      - 0.8
+      picture: datasets/chess/look-move-2026-12-21_173630/0-place-b5-down.png
+  reached_place:
+    shoulder_pan: 0.2608
+    shoulder_lift: 0.2761
+    elbow_flex: -0.1795
+    wrist_flex: 1.2931
+    wrist_roll: 1.06
+    gripper: 0.0491
+  placed: true
+ended: '2026-12-21T17:38:21'
+note: 'the user saw it fail: the second small move over b7 put the jaw round the pawn so that it held it by its tip, and the pawn flew out before it was put down. Done by the log only.'

@@ -1,0 +1,46 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move b7b5)
+date: '2026-12-21'
+started: '2026-12-21T16:37:00'
+provenance: measured
+board: chess-board-2026-12-21_153951.yaml
+move: b7b5
+position_before: 8/1p6/8/8/8/8/8/8
+outcome: 'stopped: the board was not found from the look: the board has moved more
+  than 12 mm or 5 deg from where it was: measure it again (make chess-board) (the
+  picture: datasets/chess/look-move-2026-12-21_163728/not-found.png)'
+plan:
+- piece: pawn
+  from: b7
+  to: b5
+  pick_tilt_deg: 10
+  place_tilt_deg: 10
+  line: diagonal toward a8
+  clear_mm: .inf
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.3652
+      shoulder_lift: -0.2029
+      elbow_flex: 0.208
+      wrist_flex: 1.3911
+      wrist_roll: 1.1612
+    pick:
+      shoulder_pan: 0.3653
+      shoulder_lift: -0.1823
+      elbow_flex: 0.4093
+      wrist_flex: 1.1692
+      wrist_roll: 1.1511
+    over_to:
+      shoulder_pan: 0.292
+      shoulder_lift: 0.2638
+      elbow_flex: -0.3798
+      wrist_flex: 1.5121
+      wrist_roll: 1.0754
+    place:
+      shoulder_pan: 0.2921
+      shoulder_lift: 0.2524
+      elbow_flex: -0.1412
+      wrist_flex: 1.2851
+      wrist_roll: 1.0697
+stopped_after_s: 31.6
+ended: '2026-12-21T16:37:39'
