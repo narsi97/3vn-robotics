@@ -512,7 +512,7 @@ class FakeRig:
 
 class FakeMove(unittest.TestCase):
 
-    def test_e2e4_from_the_rest_back_to_it_the_pawn_let_go_over_e4(self):
+    def test_e2e4_from_the_folded_rest_to_the_upright_one_the_pawn_let_go_over_e4(self):
         rig = FakeRig(self)
         arm, board = rig.arm, cm.board_at(BOARD_AT)
         sizes = pieces()['pieces']['pawn']
@@ -528,7 +528,7 @@ class FakeMove(unittest.TestCase):
             let_go.append(True)
             return ''
         rig.answers = [('Type go', 'go'), ('Close the jaw', close), ('Put it down', put_down)]
-        q0 = cm.check_rest(arm)
+        q0 = cm.check_start(arm)
         plan = cm.plan_move(arm, board, pieces(), cb.parse_fen(cb.START), 'e2e4', q0)
         seen = {}
         opened_at = []
@@ -550,19 +550,56 @@ class FakeMove(unittest.TestCase):
         piece = pose[:3, 3] + pose[:3, :3] @ np.array(cm.grip_offset(sizes, True))
         off = math.hypot(*board.offset_mm('e4', piece))
         self.assertLess(off, 6.0, f'let go {off:.1f} mm from e4\'s centre (the fake\'s sag)')
+        self.assertFalse(plan['parked'])
         back = arm.positions()
-        for n in ('shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll'):
-            self.assertAlmostEqual(back[n], q0[n], delta=0.1, msg=n)
+        for n, v in cm.PARK.items():
+            self.assertAlmostEqual(back[n], v, delta=0.1, msg=n)
+        self.assertTrue(cm.at_park(back))
+        self.assertTrue(arm.armed, 'still holding: limp it would fall')
 
-    def test_a_missed_grip_goes_back_to_rest_and_says_so(self):
+    def test_a_missed_grip_goes_up_to_the_upright_rest_and_says_so(self):
         rig = FakeRig(self)
         rig.answers = [('Type go', 'go')]
-        q0 = cm.check_rest(rig.arm)
+        q0 = cm.check_start(rig.arm)
         plan = cm.plan_move(rig.arm, cm.board_at(BOARD_AT), pieces(), cb.parse_fen(cb.START), 'e2e4', q0)
         with self.assertRaisesRegex(RuntimeError, 'nothing in the jaw'):
             cm.run_move(rig.arm, plan, types.SimpleNamespace(step=False), {})
-        back = rig.arm.positions()
-        self.assertAlmostEqual(back['elbow_flex'], q0['elbow_flex'], delta=0.1)
+        self.assertTrue(cm.at_park(rig.arm.positions()), 'back up at the upright rest')
+
+    def test_from_the_upright_rest_straight_over_the_board_and_back(self):
+        rig = FakeRig(self)
+        arm, board = rig.arm, cm.board_at(BOARD_AT)
+        for n, v in cm.PARK.items():
+            rig.fake.servos[arm.cal[n]['id']].pos = float(sb.count_of(arm.cal[n], v))
+        rig.answers = [('Type go', 'go')]
+        sizes = pieces()['pieces']['pawn']
+        held = arm.jaws.angle_for(sizes['grip_width_mm'] / 1000, cm.grip_offset(sizes, True)[2])
+        fa.STOPS[6] = (int(round(sb.count_of(arm.cal['gripper'], held))), None)  # the pawn in the jaws
+        q0 = cm.check_start(arm)
+        self.assertTrue(cm.at_park(q0))
+        plan = cm.plan_move(arm, board, pieces(), cb.parse_fen(cb.START), 'e2e4', q0)
+        self.assertTrue(plan['parked'])
+        labels = []
+        move = arm.move
+
+        def watch(target, *a, **kw):
+            labels.append(kw.get('label'))
+            return move(target, *a, **kw)
+        with mock.patch.object(arm, 'move', watch):
+            cm.run_move(arm, plan, types.SimpleNamespace(step=False), {})
+        self.assertNotIn('up and back, out of the fold', labels)
+        self.assertEqual(labels[-1], 'to the upright rest')
+        self.assertTrue(cm.at_park(arm.positions()))
+
+    def test_rest_lets_the_arm_down_into_a_hand(self):
+        rig = FakeRig(self)
+        for n, v in cm.PARK.items():
+            rig.fake.servos[rig.arm.cal[n]['id']].pos = float(sb.count_of(rig.arm.cal[n], v))
+        asked = []
+        rig.answers = [('release torque', lambda prompt: asked.append(prompt) or '')]
+        self.assertEqual(cm.cmd_rest(types.SimpleNamespace(port='/dev/cu.usbmodemTEST')), 0)
+        self.assertEqual(len(asked), 1, 'asked once, to hold the arm up first')
+        self.assertTrue(any('fold it down by hand' in s for s in rig.said))
 
     def test_an_arm_not_at_its_rest_is_asked_to_be_folded(self):
         away = dict(REST_COUNTS)
@@ -576,7 +613,7 @@ class FakeMove(unittest.TestCase):
             folded.append(True)
             return ''
         rig.answers = [('Fold it back', fold)]
-        cm.check_rest(rig.arm)
+        cm.check_start(rig.arm)
         self.assertEqual(folded, [True])
 
 

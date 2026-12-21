@@ -572,8 +572,10 @@ arm-test: camera-host
 #   make chess-move MOVE=e2e4        the arm makes the move (FEN=... for the position)
 #   make chess-move MOVE=e2e4 ARGS=--plan-only   plan and check, nothing moves
 #   make chess-look SQUARE=e4        where the piece landed, from the wrist camera
+#   make chess-rest                  let the arm down from its upright rest, into a hand
 #   make chess-test                  offline tests: no arm, no camera
-.PHONY: chess-board chess-reach chess-move chess-look chess-test
+# Between moves the arm holds itself folded upright, jaws up, clear of the board.
+.PHONY: chess-board chess-reach chess-move chess-look chess-rest chess-test
 chess-board: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(WHITE)" || { echo "  WHITE=near|far|left|right: where white sits, seen from the arm"; exit 1; }
@@ -597,6 +599,10 @@ chess-look: camera-host
 	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py look %s --camera %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(or $(WRIST_CAMERA),1)" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-rest: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	$(HOST_PY) -I scripts/chess_mover.py rest $(if $(PORT),--port $(PORT))
 
 chess-test: camera-host
 	$(HOST_PY) -I scripts/test_chess.py
