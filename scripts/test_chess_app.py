@@ -512,6 +512,32 @@ class Server(unittest.TestCase):
         self.assertTrue(state['arm_turn'])
         self.assertEqual(state['moves'][0]['san'], 'e4')
 
+    def test_you_can_choose_the_arms_move_and_one_it_cannot_make_is_yours_by_hand(self):
+        self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
+        self.app.new_game()
+        self.app.human_move('e2e4')
+        state = json.loads(self.call('/api/game/arm/set', {'move': 'b8c6'})[1])  # no knight in this game
+        self.assertIn('not a legal move', state['error'])
+        state = json.loads(self.call('/api/game/arm/set', {'move': 'c7c5'})[1])
+        self.assertEqual(state['pending']['how'], 'chosen by you')
+        self.assertNotIn('cannot', state['pending'])
+        # A knight game: the arm is set to move pawns and kings only, so a knight move is refused.
+        self.app.set_settings({'kinds': ['p', 'n', 'k']})
+        self.app.new_game()
+        self.app.human_move('e2e4')
+        self.app.set_settings({'kinds': ['p', 'k']})
+        state = self.app.set_arm_move('g8f6')
+        self.assertIn('not set to move a knight', state['pending']['cannot'])
+        status, body = self.call('/api/game/arm/go', {})
+        self.assertEqual(status, 400)
+        self.assertIn('Make it by hand', json.loads(body)['error'])
+        self.assertIsNone(self.app.runner.job, 'nothing started')
+        state = json.loads(self.call('/api/game/arm/by-hand', {'move': 'g8f6'})[1])
+        self.assertEqual(state['moves'][-1]['by'], 'hand (for the arm)')
+        self.assertIsNone(state['arm_last'], 'the arm itself has not moved')
+        state = json.loads(self.call('/api/game/undo', {})[1])
+        self.assertEqual([m['uci'] for m in state['moves']], [])
+
 
 # ------------------------------------------------------------------ on the fakes, the real mover
 
@@ -628,6 +654,12 @@ class OnTheFakes(unittest.TestCase):
         rec = records.listing(app.paths)
         self.assertEqual(rec['summary']['done'], 1)
         self.assertTrue(rec['trials'][0]['look']['url'])
+        # The play page's card for the arm's move: its record, its look, a landing to measure.
+        last = app.game_state()['arm_last']
+        self.assertEqual((last['uci'], last['latest']), (move, True))
+        self.assertTrue(last['trial']['done'])
+        self.assertTrue(last['trial']['look']['url'].endswith('seen.png'))
+        self.assertIsNone(app.live_look(), 'no move running')
 
 
 if __name__ == '__main__':

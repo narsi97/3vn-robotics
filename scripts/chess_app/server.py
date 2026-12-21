@@ -399,6 +399,9 @@ class App:
                 self.choose_arm_move()
             if not self.pending or not self.pending.get('uci'):
                 raise ValueError(self.pending['why'] if self.pending else 'no move for the arm')
+            if self.pending.get('cannot'):
+                raise ValueError(f'The arm cannot make {self.pending["san"]}: {self.pending["cannot"]}. '
+                                 'Make it by hand, or choose another.')
             self._need_board()
             move = self.pending['uci']
             fen = self.game.position.fen()
@@ -448,6 +451,24 @@ class App:
                                    else sf.explain(job.output(), job.returncode, job.stopped))
             self.last = dict(self.last or {}, arm_move=result)
             self.save()
+
+    def set_arm_move(self, move):
+        """You choose the arm's next move: it makes it if it can, else it is yours to make by hand."""
+        move = (move or '').strip().lower()
+        with self.lock:
+            if self.runner.busy():
+                raise ValueError('The arm is busy: wait for it.')
+            if not self.arm_turn():
+                raise ValueError('It is not the arm\'s move.')
+            if move not in self.game.position.legal_moves():
+                raise ValueError(f'{move or "no move"} is not a legal move here.')
+            _, cannot = self.arm_moves()
+            self.pending = {'uci': move, 'san': self.game.position.san(move), 'how': 'chosen by you', 'at': now()}
+            if move in cannot:
+                self.pending['cannot'] = cannot[move]
+            self.last = None
+            self.save()
+        return self.game_state()
 
     def arm_by_hand(self, move=None):
         """The arm's move made by hand (the arm could not, or was not asked to)."""
@@ -503,6 +524,34 @@ class App:
         return self.start('look', args, f'Measuring the landing on {square}', meta={'square': square})
 
     # -- what the page shows
+    def arm_last(self):
+        """The arm's last move in this game, with what its record says: the look, the landing."""
+        moves = self.game.moves
+        for i in range(len(moves) - 1, -1, -1):
+            m = moves[i]
+            if m['by'] != 'arm':
+                continue
+            path = self.paths.root / m['trial'] if m.get('trial') else None
+            trial = records.one(self.paths, path) if path and path.exists() else None
+            return {'uci': m['uci'], 'san': m['san'], 'ply': i, 'latest': i == len(moves) - 1,
+                    'cycle_s': m.get('cycle_s'), 'trial': trial}
+        return None
+
+    def live_look(self):
+        """The picture the running move's look just took, once it is written."""
+        job = self.runner.job
+        if not job or job.name != 'move' or not job.started or not job.running:
+            return None
+        found = [p for p in self.paths.out.glob('look-move-*/seen.png') if p.stat().st_mtime >= job.started - 1]
+        if not found:
+            return None
+        newest = max(found, key=lambda p: p.stat().st_mtime)
+        # The mover writes the picture, then board-seen.yaml: once that is newer, the picture is whole.
+        if not self.paths.seen.exists() or self.paths.seen.stat().st_mtime < newest.stat().st_mtime:
+            return None
+        url = self.paths.url(newest)
+        return f'{url}?v={newest.stat().st_mtime_ns}' if url else None
+
     def game_state(self):
         with self.lock:
             g, pos = self.game, self.game.position
@@ -523,6 +572,7 @@ class App:
                 'refused': self.refused(), 'pending': self.pending,
                 'arm_can': len(arm_ok), 'arm_cannot': len(arm_not), 'white_sits': self.white_sits(),
                 'opponent': self.opponent.describe(), 'opponent_note': self.opponent_note,
+                'arm_last': self.arm_last(), 'stockfish': isinstance(self.opponent, engine.StockfishOpponent),
             }
 
     def setup_state(self):
@@ -545,6 +595,7 @@ class App:
             'arm': dict(self.arm, port=ports[0] if len(ports) == 1 else None, ports=ports),
             'camera': dict(self.preview.state(), wrist=self.camera_number()),
             'job': job.state() if job else None,
+            'job_look': self.live_look(),
             'busy': self.runner.busy(),
             'last': self.last,
             'settings': self.settings,
@@ -677,6 +728,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             '/api/game/move': lambda: app.human_move(body.get('move')),
             '/api/game/arm/go': lambda: (app.arm_go(), app.game_state())[1],
             '/api/game/arm/by-hand': lambda: app.arm_by_hand(body.get('move')),
+            '/api/game/arm/set': lambda: app.set_arm_move(body.get('move')),
             '/api/game/undo': app.undo,
             '/api/game/landing': lambda: (app.measure_landing(body.get('square')), app.state())[1],
         }
