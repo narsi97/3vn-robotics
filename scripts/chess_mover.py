@@ -148,8 +148,12 @@ NEAR_CORNERS = 6
 NEAR_GRIP_CORNERS = 6     # down at the piece: the jaws hide the rest
 NEAR_SLIDE_MAX = 0.015    # m: further off, and the board was not found close by
 NEAR_RMS = 0.003          # m: close by, the grid is warped less than from the look
-NEAR_KEEP = 0.001         # m: a jaw no further off than this goes down as planned
-NEAR_TRIES = 2            # corrections at most, each looked at again
+#: One correction, by the first close look. Over b7 the first look put the jaw 6.3-8.3 mm toward
+#: h in five runs (2026-12-21), steady; the looks after a correction wandered 0.3-3.2 mm, a
+#: different way each time, and chasing them (17:36) moved the jaw round the pawn until it held
+#: it by its tip and lost it on the way. Under NEAR_KEEP it does not move for it at all.
+NEAR_KEEP = 0.003         # m: a jaw no further off than this goes down as planned
+NEAR_TRIES = 1            # corrections at most; one more look after it, for the record
 #: Pictures that disagree (the arm still settling, 2026-12-21 16:27: 1.6 mm apart) are
 #: taken again this many times before the look gives up.
 LOOK_AGAIN = 1
@@ -1859,6 +1863,8 @@ def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f'{name}.png'
     cv2.imwrite(str(folder / f'{name}-raw.png'), shots[-1][0])
+    (folder / f'{name}-raw.yaml').write_text(yaml.safe_dump({'joints_rad': pp.rounded(shots[-1][1]),
+                                                             'why_not': why}, sort_keys=False))
     if why is not None:
         cv2.imwrite(str(path), shots[-1][0])
         return None, why, path
