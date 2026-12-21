@@ -1380,6 +1380,43 @@ def load_reach(board_path):
 
 # ------------------------------------------------------------------ the move, on the arm
 
+def turn_to_leave(arm, board, q0):
+    """
+    Where a folded arm the board is in the way of should be turned: (the
+    pan that clears it with a margin, which way in words), or None when
+    no turn of this fold does. The nearest pan out of the board's way,
+    then 15 deg more, within the pan's range.
+    """
+    here = q0['shoulder_pan']
+    best = None
+    for sign in (1, -1):
+        for k in range(1, 30):
+            pan = here + sign * math.radians(5 * k)
+            if not arm.lower['shoulder_pan'] <= pan <= arm.upper['shoulder_pan']:
+                break
+            q = dict(q0, shoulder_pan=pan)
+            try:
+                arm.exit_leg(q, arm.tuck(q), board)
+            except PlanError:
+                continue
+            aim = pan + sign * math.radians(15)
+            aim = min(max(aim, arm.lower['shoulder_pan'] + 0.05), arm.upper['shoulder_pan'] - 0.05)
+            if best is None or abs(aim - here) < abs(best - here):
+                best = aim
+            break
+    if best is None:
+        return None
+    # Which board corner nearest the arm the jaw swings toward, as the arm turns that way.
+    jaw = lambda pan: arm.tool_at(dict(q0, shoulder_pan=pan))[:2]  # noqa: E731
+    step = jaw(here + math.copysign(0.2, best - here)) - jaw(here)
+    corners = {sq: board.centre_of(sq)[:2] for sq in ('a8', 'h8', 'a1', 'h1')}
+    near = sorted(corners, key=lambda sq: np.linalg.norm(corners[sq] - arm.tool_at(q0)[:2]))[:2]
+    toward = max(near, key=lambda sq: float(step @ (corners[sq] - jaw(here))))
+    clockwise = float(np.cross(np.append(jaw(here) - pan_axis()[:2], 0), np.append(step, 0))[2]) < 0
+    return best, (f'{"clockwise" if clockwise else "anticlockwise"} seen from above, the jaw '
+                  f'swinging toward the {toward} corner, to end beside the board')
+
+
 def check_start(arm):
     """
     The arm at the upright rest (held there after the last move) or the
@@ -1479,8 +1516,19 @@ def cmd_move(args):
     path = TRIALS / f'chess-{stamp()}.yaml'
     seen = {}
     try:
-        q0 = check_start(arm)
-        plan = plan_move(arm, board, pieces, position, args.move, q0, reach, spot)
+        for attempt in range(3):
+            q0 = check_start(arm)
+            try:
+                plan = plan_move(arm, board, pieces, position, args.move, q0, reach, spot)
+                break
+            except PlanError as exc:
+                turn = turn_to_leave(arm, board, q0) if 'out of the rest' in str(exc) else None
+                if turn is None or attempt == 2:
+                    raise
+                pan, words = turn
+                say(f'\n  {exc}.\n  The arm is turned {math.degrees(q0["shoulder_pan"]):+.0f} deg; '
+                    f'turn it to about {math.degrees(pan):+.0f} deg: {words}.')
+                pp.wait('Turn the folded arm that way, keep it folded, let go')
         if any(p['to'] == cb.CAPTURED for p in plan['steps']):
             pp.wait('A piece will be put down off the board: is that spot clear?')
         record['plan'] = [{'piece': cb.NAMES[p['piece'].lower()], 'from': p['from'],

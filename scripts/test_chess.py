@@ -511,6 +511,18 @@ class Plans(unittest.TestCase):
         with self.assertRaisesRegex(sb.PlanError, 'turned to the side'):
             self.plan('e2e4', q0=rest(pan=0.0))
 
+    def test_a_fold_facing_the_board_is_told_which_way_to_turn(self):
+        arm, board = self.arm, cm.board_at(BOARD_AT)
+        for start in (0.3, -0.3):
+            q0 = rest(pan=start)
+            pan, words = cm.turn_to_leave(arm, board, q0)
+            self.assertGreater(abs(pan - start), 0.2)
+            # A bigger pan swings the jaw toward -y: clockwise, seen from above.
+            self.assertLess(arm.tool_at(dict(q0, shoulder_pan=start + 0.1))[1], arm.tool_at(q0)[1])
+            self.assertEqual('anticlockwise' in words, pan < start, words)
+            q = dict(q0, shoulder_pan=pan)
+            arm.exit_leg(q, arm.tuck(q), board)      # clear of the board there
+
     def test_a_square_the_reach_map_refused_is_refused(self):
         with self.assertRaisesRegex(sb.PlanError, 'reach check'):
             self.plan('e2e4', reach={'refused': ['e4']})
