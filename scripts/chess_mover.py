@@ -1129,6 +1129,14 @@ def cmd_board(args):
     for sq in ('a1', 'h1', 'a8', 'h8'):
         p = board.centre_of(sq) * 1000
         say(f'  {sq} at x {p[0]:+.0f}  y {p[1]:+.0f}  z {p[2]:.1f} mm')
+    doubts = board_doubts(board, report['apart_mm'])
+    if doubts:
+        say(f'\n  NOT SAVED: {"; ".join(doubts)}. That is not the wrist camera looking at a board '
+            'lying flat. Was the window showing the view from the wrist, the board from above? '
+            'If it showed the room, the wrist camera has another number: make camera-list, then '
+            'make chess-board WHITE=... WRIST_CAMERA=<its number>. The pictures are in '
+            f'{folder.relative_to(ROOT)}.')
+        return 1
     if dark is not None:
         ok = dark < light
         say(f'  colours: the squares a1 should share {dark:.0f}, the others {light:.0f} (0 black, 255 '
@@ -1178,6 +1186,27 @@ def pan_axis():
     return np.array(_pan_axis())
 
 
+#: A board measured from the wrist camera that is believable: lying about flat on the arm's
+#: table (the arm may stand on a riser), the shots agreeing. The lens and hand-eye fit put a
+#: still board 4 mm apart between shots (2026-12-16).
+BOARD_TILT_MAX = 8.0        # deg from the base's level
+BOARD_HEIGHT_MM = (-150, 150)   # the playing surface, from the base's bottom
+BOARD_APART_MAX = 15.0      # mm, a shot from the shots' mean
+
+
+def board_doubts(board, apart_mm):
+    """What makes a measured board unbelievable ([] when nothing does)."""
+    out = []
+    z = board.centre[2] * 1000
+    if not BOARD_HEIGHT_MM[0] <= z <= BOARD_HEIGHT_MM[1]:
+        out.append(f'its middle is {abs(z):.0f} mm {"below" if z < 0 else "above"} the arm\'s base')
+    if board.tilt_deg() > BOARD_TILT_MAX:
+        out.append(f'it is tilted {board.tilt_deg():.0f} deg from level')
+    if apart_mm and max(apart_mm) > BOARD_APART_MAX:
+        out.append(f'the shots put it up to {max(apart_mm):.0f} mm apart')
+    return out
+
+
 def load_board(path=None):
     if path is None:
         if not cb.BOARD_LATEST.exists():
@@ -1185,7 +1214,12 @@ def load_board(path=None):
         path = cb.RECORDS / cb.BOARD_LATEST.read_text().strip()
     path = pathlib.Path(path)
     record = yaml.safe_load(path.read_text())
-    return cb.Board.from_record(record), record, path
+    board = cb.Board.from_record(record)
+    doubts = board_doubts(board, (record.get('fit') or {}).get('apart_mm'))
+    if doubts:
+        raise ValueError(f'{path.name} is not a believable board ({"; ".join(doubts)}): '
+                         'make chess-board again')
+    return board, record, path
 
 
 def board_at(text):

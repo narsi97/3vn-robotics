@@ -218,6 +218,25 @@ class Squares(unittest.TestCase):
         np.testing.assert_allclose(again.centre_of('g7'), board.centre_of('g7'), atol=1e-4)
 
 
+    def test_a_board_seen_by_the_wrong_camera_is_not_believed(self):
+        flat = cb.orient(corner0_at((0.25, 0.01, 0.012), 12), 'near', (0.04, 0.0))
+        self.assertEqual(cm.board_doubts(flat, [3.0, 4.1, 2.2]), [])
+        # 2026-12-21: the room camera's picture through the wrist's joints.
+        frame = corner0_at((0.201, -0.023, -0.650), 0)
+        c, s = math.cos(math.radians(49)), math.sin(math.radians(49))
+        frame[:3, :3] = np.array([[1, 0, 0], [0, c, -s], [0, s, c]]) @ frame[:3, :3]
+        tipped = cb.orient(frame, 'near', (0.04, 0.0))
+        doubts = '; '.join(cm.board_doubts(tipped, [66.5, 22.8, 47.3]))
+        for words in ('592 mm below the arm', 'tilted 49 deg', '66 mm apart'):
+            self.assertIn(words, doubts)
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / 'bad.yaml').write_text(yaml.safe_dump(
+            {'board': tipped.as_record(), 'fit': {'apart_mm': [66.5, 22.8, 47.3]}}))
+        with self.assertRaisesRegex(ValueError, 'not a believable board'):
+            cm.load_board(tmp / 'bad.yaml')
+
+
 class Picture(unittest.TestCase):
 
     def setUp(self):
