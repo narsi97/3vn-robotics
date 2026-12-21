@@ -187,6 +187,16 @@ class Opponents(unittest.TestCase):
         self.assertEqual(move, 'd2d4')       # the pretend engine answers the last of searchmoves, sorted
         self.assertIn('level 5', how)
 
+    @unittest.skipUnless(engine.find_stockfish(), 'Stockfish is not installed (brew install stockfish)')
+    def test_the_real_stockfish_plays_only_what_the_arm_can_make(self):
+        mate = '6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1'    # Ra8 mates on the back rank
+        o = engine.StockfishOpponent(engine.find_stockfish(), level=20, think_ms=300)
+        self.addCleanup(o.close)
+        self.assertEqual(o.choose(mate, ['a1a8', 'a1a2', 'g1f1'])[0], 'a1a8')
+        move, how = o.choose(mate, ['a1a2', 'g1f1'])   # the mate out of the arm's reach: not played
+        self.assertIn(move, ['a1a2', 'g1f1'])
+        self.assertIn('level 20', how)
+
 
 # ------------------------------------------------------------------ the mover's questions
 
@@ -596,7 +606,8 @@ class OnTheFakes(unittest.TestCase):
         # 3: the reach map, as `reach` writes it for this board (the real one takes minutes).
         board_path = app.board_path()
         refused = ['a1', 'b1', 'c1', 'd1', 'e1', 'f1', 'g1', 'h1', 'a2', 'a3', 'a4', 'a5', 'h2', 'h3', 'h4', 'h5']
-        reach = world / 'calibration/chess-reach-2026-12-21_170000.yaml'
+        # Named for now, as `reach` names it: newer than the pieces file and the board.
+        reach = world / f'calibration/chess-reach-{time.strftime("%Y-%m-%d_%H%M%S")}.yaml'
         reach.write_text(yaml.safe_dump({'board': cm.plain_path(board_path), 'refused': refused,
                                          'capture_spot_mm': [229.0, -185.6, 6.0], 'squares': {}}))
         (world / 'calibration/chess-reach-latest.txt').write_text(reach.name + '\n')

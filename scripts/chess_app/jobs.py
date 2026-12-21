@@ -112,6 +112,11 @@ class Job:
             self.question = None
             self.returncode = self.proc.returncode
             self.ended = time.time()
+            for pipe in (self.proc.stdin, self.proc.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
         for hook in self.on_end:
             try:
                 hook(self)
@@ -153,8 +158,11 @@ class Job:
             self.question = None
             self.lines.append(self.partial + text)
             self.partial = ''
-        self.proc.stdin.write((text.replace('\n', ' ') + '\n').encode())
-        self.proc.stdin.flush()
+            try:
+                self.proc.stdin.write((text.replace('\n', ' ') + '\n').encode())
+                self.proc.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise RuntimeError('the run ended before the answer reached it') from exc
 
     def stop(self):
         """Ctrl-C, as at the Terminal: the mover holds the arm where it is and asks before letting go."""
