@@ -217,6 +217,33 @@ class Squares(unittest.TestCase):
         again = cb.Board.from_record({'board': board.as_record()})
         np.testing.assert_allclose(again.centre_of('g7'), board.centre_of('g7'), atol=1e-4)
 
+    def test_an_assumed_board_is_the_measured_one_not_its_mirror(self):
+        # White far: a1 on the arm's right (-y), h1 on its left, as orient puts it.
+        measured = cb.orient(corner0_at((0.29, -0.02, 0.025), 180), 'far', cm.pan_axis()[:2])
+        ax = cm.pan_axis() * 1000
+        assumed = cm.board_at(f'{290 - ax[0]},{-20 - ax[1]},180,25')
+        for sq in ('a1', 'h1', 'd8', 'e8'):
+            np.testing.assert_allclose(assumed.centre_of(sq), measured.centre_of(sq), atol=1e-6, err_msg=sq)
+        self.assertLess(assumed.centre_of('a1')[1], assumed.centre_of('h1')[1])
+
+    def test_a_tilted_measurement_is_laid_flat_at_the_known_height(self):
+        frame = corner0_at((0.29, -0.019, 0.019), 184)
+        c, s = math.cos(math.radians(4)), math.sin(math.radians(4))
+        frame[:3, :3] = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]]) @ frame[:3, :3]
+        tipped = cb.orient(frame, 'far', cm.pan_axis()[:2])
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / 'b.yaml').write_text(yaml.safe_dump({'board': tipped.as_record(), 'fit': {'apart_mm': [9.0]}}))
+        quiet(self)
+        board, _, _ = cm.load_board(tmp / 'b.yaml', {'board_thickness_mm': 25})
+        self.assertAlmostEqual(board.tilt_deg(), 0.0, places=6)
+        for sq in ('a1', 'h8'):
+            self.assertAlmostEqual(board.centre_of(sq)[2], 0.025, places=6)
+            np.testing.assert_allclose(board.centre_of(sq)[:2], tipped.centre_of(sq)[:2], atol=0.002)
+        (tmp / 'm.yaml').write_text(yaml.safe_dump({'board': tipped.as_record(), 'surface_mm': 'measured'}))
+        board, _, _ = cm.load_board(tmp / 'm.yaml', {'board_thickness_mm': 25})
+        self.assertAlmostEqual(board.tilt_deg(), tipped.tilt_deg(), places=2)   # the record rounds
+
 
     def test_a_board_seen_by_the_wrong_camera_is_not_believed(self):
         flat = cb.orient(corner0_at((0.25, 0.01, 0.012), 12), 'near', (0.04, 0.0))

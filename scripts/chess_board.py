@@ -102,6 +102,14 @@ class Board:
         self.up = np.asarray(up, float)
         self.square = float(square)
 
+    def laid_flat(self, height):
+        """The same board level, its top `height` m over the base's bottom; its middle and turn kept."""
+        up = np.array([0.0, 0.0, 1.0])
+        rank = np.array([self.rank_axis[0], self.rank_axis[1], 0.0])
+        rank /= np.linalg.norm(rank)
+        return Board(np.array([self.centre[0], self.centre[1], height]), np.cross(rank, up), rank, up,
+                     self.square)
+
     @classmethod
     def from_record(cls, record):
         b = record['board']

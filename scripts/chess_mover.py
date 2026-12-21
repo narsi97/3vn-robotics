@@ -1163,6 +1163,8 @@ def cmd_board(args):
         'shots': [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
                    'q': {n: round(v, 5) for n, v in s['q'].items()}, 'counts': s['counts']} for s in shots],
     }
+    if args.surface:
+        record['surface_mm'] = args.surface if args.surface == 'measured' else float(args.surface)
     if doubts:
         record['not_used'] = doubts
     path = cb.RECORDS / f'chess-board-{folder.name.removeprefix("board-")}.yaml'
@@ -1221,7 +1223,15 @@ def mean_spread_mm(apart_mm):
     return math.sqrt(sum(a * a for a in apart_mm) / max(1, len(apart_mm) - 1)) / math.sqrt(len(apart_mm))
 
 
-def load_board(path=None):
+def load_board(path=None, pieces=None):
+    """
+    The measured board, laid flat: its middle and turn from the camera,
+    its top at the record's surface_mm, else the pieces file's board
+    thickness (the board on the arm's own table). The camera's height
+    and tilt come through every joint's small error: 2026-12-21 it put
+    the far corner 15 mm low, tilted 4 deg, where both the board and
+    the arm stand on one table. surface_mm: measured keeps them.
+    """
     if path is None:
         if not cb.BOARD_LATEST.exists():
             raise FileNotFoundError('no board yet: make chess-board WHITE=<side> first')
@@ -1233,6 +1243,13 @@ def load_board(path=None):
     if doubts:
         raise ValueError(f'{path.name} is not a believable board ({"; ".join(doubts)}): '
                          'make chess-board again')
+    surface = record.get('surface_mm', (pieces or {}).get('board_thickness_mm'))
+    if surface is not None and surface != 'measured':
+        flat = board.laid_flat(float(surface) / 1000)
+        low = [(flat.centre_of(s) - board.centre_of(s))[2] * 1000 for s in ('a1', 'h1', 'a8', 'h8')]
+        say(f'  the board laid flat, its top {float(surface):.0f} mm up (the camera had its corners '
+            f'{min(low):+.0f} to {max(low):+.0f} mm off that, tilted {board.tilt_deg():.1f} deg)')
+        board = flat
     return board, record, path
 
 
@@ -1249,8 +1266,9 @@ def board_at(text):
     height = values[3] if len(values) == 4 else 0.0
     axis = pan_axis()
     a = math.radians(turn)
-    file_axis = np.array([-math.sin(a), math.cos(a), 0.0])
     rank_axis = np.array([math.cos(a), math.sin(a), 0.0])
+    # As chess_board.orient: from white's side, up the ranks, the files run a to h to the right.
+    file_axis = np.array([math.sin(a), -math.cos(a), 0.0])
     return cb.Board(np.array([axis[0] + x / 1000, axis[1] + y / 1000, height / 1000]), file_axis,
                     rank_axis, np.array([0.0, 0.0, 1.0]))
 
@@ -1286,7 +1304,7 @@ def cmd_reach(args):
     if args.board_at:
         board, source = board_at(args.board_at), f'assumed at {args.board_at} (mm from the pan axis, deg)'
     else:
-        board, _, path = load_board(args.board)
+        board, _, path = load_board(args.board, pieces)
         source = plain_path(path)
     names = [n.strip() for n in args.squares.split(',')] if args.squares else cb.all_squares()
     t0 = time.monotonic()
@@ -1440,9 +1458,9 @@ def read_position(args):
 
 
 def cmd_move(args):
-    board, board_record, board_path = load_board(args.board)
-    reach = load_reach(board_path)
     pieces = cb.load_pieces(args.pieces) if args.pieces else cb.load_pieces()
+    board, board_record, board_path = load_board(args.board, pieces)
+    reach = load_reach(board_path)
     position, source = read_position(args)
     say(f'  board {board_path.name}; position ({source}): {cb.to_fen(position)}')
     spot = None
@@ -1580,8 +1598,8 @@ def pixel_on_plane(u, v, k, d, camera_in_frame, point, normal):
 def cmd_look(args):
     import cv2  # noqa: PLC0415
     import wrist_camera as wc  # noqa: PLC0415
-    board, record, board_path = load_board(args.board)
     pieces = cb.load_pieces(args.pieces) if args.pieces else cb.load_pieces()
+    board, record, board_path = load_board(args.board, pieces)
     position, _ = read_position(args)
     letter = position.get(args.square)
     if args.piece:
@@ -1679,6 +1697,9 @@ def main(argv=None):
             s.add_argument('--white', required=True, choices=cb.SIDES,
                            help='where white sits, seen from the arm looking out over the board')
             s.add_argument('--shots', type=int, default=5)
+            s.add_argument('--surface', help='the playing surface\'s height over the arm\'s base, mm '
+                                             '(default: the pieces file\'s board thickness, the board '
+                                             'on the arm\'s own table; measured: the camera\'s)')
         if name == 'reach':
             s.add_argument('--squares', help='only these, e.g. e2,e4')
             s.add_argument('--board-at', help='a board not yet measured: x,y,turn[,height] (mm from the pan '
