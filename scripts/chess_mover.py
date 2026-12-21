@@ -146,9 +146,10 @@ NEAR_KEEP = 0.001         # m: a jaw no further off than this goes down as plann
 NEAR_TRIES = 2            # corrections at most, each looked at again
 #: Down at a piece: while the jaw is more than NUDGE_MM from where it was sent (a joint left
 #: short of its goal by gravity or friction: the pan 1.1 deg at b7 on 2026-12-21, 4 mm
-#: there), the joints are sent on by what they lack, at most NUDGE_TRIES times.
+#: there), the joints are sent on by what they lack, at most NUDGE_TRIES times. b7b5 at
+#: 16:27: 6.2 -> 5.0 -> 3.2 mm at b7, 6.5 -> 4.7 -> 2.7 at b5, a third less each time.
 NUDGE_MM = 1.0
-NUDGE_TRIES = 2
+NUDGE_TRIES = 4
 
 # The jaws, from upstream's meshes (gripper_frame_link: z out of the tip,
 # the moving jaw on its -x side). The fixed jaw's inner face is the plane
