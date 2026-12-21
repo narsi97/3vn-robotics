@@ -864,18 +864,25 @@ class FakeMove(unittest.TestCase):
 class FakeCamera:
     """
     The wrist camera over a drawn board: wherever the fake arm's joints put it, the real lens;
-    `error` (4 x 4, base frame) is how far the arm really is from where its joints say.
+    `error` (4 x 4, base frame, or a function of the joints giving one) is how far the arm
+    really is from where its joints say.
     """
 
     def __init__(self, rig, board, error=None):
         self.rig, self.board = rig, board
-        self.error = np.eye(4) if error is None else error
+        self.error = error
         self.warm = wc.Arm(wc.load_profile())
         self.model, self.k, self.d = wc.load_lens()
         self.cam = self.warm.camera_on_link(self.warm.part['camera'])
 
+    def error_at(self, q):
+        if self.error is None:
+            return np.eye(4)
+        return self.error(q) if callable(self.error) else self.error
+
     def read(self):
-        camera = self.error @ self.warm.link_pose(self.rig.arm.positions()) @ self.cam
+        q = self.rig.arm.positions()
+        camera = self.error_at(q) @ self.warm.link_pose(q) @ self.cam
         return True, draw_board(camera, board_frame(self.board), self.board, k=self.k, d=self.d,
                                 size=(self.model.width, self.model.height))
 
@@ -981,12 +988,41 @@ class LookFirst(unittest.TestCase):
             tries = done[f'near_{which}']['tries']
             self.assertAlmostEqual(math.hypot(*tries[0]['jaw_off_mm']), 8.1, delta=1.0)
             self.assertLess(math.hypot(*tries[-1]['jaw_off_mm']), 1.0)
-            self.assertLess(math.hypot(*done[f'down_{which}']['jaw_off_mm']), 1.5)
+            down = done[f'down_{which}']['tries']
+            self.assertLess(math.hypot(*down[0]['jaw_off_mm']), 1.5)
             self.assertLessEqual(done[f'nudge_{which}_mm'][-1], cm.NUDGE_MM)
             # Where the jaw really was: the arm's error and all, against a perfect arm's plan.
             arm.use_grip(cm.grip_offset(sizes, held))
             really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
             self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[target])) * 1000, 1.5, which)
+
+    def test_down_at_the_piece_the_camera_puts_the_jaw_on_the_square_where_the_look_over_it_could_not(self):
+        # 2026-12-21: the close look over the square left the jaw 1.6-3.6 mm off; down there
+        # the camera saw 2.9-3.3. Here the arm is 3 mm and 3 mm from where its joints say as
+        # far down as the piece, and right where they say from 45 mm over the board up.
+        arm, top = self.rig.arm, self.measured.centre[2]
+
+        def error(q):
+            e = np.eye(4)
+            e[:3, 3] = np.array([-0.003, 0.003, 0.0]) * float(np.clip((0.045 - (arm.tool_at(q)[2] - top)) / 0.02,
+                                                                      0.0, 1.0))
+            return e
+        self.error = error
+        trial = self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1')
+        self.assertEqual(trial['outcome'], 'done')
+        done, planned = trial['steps'][0], trial['plan'][0]['targets']
+        sizes = pieces()['pieces']['pawn']
+        for which, target, held in (('pick', 'pick', False), ('place', 'place', True)):
+            self.assertLess(math.hypot(*done[f'near_{which}']['tries'][0]['jaw_off_mm']), 1.0,
+                            'over the square the arm is where its joints say')
+            down = done[f'down_{which}']['tries']
+            self.assertAlmostEqual(math.hypot(*down[0]['jaw_off_mm']), 4.2, delta=1.0)
+            self.assertGreater(len(down), 1, 'moved by what it saw')
+            self.assertLess(math.hypot(*down[-1]['jaw_off_mm']), 1.0)
+            arm.use_grip(cm.grip_offset(sizes, held))
+            q = done[f'reached_{which}']
+            really = (error(q) @ np.append(arm.pinch_at(q), 1.0))[:3]
+            self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[target])) * 1000, 1.2, which)
 
     def test_a_board_that_cannot_be_found_stops_the_move_at_the_upright_rest(self):
         self.rig.answers = [('Type go', 'go')]
