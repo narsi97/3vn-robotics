@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess with the arm · 3VN Robotics</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="top">
+<header class="bar">
+  <div class="brand"><span class="mark">♞</span> Chess with the arm</div>
+  <nav>
+    <a href="#setup" data-view="setup">Setup</a>
+    <a href="#play" data-view="play">Play</a>
+    <a href="#records" data-view="records">Records</a>
+  </nav>
+  <div class="status">
+    <div class="chip" id="chip-arm" title="The arm"><span class="dot"></span><span class="label">Arm</span><span class="value">…</span></div>
+    <div class="chip" id="chip-camera" title="The wrist camera"><span class="dot"></span><span class="label">Camera</span><span class="value">…</span></div>
+    <div class="chip" id="chip-run" title="What is running"><span class="dot"></span><span class="label">Run</span><span class="value">…</span></div>
+  </div>
+  <div class="controls">
+    <button id="btn-stop" class="danger" title="Ctrl-C to the run: the arm holds where it is, then you are asked before it lets go">Stop</button>
+    <button id="btn-rest" class="quiet" title="Let the arm down into your hand">Rest</button>
+  </div>
+</header>
+<div id="fake-banner" class="banner" hidden>Pretend arm and camera: nothing real moves. The arm is simulated and the camera sees a drawn board.</div>
+
+<section id="question" class="question" hidden>
+  <div class="q-head"><span class="q-tag">The arm asks</span><span id="q-run"></span></div>
+  <p id="q-text"></p>
+  <p id="q-note" class="q-note"></p>
+  <div id="q-buttons" class="q-buttons"></div>
+  <form id="q-form" class="q-form" hidden>
+    <input id="q-input" autocomplete="off" placeholder="type here">
+    <button type="submit" class="primary">Answer</button>
+    <button type="button" id="q-skip" class="quiet">Skip</button>
+  </form>
+</section>
+</div>
+
+<main>
+  <section id="view-setup" class="view" hidden>
+    <div class="setup">
+      <ol id="steps" class="steps"></ol>
+      <div id="step-detail" class="card detail"></div>
+    </div>
+  </section>
+
+  <section id="view-play" class="view" hidden>
+    <div class="play">
+      <div class="board-col">
+        <div id="board-wrap" class="board-wrap"></div>
+        <div class="fen"><span>FEN</span><code id="fen"></code><button id="copy-fen" class="tiny quiet">Copy</button></div>
+      </div>
+      <div class="side-col">
+        <div id="turn-card" class="card"></div>
+        <div id="arm-card" class="card"></div>
+        <div class="card">
+          <h3>Moves</h3>
+          <ol id="move-list" class="moves"></ol>
+          <div class="row">
+            <button id="btn-undo" class="quiet">Take back</button>
+            <button id="btn-landing" class="quiet">Measure the landing</button>
+            <button id="btn-new" class="quiet">New game</button>
+          </div>
+        </div>
+        <details class="card" id="settings-card">
+          <summary>Game settings</summary>
+          <div id="settings"></div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-records" class="view" hidden>
+    <div id="records-summary" class="tiles"></div>
+    <div class="card">
+      <h3>Every move the arm was asked to make</h3>
+      <p class="muted">Each row is a record the arm wrote (datasets/trials/chess-*.yaml): the plan, what happened, how long it took, and where the piece landed when it was measured.</p>
+      <table class="records"><thead><tr><th>When</th><th>Move</th><th>Outcome</th><th>Cycle</th><th>Landing</th><th></th></tr></thead><tbody id="records-body"></tbody></table>
+    </div>
+  </section>
+
+  <section id="run-panel" class="card run" hidden>
+    <div class="run-head"><h3 id="run-title">Progress</h3><span id="run-state"></span>
+      <label class="tiny-label"><input type="checkbox" id="show-output"> everything it printed</label></div>
+    <div id="run-result"></div>
+    <pre id="run-log"></pre>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

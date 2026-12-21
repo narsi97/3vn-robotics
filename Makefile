@@ -616,6 +616,29 @@ chess-rest: camera-host
 chess-test: camera-host
 	$(HOST_PY) -I scripts/test_chess.py
 
+# The chess player app (scripts/chess_app/): a page on this Mac that sets up,
+# plays and measures the arm's chess. It runs chess_mover as the Terminal
+# would; the mover's questions (switch torque on, is the table clear, hold
+# the arm before it goes limp) are buttons on the page. Its server runs in
+# Terminal.app, for the camera permission, and opens the page.
+#   make chess-app                 http://127.0.0.1:8754/ (CHESS_APP_PORT=...)
+#   make chess-app FAKE=1          the same page on the fakes: no arm, no camera
+#                                  (a pretend datasets/ in datasets/chess-app-demo)
+#   make chess-app-test            offline tests (QUICK=1 leaves out the runs on the fakes)
+# The arm's moves come from Stockfish if it is installed (brew install
+# stockfish), else from random legal moves.
+.PHONY: chess-app chess-app-test
+CHESS_APP_PORT ?= 8754
+chess-app: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@f=$${TMPDIR:-/tmp}/3vn-chess-app.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_app/server.py --port %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(CHESS_APP_PORT)" "$(if $(FAKE),--fake datasets/chess-app-demo)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-app-test: camera-host
+	$(if $(QUICK),QUICK=1 )$(HOST_PY) -I scripts/test_chess_app.py
+
 # Where each joint of the real arm really stops: a slow, low-torque sweep of
 # each joint, planned through the kinematics first. Prompts for go, so Terminal.
 arm-range:

@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# Copyright 2026 3VN Systems
+# SPDX-License-Identifier: Apache-2.0
+"""
+chess_mover on the fakes, for the app's tests and its demo: no arm, no
+camera. The same program and the same questions at its input; under it,
+scripts/test_chess.py's FakeRig (the simulated servo bus, a clock that
+runs while the code waits) and FakeCamera (a board drawn through the
+real lens model, wherever the fake arm's joints put the camera).
+
+    fake_mover.py --world DIR [--pace S] -- board --white far ...
+    fake_mover.py --world DIR -- first-look ...
+
+DIR is a pretend datasets/ folder (calibration/, trials/, chess/) inside
+the repository, with world.yaml: where the board truly stands, and where
+the fake arm was left by the last run (its joints and torque), so one
+run starts where the last ended. The hand-held steps (board, look) find
+the arm held over the board, as a hand would hold it.
+"""
+
+import argparse
+import atexit
+import builtins
+import pathlib
+import shutil
+import sys
+import time
+
+import yaml
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+import camera_host  # noqa: E402
+import chess_board as cb  # noqa: E402
+import chess_mover as cm  # noqa: E402
+import cv2  # noqa: E402
+import fake_arm as fa  # noqa: E402
+import pick_place as pp  # noqa: E402
+import so101_bus as sb  # noqa: E402
+import test_chess as tc  # noqa: E402
+
+PORT = '/dev/cu.usbmodemFAKE'
+#: The pretend world: the board where the user's stands (chess-board-2026-12-21_153951.yaml:
+#: its middle 250 mm out from the pan axis and 12 mm to the right, white on the far side), its
+#: top 25 mm up; the user's piece sizes (datasets/calibration/chess-pieces.yaml).
+WORLD = {'board_at': '250,-12,177,25', 'white': 'far'}
+REAL_PIECES = cm.ROOT / 'datasets/calibration/chess-pieces.yaml'
+
+
+class Cleanups:
+    """What FakeRig's patches want undone (a TestCase's addCleanup), done at exit."""
+
+    def __init__(self):
+        self.todo = []
+        atexit.register(self.run)
+
+    def addCleanup(self, fn, *args):  # noqa: N802  (unittest's name)
+        self.todo.append((fn, args))
+
+    def run(self):
+        while self.todo:
+            fn, args = self.todo.pop()
+            try:
+                fn(*args)
+            except Exception:  # noqa: BLE001, S110
+                pass
+
+
+class PipedRig(tc.FakeRig):
+    """FakeRig whose questions are answered at the program's input, as at the Terminal."""
+
+    def reply(self, prompt=''):
+        return builtins.input(prompt)
+
+
+def make_world(world, pieces=None):
+    """A fresh pretend datasets/ folder: the user's piece sizes, the arm folded at its rest."""
+    world = pathlib.Path(world)
+    for sub in ('calibration', 'trials', 'chess'):
+        (world / sub).mkdir(parents=True, exist_ok=True)
+    (world / 'calibration/chess-pieces.yaml').write_text(pieces or REAL_PIECES.read_text())
+    state = dict(WORLD, servos={sid: {'pos': float(c), 'torque': 0, 'goal': int(c)}
+                                for sid, c in tc.REST_COUNTS.items()})
+    (world / 'world.yaml').write_text(yaml.safe_dump(state, sort_keys=False))
+    return world
+
+
+def use_world(world):
+    """chess_mover's and chess_board's folders pointed at the pretend one."""
+    world = pathlib.Path(world).resolve()
+    cm.OUT = world / 'chess'
+    cm.LOG_PATH = cm.OUT / 'session.log'
+    cm.SEEN = cm.OUT / 'board-seen.yaml'
+    cm.POSITION = cm.OUT / 'position.txt'
+    cm.TRIALS = world / 'trials'
+    cb.RECORDS = world / 'calibration'
+    cb.BOARD_LATEST = cb.RECORDS / 'chess-board-latest.txt'
+    cb.PIECES = cb.RECORDS / 'chess-pieces.yaml'
+
+
+def set_joints(rig, q):
+    for n, v in q.items():
+        if n in rig.arm.cal:
+            rig.fake.servos[rig.arm.cal[n]['id']].pos = float(sb.count_of(rig.arm.cal[n], v))
+
+
+def run(world, argv, pace=0.0):
+    world = pathlib.Path(world).resolve()
+    state = yaml.safe_load((world / 'world.yaml').read_text())
+    use_world(world)
+    cleanups = Cleanups()
+    say = {m: m.say for m in (cm, pp, sb)}
+    positions = {int(sid): s['pos'] for sid, s in state['servos'].items()}
+    rig = PipedRig(cleanups, positions=positions)
+    for module, real in say.items():          # FakeRig keeps quiet; the page wants every word
+        module.say = real
+    for sid, s in state['servos'].items():
+        servo = rig.fake.servos[int(sid)]
+        servo.word(fa.REG_GOAL, int(s.get('goal', s['pos'])))
+        servo.table[fa.REG_TORQUE] = int(s.get('torque', 0))
+    truth = cm.board_at(state['board_at'])
+    pieces = cb.load_pieces(cb.PIECES)
+    pawn = cm.grip_pieces(pieces)['pieces']['pawn']
+    held = rig.arm.jaws.angle_for(pawn['grip_width_mm'] / 1000, cm.grip_offset(pawn, True)[2])
+    fa.STOPS[6] = (int(round(sb.count_of(rig.arm.cal['gripper'], held))), None)   # a piece between the jaws
+
+    def camera(*_args, **_kwargs):
+        return tc.FakeCamera(rig, truth)
+    cm.open_look_camera = camera
+    camera_host.open_camera = camera
+    sb.find_port = lambda: PORT
+    for name in ('imshow', 'destroyAllWindows', 'destroyWindow', 'namedWindow', 'setMouseCallback'):
+        setattr(cv2, name, lambda *a, **k: None)
+    cv2.waitKey = lambda *a, **k: -1
+    cm.click_point = lambda image, title: None       # no window to click in: the ruler question comes
+    if pace > 0:
+        move = cm.ChessArm.move
+
+        def paced(self, *a, **k):
+            time.sleep(pace)                          # real time, so the page can follow it
+            return move(self, *a, **k)
+        cm.ChessArm.move = paced
+    command = argv[0] if argv else ''
+    if command in ('board', 'look'):
+        torque_on = any(s.table[fa.REG_TORQUE] for s in rig.fake.servos.values())
+        if not torque_on:
+            # The hand holds the limp arm up over the board, the camera looking down at it.
+            set_joints(rig, cm.look_pose(truth, rig.arm.positions()))
+    try:
+        if command == 'first-look':
+            import first_look  # noqa: PLC0415
+            code = first_look.main(argv[1:])
+        else:
+            code = cm.main(argv)
+    finally:
+        if command in ('board', 'look') and not any(s.table[fa.REG_TORQUE] for s in rig.fake.servos.values()):
+            # The hand folds the limp arm back down to its rest, turned aside, as after a real one.
+            for sid, count in tc.REST_COUNTS.items():
+                rig.fake.servos[sid].pos = float(count)
+        state['servos'] = {sid: {'pos': round(s.pos, 2), 'torque': int(s.table[fa.REG_TORQUE]),
+                                 'goal': int(s.word(fa.REG_GOAL))}
+                           for sid, s in rig.fake.servos.items()}
+        (world / 'world.yaml').write_text(yaml.safe_dump(state, sort_keys=False))
+    return code
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    rest = []
+    if '--' in argv:
+        i = argv.index('--')
+        argv, rest = argv[:i], argv[i + 1:]
+    p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    p.add_argument('--world', required=True)
+    p.add_argument('--pace', type=float, default=0.0, help='real seconds before each move of the arm')
+    p.add_argument('--new', action='store_true', help='make the world afresh first')
+    args = p.parse_args(argv)
+    world = pathlib.Path(args.world)
+    if args.new and world.exists():
+        shutil.rmtree(world)
+    if not (world / 'world.yaml').exists():
+        make_world(world)
+    if not rest:
+        return 0
+    return run(world, rest, args.pace)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
