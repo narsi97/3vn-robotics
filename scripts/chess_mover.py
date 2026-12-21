@@ -1771,7 +1771,7 @@ def main(argv=None):
         except ValueError as exc:
             p.error(str(exc))
     OUT.mkdir(parents=True, exist_ok=True)
-    bus._log = LOG_PATH.open('a')
+    bus._log = LOG_PATH.open('a', buffering=1)   # a line at a time: it can be followed live
     say(f'\n===== {stamp()}  chess_mover {args.command}')
     try:
         return {'board': cmd_board, 'reach': cmd_reach, 'move': cmd_move, 'look': cmd_look,
