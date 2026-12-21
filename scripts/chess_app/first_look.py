@@ -99,7 +99,7 @@ def cmd_look(args):
     result = {'what': 'a look at the board from the arm, no piece moved (scripts/chess_app/first_look.py)',
               'board': board_path.name, 'started': datetime.datetime.now().isoformat(timespec='seconds'),
               'outcome': None}
-    seen = {}
+    seen, eye = {}, None
     try:
         q0 = cm.check_start(arm)
         look_q = cm.look_pose(measured, q0)
@@ -112,12 +112,13 @@ def cmd_look(args):
             plan = plan_look(arm, board, pieces, position, q0, look_q)
         except PlanError as exc:
             raise PlanError(f'{exc}.{cm.fold_advice(arm, q0)}') from exc
+        eye = cm.WristCamera(camera)     # opened at its first picture, as the mover's move does
 
         def look(arm_, plan_):
             nonlocal state
             import cv2  # noqa: PLC0415
             before = cm.as_seen(measured, state)
-            new, found, picture, first = cm.look_at_board(arm_, camera, measured, board_path, state, look_q)
+            new, found, picture, first = cm.look_at_board(arm_, eye, measured, board_path, state, look_q)
             folder.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(folder / 'seen.png'), picture)
             cm.SEEN.write_text(yaml.safe_dump(new, sort_keys=False))
@@ -153,6 +154,8 @@ def cmd_look(args):
         result['outcome'] = f'stopped: {exc}'
         say(f'\n  STOPPED: {exc}')
     finally:
+        if eye is not None:
+            eye.close()
         if 'moving_since' in seen and 'back_at_rest' in seen:
             result['cycle_s'] = round(seen['back_at_rest'] - seen['moving_since'], 1)
         result['ended'] = datetime.datetime.now().isoformat(timespec='seconds')
