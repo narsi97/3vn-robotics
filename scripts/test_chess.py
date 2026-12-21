@@ -221,6 +221,9 @@ class Squares(unittest.TestCase):
     def test_a_board_seen_by_the_wrong_camera_is_not_believed(self):
         flat = cb.orient(corner0_at((0.25, 0.01, 0.012), 12), 'near', (0.04, 0.0))
         self.assertEqual(cm.board_doubts(flat, [3.0, 4.1, 2.2]), [])
+        # 2026-12-21: the real board, the limp arm held by hand: used, its scatter said.
+        self.assertEqual(cm.board_doubts(flat, [17.2, 8.5, 8.7]), [])
+        self.assertAlmostEqual(cm.mean_spread_mm([17.2, 8.5, 8.7]), 8.6, delta=0.1)
         # 2026-12-21: the room camera's picture through the wrist's joints.
         frame = corner0_at((0.201, -0.023, -0.650), 0)
         c, s = math.cos(math.radians(49)), math.sin(math.radians(49))

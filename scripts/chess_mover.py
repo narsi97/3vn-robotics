@@ -15,7 +15,7 @@ the board is a fixed grid and every move is planned from its geometry.
 `board`: the board empty, the arm LIMP (torque off; nothing moves), you
 hold it so the wrist camera sees the whole board. Each time it has been
 still for a moment with all 49 inner corners in view, the joints and the
-picture are taken together, three times by default. Each gives the board
+picture are taken together, five times by default. Each gives the board
 in the arm's base frame: base -> gripper (the joints through the URDF)
 -> camera (the profile's measured camera block) -> board (the corners
 through the measured lens). Their mean is kept, their spread says how
@@ -1130,13 +1130,9 @@ def cmd_board(args):
         p = board.centre_of(sq) * 1000
         say(f'  {sq} at x {p[0]:+.0f}  y {p[1]:+.0f}  z {p[2]:.1f} mm')
     doubts = board_doubts(board, report['apart_mm'])
-    if doubts:
-        say(f'\n  NOT SAVED: {"; ".join(doubts)}. That is not the wrist camera looking at a board '
-            'lying flat. Was the window showing the view from the wrist, the board from above? '
-            'If it showed the room, the wrist camera has another number: make camera-list, then '
-            'make chess-board WHITE=... WRIST_CAMERA=<its number>. The pictures are in '
-            f'{folder.relative_to(ROOT)}.')
-        return 1
+    if max(report['apart_mm']) > BOARD_APART_WARN:
+        say(f'  the shots disagree: the board is known to about {mean_spread_mm(report["apart_mm"]):.0f} mm. '
+            'More shots, each held still a moment longer, narrow that (ARGS="--shots 6").')
     if dark is not None:
         ok = dark < light
         say(f'  colours: the squares a1 should share {dark:.0f}, the others {light:.0f} (0 black, 255 '
@@ -1162,12 +1158,23 @@ def cmd_board(args):
         'fit': {**report, 'colours': None if dark is None else {
             'dark_squares': round(dark, 1), 'light_squares': round(light, 1), 'a1_dark': bool(dark < light)}},
         'tilt_deg': round(board.tilt_deg(), 2),
+        'mean_known_to_mm': round(mean_spread_mm(report['apart_mm']), 1),
         'squares_mm': board.squares_mm(),
         'shots': [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
                    'q': {n: round(v, 5) for n, v in s['q'].items()}, 'counts': s['counts']} for s in shots],
     }
+    if doubts:
+        record['not_used'] = doubts
     path = cb.RECORDS / f'chess-board-{folder.name.removeprefix("board-")}.yaml'
     path.write_text(yaml.safe_dump(record, sort_keys=False))
+    if doubts:
+        wrong_camera = len(doubts) > 1 or 'apart' not in doubts[0]
+        say(f'\n  wrote {path.relative_to(ROOT)}, NOT to be used: {"; ".join(doubts)}. ' + (
+            'That is not the wrist camera looking at a board lying flat: the window showed the room? '
+            'Then the wrist camera has another number: make chess-board WHITE=... WRIST_CAMERA=<0, 1, ...>'
+            if wrong_camera else
+            'Hold the arm still a moment longer for each shot, and run again.'))
+        return 1
     cb.BOARD_LATEST.write_text(path.name + '\n')
     say(f'\n  wrote {path.relative_to(ROOT)}. Next: make chess-reach')
     return 0
@@ -1187,11 +1194,13 @@ def pan_axis():
 
 
 #: A board measured from the wrist camera that is believable: lying about flat on the arm's
-#: table (the arm may stand on a riser), the shots agreeing. The lens and hand-eye fit put a
-#: still board 4 mm apart between shots (2026-12-16).
+#: table (the arm may stand on a riser), the shots agreeing. 2026-12-21, the real board held
+#: over by hand: 17, 9, 9 mm from the shots' mean (the limp arm's joints give a little each,
+#: 30 cm out); the Mac's own camera through the wrist's joints: 650 mm under, 49 deg, 66 mm.
 BOARD_TILT_MAX = 8.0        # deg from the base's level
 BOARD_HEIGHT_MM = (-150, 150)   # the playing surface, from the base's bottom
-BOARD_APART_MAX = 15.0      # mm, a shot from the shots' mean
+BOARD_APART_MAX = 30.0      # mm, a shot from the shots' mean: more, and the board is not used
+BOARD_APART_WARN = 10.0     # mm: more, and how far to trust it is said
 
 
 def board_doubts(board, apart_mm):
@@ -1205,6 +1214,11 @@ def board_doubts(board, apart_mm):
     if apart_mm and max(apart_mm) > BOARD_APART_MAX:
         out.append(f'the shots put it up to {max(apart_mm):.0f} mm apart')
     return out
+
+
+def mean_spread_mm(apart_mm):
+    """About how far the shots' mean may be off: their scatter over the root of their count."""
+    return math.sqrt(sum(a * a for a in apart_mm) / max(1, len(apart_mm) - 1)) / math.sqrt(len(apart_mm))
 
 
 def load_board(path=None):
@@ -1664,7 +1678,7 @@ def main(argv=None):
         if name == 'board':
             s.add_argument('--white', required=True, choices=cb.SIDES,
                            help='where white sits, seen from the arm looking out over the board')
-            s.add_argument('--shots', type=int, default=3)
+            s.add_argument('--shots', type=int, default=5)
         if name == 'reach':
             s.add_argument('--squares', help='only these, e.g. e2,e4')
             s.add_argument('--board-at', help='a board not yet measured: x,y,turn[,height] (mm from the pan '
