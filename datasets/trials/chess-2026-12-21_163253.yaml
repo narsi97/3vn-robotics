@@ -1,0 +1,81 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move b7b5)
+date: '2026-12-21'
+started: '2026-12-21T16:32:53'
+provenance: measured
+board: chess-board-2026-12-21_153951.yaml
+move: b7b5
+position_before: 8/1p6/8/8/8/8/8/8
+outcome: 'stopped: missed the pawn on b7: nothing in the jaw'
+plan:
+- piece: pawn
+  from: b7
+  to: b5
+  pick_tilt_deg: 10
+  place_tilt_deg: 10
+  line: diagonal toward a8
+  clear_mm: .inf
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.3662
+      shoulder_lift: -0.2024
+      elbow_flex: 0.2075
+      wrist_flex: 1.3912
+      wrist_roll: 1.1617
+    pick:
+      shoulder_pan: 0.3664
+      shoulder_lift: -0.1817
+      elbow_flex: 0.4088
+      wrist_flex: 1.1692
+      wrist_roll: 1.1515
+    over_to:
+      shoulder_pan: 0.293
+      shoulder_lift: 0.2644
+      elbow_flex: -0.3806
+      wrist_flex: 1.5124
+      wrist_roll: 1.0759
+    place:
+      shoulder_pan: 0.2931
+      shoulder_lift: 0.2529
+      elbow_flex: -0.142
+      wrist_flex: 1.2853
+      wrist_roll: 1.0701
+board_seen:
+  how: 34 corners the pieces left in view
+  first_look: false
+  corners: 34
+  rms_mm: 0.78
+  moved_mm: 0.4
+  since_measured_mm: 1.8
+  picture: datasets/chess/look-move-2026-12-21_163255/seen.png
+stopped_after_s: 48.0
+steps:
+- piece: pawn
+  from: b7
+  to: b5
+  near_pick:
+    tries:
+    - not_found: 'only 7 of the board''s corners could be seen clearly (at least 8
+        wanted): pieces in the way, or the light'
+      picture: datasets/chess/look-move-2026-12-21_163255/0-pick-b7-0.png
+  nudge_pick_mm:
+  - 5.5
+  - 3.3
+  - 3.3
+  - 2.5
+  - 2.5
+  reached_pick:
+    shoulder_pan: 0.3728
+    shoulder_lift: -0.1733
+    elbow_flex: 0.4142
+    wrist_flex: 1.1628
+    wrist_roll: 1.1551
+    gripper: 0.2746
+  down_pick:
+    not_found: 'only 3 of the board''s corners could be seen clearly (at least 6 wanted):
+      pieces in the way, or the light'
+    picture: datasets/chess/look-move-2026-12-21_163255/0-pick-b7-down.png
+  jaw_closed_deg: 1.3
+  jaw_expected_deg: 7.9
+ended: '2026-12-21T16:33:46'
+note: 'the pawn was still on b5 from the 16:27 move, not on b7: the pictures over b7 and down at it show b7 empty and the pawn two squares on. Not a miss of aim.'

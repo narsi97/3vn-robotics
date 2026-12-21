@@ -138,7 +138,8 @@ LOOK_FLUSH = 5            # pictures the camera held while the arm moved, thrown
 #: planned again on the board as it sees it there: low over the board the arm aims a little
 #: off, joints and all (2026-12-21: b7 missed twice, the board where the look had found it).
 #: Over the far ranks fewer corners are in view: under NEAR_CORNERS it goes down as planned.
-NEAR_CORNERS = 8
+#: Over b7 the real camera saw 9 (16:27) and 7 (16:32: the arm's shadow, the lamp's glare).
+NEAR_CORNERS = 6
 NEAR_GRIP_CORNERS = 6     # down at the piece, for the record only
 NEAR_SLIDE_MAX = 0.015    # m: further off, and the board was not found close by
 NEAR_RMS = 0.003          # m: close by, the grid is warped less than from the look
