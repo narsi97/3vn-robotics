@@ -45,9 +45,10 @@ each piece to move: open the jaw, over the piece; the camera looks again
 from there, close, and if the jaw is off the square as it sees it, the
 grip is planned again there and the arm goes over it again (NEAR);
 straight down (a joint the servos left short of its goal sent on by as
-much); down there the camera looks once more and the jaw moves sideways
-by what it sees (DOWN); grip, straight up, over the new square (the same
-looks), straight down, let go, straight up; then up to the upright rest, where it stays,
+much); down there the camera looks once more, for the record; grip,
+straight up, over the new square (the same close look), straight down,
+where the jaw moves sideways by what the camera sees (DOWN), let go,
+straight up; then up to the upright rest, where it stays,
 powered, until the next move. A capture first puts the captured piece
 on a spot off the board; castling is the king's move and then the
 rook's (the rook's first if lifting it over the king leans too far).
@@ -157,9 +158,14 @@ LOOK_AGAIN = 1
 #: the square left the jaw 1.6-3.6 mm off; going down added its own, and down there the
 #: camera saw 2.9-3.3 mm, the joints within 1.2-1.6 mm of where they were sent. So down
 #: there the jaw is moved sideways by what the camera sees, before it closes or opens.
-DOWN_KEEP = 0.001         # m: a jaw no further off than this closes or opens where it is
+#: Only where it lets go. At the pick (17:08, b7) the camera down there put the jaw 3.7 mm
+#: off, then after moving by as much 2.6 mm off another way, then 2.0 another again: with
+#: 6-7 corners left by the jaws (the black jaw's tip taken for one) it wanders as far as it
+#: corrects, and moving the open jaws round the pawn missed a pawn they had been round.
+#: There, it looks for the record only.
+DOWN_KEEP = 0.001         # m: a jaw no further off than this opens where it is
 DOWN_MAX = 0.008          # m: further, the look down there is not trusted to move by
-DOWN_TRIES = 2            # sideways moves at most, each looked at again
+DOWN_TRIES = 1            # sideways moves at most where it lets go, looked at again
 #: rad: no joint turns further than this for it (2026-12-21, offline: a grip planned again
 #: from scratch there took another closing line, the wrist turning 230 deg by the board).
 ASIDE_TURN = 0.1
@@ -1852,6 +1858,7 @@ def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS):
             break
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f'{name}.png'
+    cv2.imwrite(str(folder / f'{name}-raw.png'), shots[-1][0])
     if why is not None:
         cv2.imwrite(str(path), shots[-1][0])
         return None, why, path
@@ -1969,15 +1976,15 @@ class NearLooks:
         """
         Down at the piece, before the jaw closes or opens: (the step, planned again if the jaw
         was off; what was seen). The camera sees the square against the jaw where it is now
-        (the joints read); off more than DOWN_KEEP, the grip point is moved by as much (aside:
-        nothing else about the grip changes), nudged, and looked at again.
+        (the joints read). Where it lets go, off more than DOWN_KEEP, the grip point is moved
+        by as much (aside: nothing else about the grip changes), nudged, and looked at again.
         """
         if which == 'place' and p['to'] == cb.CAPTURED:
             return p, None
         square = p['from'] if which == 'pick' else p['to']
         board = p.get(f'board_{which}', plan['board'])
-        tries = []
-        for attempt in range(DOWN_TRIES + 1):
+        tries, moves = [], DOWN_TRIES if which == 'place' else 0
+        for attempt in range(moves + 1):
             seen, found, path = near_look(arm, self.eye, board, square, self.folder,
                                           f'{k}-{which}-{square}-down{attempt or ""}',
                                           corners_min=NEAR_GRIP_CORNERS)
@@ -1993,7 +2000,7 @@ class NearLooks:
                           'picture': plain_path(path)})
             say(f'    down at {square}, the camera sees the jaw {off:.1f} mm off the square '
                 f'({h:+.1f} toward h, {r:+.1f} toward 8; {found["how"]})')
-            if off < DOWN_KEEP * 1000 or attempt == DOWN_TRIES:
+            if off < DOWN_KEEP * 1000 or attempt == moves:
                 break
             if off > DOWN_MAX * 1000:
                 tries[-1]['too_far'] = True

@@ -996,10 +996,11 @@ class LookFirst(unittest.TestCase):
             really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
             self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[target])) * 1000, 1.5, which)
 
-    def test_down_at_the_piece_the_camera_puts_the_jaw_on_the_square_where_the_look_over_it_could_not(self):
+    def test_down_where_it_lets_go_the_camera_puts_the_piece_on_the_square_where_the_look_over_it_could_not(self):
         # 2026-12-21: the close look over the square left the jaw 1.6-3.6 mm off; down there
         # the camera saw 2.9-3.3. Here the arm is 3 mm and 3 mm from where its joints say as
-        # far down as the piece, and right where they say from 45 mm over the board up.
+        # far down as the piece, and right where they say from 45 mm over the board up. Down
+        # at the pick it only looks (too unsteady there to move the open jaws by, 17:08).
         arm, top = self.rig.arm, self.measured.centre[2]
 
         def error(q):
@@ -1017,12 +1018,17 @@ class LookFirst(unittest.TestCase):
                             'over the square the arm is where its joints say')
             down = done[f'down_{which}']['tries']
             self.assertAlmostEqual(math.hypot(*down[0]['jaw_off_mm']), 4.2, delta=1.0)
-            self.assertGreater(len(down), 1, 'moved by what it saw')
-            self.assertLess(math.hypot(*down[-1]['jaw_off_mm']), 1.0)
             arm.use_grip(cm.grip_offset(sizes, held))
             q = done[f'reached_{which}']
-            really = (error(q) @ np.append(arm.pinch_at(q), 1.0))[:3]
-            self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[target])) * 1000, 1.2, which)
+            really = np.linalg.norm((error(q) @ np.append(arm.pinch_at(q), 1.0))[:3]
+                                    - arm.pinch_at(planned[target])) * 1000
+            if which == 'pick':
+                self.assertEqual(len(down), 1, 'down at the pick it only looks')
+                self.assertAlmostEqual(really, 4.2, delta=1.0)
+            else:
+                self.assertEqual(len(down), 2, 'moved by what it saw, and looked again')
+                self.assertLess(math.hypot(*down[-1]['jaw_off_mm']), 1.0)
+                self.assertLess(really, 1.2)
 
     def test_a_board_that_cannot_be_found_stops_the_move_at_the_upright_rest(self):
         self.rig.answers = [('Type go', 'go')]
