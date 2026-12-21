@@ -130,6 +130,9 @@ LOOK_SETTLE_S = 1.0
 LOOK_FRAMES = 2           # pictures, the board found in each: they must agree
 LOOK_AGREE = 0.0015       # m
 LOOK_KEEP = 0.0007        # m: a board found no further than this from the plan's is not planned again
+#: How far a hand may have moved the board since the last look: past board_find's 12 mm the
+#: board's own edge tells it from the look-alikes a square away (2026-12-21 16:37: 23 mm).
+LOOK_WIDE = 0.035
 #: Through the arm's joints the camera sees the grid a little warped, 2.6 to 4 mm on the
 #: average from the hand-held shots of 2026-12-21: the first look is let fit that loosely.
 LOOK_FIRST_RMS = 0.008
@@ -1217,7 +1220,7 @@ def look_at_board(arm, eye, measured, board_path, state, look_q):
         cib = eye.camera_in_base(q)
         try:
             found = bf.find(image, prior, cib, k, d, offsets,
-                            rms_max=LOOK_FIRST_RMS if first else bf.FIT_RMS_MAX)
+                            rms_max=LOOK_FIRST_RMS if first else bf.FIT_RMS_MAX, wide=LOOK_WIDE)
         except bf.NotFound as exc:
             folder = OUT / f'look-move-{stamp()}'
             folder.mkdir(parents=True, exist_ok=True)

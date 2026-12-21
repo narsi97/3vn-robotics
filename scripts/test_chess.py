@@ -403,6 +403,15 @@ class FindAgain(unittest.TestCase):
         with self.assertRaisesRegex(bf.NotFound, 'measure it again'):
             bf.find(self.full, self.nudged(along[0], along[1], 0.0), self.camera, K, D)
 
+    def test_a_board_moved_a_square_under_the_pieces_is_told_from_its_look_alikes_by_its_edge(self):
+        # 2026-12-21 16:37: moved 23 mm by hand. A square along a side the shades are the other
+        # way round, one along a diagonal the same: the board's own edge tells which it is.
+        along = self.truth.file_axis * cb.SQUARE
+        for dx, dy, turn in ((0.007, 0.022, 0.8), (along[0], along[1], 0.0), (-0.02, -0.02, -1.5)):
+            found = bf.find(self.full, self.nudged(dx, dy, turn), self.camera, K, D, wide=cm.LOOK_WIDE)
+            self.assertIn('up to 35 mm off', found['how'])
+            self.assertLess(self.off_mm(found['board']), 0.7, (dx, dy, turn))
+
     def test_a_picture_without_the_board_is_refused(self):
         noise = np.random.default_rng(2).integers(100, 140, self.empty.shape).astype(np.uint8)
         with self.assertRaisesRegex(bf.NotFound, 'no board in the picture'):
