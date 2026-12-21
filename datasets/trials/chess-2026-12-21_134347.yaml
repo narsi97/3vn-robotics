@@ -1,0 +1,68 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move e7e5)
+date: '2026-12-21'
+started: '2026-12-21T13:43:47'
+provenance: measured
+board: chess-board-2026-12-21_124047.yaml
+move: e7e5
+position_before: 8/4p3/8/8/8/8/8/8
+outcome: done
+plan:
+- piece: pawn
+  from: e7
+  to: e5
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  clear_mm: .inf
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.0042
+      shoulder_lift: -0.0375
+      elbow_flex: 0.007
+      wrist_flex: 1.6012
+      wrist_roll: -0.8227
+    pick:
+      shoulder_pan: 0.0038
+      shoulder_lift: -0.0259
+      elbow_flex: 0.2158
+      wrist_flex: 1.3809
+      wrist_roll: -0.8084
+    over_to:
+      shoulder_pan: 0.0318
+      shoulder_lift: 0.1743
+      elbow_flex: -0.2535
+      wrist_flex: 1.4755
+      wrist_roll: -1.6129
+    place:
+      shoulder_pan: 0.0319
+      shoulder_lift: 0.1752
+      elbow_flex: -0.0327
+      wrist_flex: 1.2539
+      wrist_roll: -1.5796
+position_after: 8/8/8/4p3/8/8/8/8
+cycle_s: 46.9
+steps:
+- piece: pawn
+  from: e7
+  to: e5
+  jaw_closed_deg: 6.2
+  jaw_expected_deg: 7.9
+  jaw_hold:
+    squeeze_deg: 4.0
+    load: 0.2
+  placed: true
+ended: '2026-12-21T13:44:39'
+landed:
+- square: e5
+  piece_height_mm: 25
+  camera_from: the board's corners in the picture
+  arm_against_corners_mm: 6.1
+  picture: datasets/chess/look-2026-12-21_144508/marked.png
+  clicked_px:
+  - 259
+  - 151
+  offset_mm:
+    files: 5.2
+    ranks: 4.2
+  off_centre_mm: 6.7
