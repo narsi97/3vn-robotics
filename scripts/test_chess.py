@@ -720,21 +720,19 @@ class FakeMove(unittest.TestCase):
         self.assertTrue(cm.at_rest(dict(q, wrist_roll=q['wrist_roll'] + 0.52)))   # 2026-12-21: 30 deg
         self.assertFalse(cm.at_rest(dict(q, elbow_flex=1.18)))
 
-    def test_an_arm_not_at_its_rest_is_asked_to_be_folded(self):
+    def test_an_arm_left_part_folded_is_planned_from_where_it_is(self):
+        # 2026-12-21: the elbow at 71 deg, the wrist at its stop, the camera mount on the arm.
         away = dict(REST_COUNTS)
-        away[3] -= 600
+        away[3] -= 220
         rig = FakeRig(self, away)
-        folded = []
-
-        def fold(_prompt):
-            for sid, c in REST_COUNTS.items():
-                rig.fake.servos[sid].pos = float(c)
-            folded.append(True)
-            return ''
-        rig.answers = [('Fold it back', fold)]
-        cm.check_start(rig.arm)
-        self.assertEqual(folded, [True])
-
+        q0 = cm.check_start(rig.arm)
+        self.assertFalse(cm.at_rest(q0))
+        self.assertTrue(any('every leg is checked from where it is' in s for s in rig.said))
+        plan = cm.plan_move(rig.arm, cm.board_at(BOARD_AT), pieces(), cb.parse_fen('8/8/8/8/8/8/4P3/8 w - - 0 1'),
+                            'e2e4', q0)
+        self.assertEqual(plan['start']['elbow_flex'], q0['elbow_flex'])
+        self.assertIn('Fold it by hand', cm.fold_advice(rig.arm, q0))
+        self.assertEqual(cm.fold_advice(rig.arm, dict(cm.REST, shoulder_pan=1.2, gripper=0.0)), '')
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

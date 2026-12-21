@@ -1325,7 +1325,7 @@ def mean_spread_mm(apart_mm):
     return math.sqrt(sum(a * a for a in apart_mm) / max(1, len(apart_mm) - 1)) / math.sqrt(len(apart_mm))
 
 
-def load_board(path=None, pieces=None):
+def load_board(path=None, pieces=None, plan=True):
     """
     The measured board, laid flat: its middle and turn from the camera,
     its top at the record's surface_mm, else the pieces file's board
@@ -1352,7 +1352,7 @@ def load_board(path=None, pieces=None):
         say(f'  the board laid flat, its top {float(surface):.0f} mm up (the camera had its corners '
             f'{min(low):+.0f} to {max(low):+.0f} mm off that, tilted {board.tilt_deg():.1f} deg)')
         board = flat
-    if pieces is not None:
+    if pieces is not None and plan:
         board = cb.Board(board.centre + ARM_LOW * board.up, board.file_axis, board.rank_axis,
                          board.up, board.square)
         say(f'  planned as if {ARM_LOW * 1000:.0f} mm higher: the arm reaches that much low (ARM_LOW)')
@@ -1525,20 +1525,31 @@ def turn_to_leave(arm, board, q0, extra=math.radians(15)):
 
 def check_start(arm):
     """
-    The arm at the upright rest (held there after the last move) or the
-    folded rest (limp, at the start of a session), any pan; or a hand
-    folds it to the folded rest.
+    Where the arm is: the upright rest (held there after the last move),
+    the folded rest, or wherever a hand left it. Every leg is planned from
+    the pose it is really in; 2026-12-21 hand folds came out 68..90 deg at
+    the elbow and 75..92 at the wrist (the camera mount resting on the
+    upper arm stops the elbow when the wrist is bent all the way), all of
+    them fine to leave. Only a pose the way out cannot be planned from is
+    refused (plan_move), with how to fold it.
     """
-    for _ in range(3):
-        q = pp.show_state(arm)
-        if at_park(q) or at_rest(q):
-            return q
-        off = {n: abs(q[n] - REST[n]) for n in FOLD_JOINTS}
-        worst = max(off, key=off.get)
-        say(f'  The arm is at neither rest (folded: {worst} {math.degrees(off[worst]):.0f} deg away).')
-        pp.wait('Fold it back to its folded rest by hand, jaw closed, turned to the side of the '
-                'board, supporting it, then let go')
-    raise RuntimeError('the arm is not at a rest: fold it back and run again')
+    q = pp.show_state(arm)
+    if at_park(q):
+        say('  at the upright rest')
+    elif at_rest(q):
+        say('  folded')
+    else:
+        say('  not quite the folded rest: every leg is checked from where it is')
+    return q
+
+
+def fold_advice(arm, q):
+    """What to do with a hand-left pose the way out of failed from."""
+    if at_rest(q) or at_park(q):
+        return ''
+    return (' Fold it by hand: the shoulder back, the elbow bent down until the jaw is low by the '
+            'table (the wrist not bent all the way: then the camera mount stops the elbow), '
+            'turned to the side of the board; then run again.')
 
 
 def run_move(arm, plan, args, seen):
@@ -1638,7 +1649,10 @@ def cmd_move(args):
     seen = {}
     try:
         q0 = check_start(arm)
-        plan = plan_move(arm, board, pieces, position, args.move, q0, reach, spot)
+        try:
+            plan = plan_move(arm, board, pieces, position, args.move, q0, reach, spot)
+        except PlanError as exc:
+            raise PlanError(f'{exc}.{fold_advice(arm, q0)}') from exc
         if plan['turned']:
             record['turned_aside_deg'] = [round(math.degrees(q0['shoulder_pan']), 1),
                                           round(math.degrees(plan['turned']['shoulder_pan']), 1)]
@@ -1763,7 +1777,7 @@ def cmd_look(args):
     import cv2  # noqa: PLC0415
     import wrist_camera as wc  # noqa: PLC0415
     pieces = load_pieces(args.pieces)
-    board, record, board_path = load_board(args.board, pieces)
+    board, record, board_path = load_board(args.board, pieces, plan=False)   # where it really is
     position, _ = read_position(args)
     letter = position.get(args.square)
     if args.piece:
