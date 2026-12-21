@@ -116,6 +116,19 @@ TIP_Z = 0.0063
 GAP_FIXED = 0.003        # m: the fixed jaw's face from the piece's side, coming down
 GAP_MOVING = 0.008       # m: the open moving jaw from the piece's other side
 TIP_CLEAR = 0.004        # m: the fingertips at least this high over the board, gripping low
+# 2026-12-21, the first real grip (a pawn on e7, held 10 mm up, its base rim 10 mm high and
+# 15 mm wide): the fingertips, planned 4 mm over the board, came down onto it and the jaws
+# closed on the pawn's base, not its neck. Two things, the user's words: "just hold at the
+# grip and keep in mind the board thickness".
+#  * The fingers are long: the jaws close on the widest part anywhere along them. So the
+#    fingertips stay BASE_CLEAR over a base wider than the grip, and the hold point at least
+#    TIP_HOLD up from the tips; a grip given lower than that is held higher (grip_pieces).
+#  * The arm ended at least 4 mm lower than its model there: planning puts the board's top
+#    ARM_LOW higher than it is, so every grip and put-down keeps that much more room.
+#    A bound from one touch, not a measurement: measure it before trusting it further.
+BASE_CLEAR = 0.003
+TIP_HOLD = 0.005
+ARM_LOW = 0.006
 CLEAR_MIN = 0.003        # m: the gripper and its mount at least this far from any other piece
 DROP = 0.0015            # m: a piece let go this high over the board
 CARRY_CLEAR = 0.02       # m: a carried piece's bottom this far over the pieces it passes near
@@ -131,6 +144,13 @@ JAW_TURN = math.radians(10)    # the jaws may close this far off the line asked 
 #: its 5 x 15 mm head turned 15 deg is still under 9 mm across.
 CLOSE_TURN = math.radians(15)
 HELD_MIN = 0.03          # rad: a jaw that stops wider than this has something in it
+#: Holding a piece, the jaw's goal is this far past where it stopped on it, not fully closed.
+#: 2026-12-21, the first real grip: the jaw pushing on toward closed, stalled on a pawn at
+#: half its torque, tripped the servo's overload protection (error 0x20) within seconds, as
+#: the arm began to lift. A goal just past the piece squeezes it lightly and steadily; a
+#: wooden pawn needs a fraction of a newton.
+SQUEEZE = math.radians(4)
+HOLD_LOAD_WARN = 0.25    # of the jaw servo's full load, held: more and it is said
 JAW_SPAN = math.radians(12)    # the jaw may stop this far from where the piece's width says
 KEEP_CLEAR_SAMPLES = 12
 LEG_SAMPLES = 40
@@ -576,17 +596,49 @@ class ChessArm(Grips, pp.Arm):
 
 # ------------------------------------------------------------------ a move, planned
 
+def tip_floor(sizes):
+    """How high over the board the fingertips stay for this piece, m: over its base."""
+    if sizes['base_mm'] > sizes['grip_width_mm']:
+        return min(sizes['base_height_mm'], sizes['height_mm']) / 1000 + BASE_CLEAR
+    return TIP_CLEAR
+
+
+def grip_pieces(record):
+    """
+    The pieces as the jaws hold them: a grip lower than the fingertips can
+    reach without touching the base is moved up to the lowest that can, and
+    its width is then the piece's widest part above the base (across a
+    piece held along one line, the given width). The rest unchanged.
+    """
+    out = dict(record, pieces={})
+    for name, s in record['pieces'].items():
+        s = dict(s)
+        lowest = (tip_floor(s) + TIP_HOLD) * 1000
+        if s['grip_height_mm'] < lowest:
+            s['given_grip_mm'] = [s['grip_height_mm'], s['grip_width_mm']]
+            s['grip_height_mm'] = round(min(lowest, s['height_mm'] - 2), 1)
+            if not s.get('close_along'):
+                s['grip_width_mm'] = max(s['grip_width_mm'], s.get('body_mm', s['grip_width_mm']))
+        out['pieces'][name] = s
+    return out
+
+
+def load_pieces(path=None):
+    return grip_pieces(cb.load_pieces(path) if path else cb.load_pieces())
+
+
 def grip_offset(sizes, held):
     """
     The grip point in the tool frame for a piece: half its grip width from
     the fixed jaw's face (plus GAP_FIXED before it is pushed there), and
     PINCH_Z up the jaw, or lower for a low grip, so the fingertips stay
-    TIP_CLEAR over the board.
+    clear of the board and the piece's base (tip_floor).
     """
     width = sizes['grip_width_mm'] / 1000
     height = sizes['grip_height_mm'] / 1000
+    floor = tip_floor(sizes) if 'base_mm' in sizes else TIP_CLEAR
     # The fingertips are TIP_Z - z further down the jaw than the grip point.
-    z = max(PINCH_Z, TIP_Z + TIP_CLEAR - height)
+    z = max(PINCH_Z, TIP_Z + floor - height)
     if z > TIP_Z - 0.003:
         raise kin.Unreachable(f'held {height * 1000:.0f} mm up, only the jaws\' very tips would '
                               'hold it: hold it higher')
@@ -1294,6 +1346,10 @@ def load_board(path=None, pieces=None):
         say(f'  the board laid flat, its top {float(surface):.0f} mm up (the camera had its corners '
             f'{min(low):+.0f} to {max(low):+.0f} mm off that, tilted {board.tilt_deg():.1f} deg)')
         board = flat
+    if pieces is not None:
+        board = cb.Board(board.centre + ARM_LOW * board.up, board.file_axis, board.rank_axis,
+                         board.up, board.square)
+        say(f'  planned as if {ARM_LOW * 1000:.0f} mm higher: the arm reaches that much low (ARM_LOW)')
     return board, record, path
 
 
@@ -1344,7 +1400,7 @@ def reach_square(arm, board, pieces, name, rise=0.05):
 
 def cmd_reach(args):
     planner = Planner()
-    pieces = cb.load_pieces(args.pieces) if args.pieces else cb.load_pieces()
+    pieces = load_pieces(args.pieces)
     if args.board_at:
         board, source = board_at(args.board_at), f'assumed at {args.board_at} (mm from the pan axis, deg)'
     else:
@@ -1503,6 +1559,19 @@ def run_move(arm, plan, args, seen):
         done['jaw_closed_deg'] = round(math.degrees(jaw), 1)
         done['jaw_expected_deg'] = round(math.degrees(p['held_jaw']), 1)
         held = jaw > arm.closed_rad + HELD_MIN
+        if held:
+            # At once, before anything waits: no long push on toward fully closed. Lighter
+            # still while the servo works harder than HOLD_LOAD_WARN.
+            for squeeze in (SQUEEZE, SQUEEZE / 2, SQUEEZE / 4):
+                arm.move({arm.gripper: max(arm.closed_rad, jaw - squeeze)}, label='hold it lightly')
+                load = abs(arm.states()[arm.gripper]['load'])
+                if load <= HOLD_LOAD_WARN:
+                    break
+            done['jaw_hold'] = {'squeeze_deg': round(math.degrees(squeeze), 1), 'load': round(load, 2)}
+            say(f'  holding it {math.degrees(squeeze):.0f} deg past where the jaw stopped, with '
+                f'{load:.0%} of the jaw servo\'s strength'
+                + (' (WARN: a long hold this hard may trip its overload protection)'
+                   if load > HOLD_LOAD_WARN else ''))
         say(f'  jaw stopped at {math.degrees(jaw):+.1f} deg (the piece\'s width says about '
             f'{math.degrees(p["held_jaw"]):+.0f}): {"holding it" if held else "closed on nothing"}')
         if not held:
@@ -1541,7 +1610,7 @@ def read_position(args):
 
 
 def cmd_move(args):
-    pieces = cb.load_pieces(args.pieces) if args.pieces else cb.load_pieces()
+    pieces = load_pieces(args.pieces)
     board, board_record, board_path = load_board(args.board, pieces)
     reach = load_reach(board_path)
     position, source = read_position(args)
@@ -1687,7 +1756,7 @@ def pixel_on_plane(u, v, k, d, camera_in_frame, point, normal):
 def cmd_look(args):
     import cv2  # noqa: PLC0415
     import wrist_camera as wc  # noqa: PLC0415
-    pieces = cb.load_pieces(args.pieces) if args.pieces else cb.load_pieces()
+    pieces = load_pieces(args.pieces)
     board, record, board_path = load_board(args.board, pieces)
     position, _ = read_position(args)
     letter = position.get(args.square)

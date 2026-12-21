@@ -75,7 +75,7 @@ def pieces():
     out = yaml.safe_load(yaml.safe_dump(PIECES))
     for p in out['pieces'].values():
         p.setdefault('base_height_mm', cb.BASE_HEIGHT_MM)
-    return out
+    return cm.grip_pieces(out)
 
 
 _PLANNER = None
@@ -238,7 +238,7 @@ class Squares(unittest.TestCase):
         board, _, _ = cm.load_board(tmp / 'b.yaml', {'board_thickness_mm': 25})
         self.assertAlmostEqual(board.tilt_deg(), 0.0, places=6)
         for sq in ('a1', 'h8'):
-            self.assertAlmostEqual(board.centre_of(sq)[2], 0.025, places=6)
+            self.assertAlmostEqual(board.centre_of(sq)[2], 0.025 + cm.ARM_LOW, places=6)
             np.testing.assert_allclose(board.centre_of(sq)[:2], tipped.centre_of(sq)[:2], atol=0.002)
         (tmp / 'm.yaml').write_text(yaml.safe_dump({'board': tipped.as_record(), 'surface_mm': 'measured'}))
         board, _, _ = cm.load_board(tmp / 'm.yaml', {'board_thickness_mm': 25})
@@ -405,12 +405,27 @@ class Jaws(unittest.TestCase):
         x, _, z = cm.grip_offset(s, held=True)
         self.assertAlmostEqual(x, -0.0045)
         self.assertAlmostEqual(cm.grip_offset(s, held=False)[0], -0.0045 - cm.GAP_FIXED)
-        low = dict(s, grip_height_mm=12)
+        low = dict(s, grip_height_mm=16)
         _, _, z_low = cm.grip_offset(low, held=False)
         self.assertGreater(z_low, z, 'a low grip moves the grip point toward the fingertips')
-        self.assertAlmostEqual(0.012 - (cm.TIP_Z - z_low), cm.TIP_CLEAR)
+        # The fingertips stay over the piece's base (8 mm here), not just over the board.
+        self.assertAlmostEqual(0.016 - (cm.TIP_Z - z_low), cm.tip_floor(s))
+        self.assertAlmostEqual(cm.tip_floor(s), 0.008 + cm.BASE_CLEAR)
         with self.assertRaises(cm.kin.Unreachable):
-            cm.grip_offset(dict(s, grip_height_mm=6), held=False)
+            cm.grip_offset(dict(s, grip_height_mm=12), held=False)
+
+    def test_a_grip_at_the_base_is_held_higher_above_it(self):
+        # 2026-12-21: the real pawn, held 10 mm up over its 10 mm base rim, was gripped by
+        # the base: the fingertips came down onto the board.
+        real = cm.load_pieces()['pieces']
+        pawn = real['pawn']
+        self.assertEqual(pawn['given_grip_mm'], [10, 7])
+        self.assertGreaterEqual(pawn['grip_height_mm'], 10 + (cm.BASE_CLEAR + cm.TIP_HOLD) * 1000)
+        self.assertEqual(pawn['grip_width_mm'], pawn['body_mm'], 'held by its widest part above the base')
+        tips = pawn['grip_height_mm'] / 1000 - (cm.TIP_Z - cm.grip_offset(pawn, True)[2])
+        self.assertGreaterEqual(tips, 0.010 + cm.BASE_CLEAR - 1e-9)
+        self.assertEqual(real['knight']['grip_width_mm'], 5, 'across the head, as given')
+        self.assertNotIn('given_grip_mm', real['rook'], 'held at its crown, as given')
 
 
 class Reach(unittest.TestCase):
@@ -617,6 +632,10 @@ class FakeMove(unittest.TestCase):
         self.assertIn('back_at_rest', seen)
         self.assertEqual(seen['steps'][0]['placed'], True)
         self.assertAlmostEqual(seen['steps'][0]['jaw_closed_deg'], math.degrees(held), delta=1.0)
+        # Held lightly: the goal just past the pawn, not fully closed (2026-12-21's overload).
+        hold = seen['steps'][0]['jaw_hold']
+        self.assertLessEqual(hold['load'], cm.HOLD_LOAD_WARN)
+        self.assertLessEqual(hold['squeeze_deg'], math.degrees(cm.SQUEEZE))
         # Where the pawn was let go: the fixed jaw's grip point, as the servos read it.
         q = opened_at[0]
         pose = arm.pose(q)
