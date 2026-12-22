@@ -572,6 +572,9 @@ arm-test: camera-host
 #   make chess-board WHITE=near      the board's place: hold the limp arm over the
 #                                    EMPTY board (WHITE: near|far|left|right, from the arm)
 #   make chess-reach                 which squares the arm can reach (offline)
+#   make chess-fingers               where the wrist camera sits against the jaw, from the
+#                                    fingers in the saved close looks (offline; again after
+#                                    the camera mount is moved or measured again)
 #   make chess-move MOVE=e2e4        the arm makes the move (FEN=... for the position); it
 #                                    looks for the board first, in case it was moved
 #   make chess-move MOVE=e2e4 ARGS=--plan-only   plan and check, nothing moves
@@ -581,7 +584,7 @@ arm-test: camera-host
 # Between moves the arm holds itself folded upright, jaws up, clear of the board.
 # WRIST_CAMERA: chess-board's default is 1; chess-move and chess-look then use the
 # camera the board was measured with.
-.PHONY: chess-board chess-reach chess-move chess-look chess-rest chess-test
+.PHONY: chess-board chess-reach chess-fingers chess-move chess-look chess-rest chess-test
 chess-board: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(WHITE)" || { echo "  WHITE=near|far|left|right: where white sits, seen from the arm"; exit 1; }
@@ -592,6 +595,9 @@ chess-board: camera-host
 
 chess-reach: camera-host
 	$(HOST_PY) -I scripts/chess_mover.py reach $(ARGS)
+
+chess-fingers: camera-host
+	$(HOST_PY) -I scripts/wrist_fingers.py $(ARGS)
 
 chess-move: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial

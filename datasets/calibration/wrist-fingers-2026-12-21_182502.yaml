@@ -1,0 +1,49 @@
+what: 'where the wrist camera sits against the gripper''s fingers, by scripts/wrist_fingers.py:
+  the gripper as the camera sees it is this far (camera frame: x right, y down the
+  picture) from where the camera record puts it'
+provenance: measured
+date: '2026-12-21'
+pictures: 31
+folders:
+- datasets/chess/look-move-2026-12-21_162749
+- datasets/chess/look-move-2026-12-21_163255
+- datasets/chess/look-move-2026-12-21_163403
+- datasets/chess/look-move-2026-12-21_164349
+- datasets/chess/look-move-2026-12-21_170837
+- datasets/chess/look-move-2026-12-21_173630
+- datasets/chess/look-move-2026-12-21_181318
+camera:
+  at_mm:
+  - -6.96
+  - 66.92
+  - 16.66
+  look:
+  - 0.01618
+  - -0.48047
+  - 0.87686
+  up:
+  - 0.0085
+  - 0.87701
+  - 0.4804
+shift_mm:
+- 7.6
+- -3.4
+- 0.0
+overlap:
+  as_recorded: 0.13
+  shifted: 0.94
+fixed_finger_px: 10116
+moving_finger:
+  jaw_rad: 0.2746
+  shift_mm:
+  - 6.6
+  - -4.0
+  - 0.0
+  overlap:
+    as_recorded: 0.48
+    shifted: 0.8
+checked:
+  places: 'the 18 close looks at b5 with the jaw closed on the pawn: the fixed finger +7.8, -3.2 mm'
+  camera_not_moved: 'the fixed finger is on the same pixels (overlap 0.97) in the 20 pictures of
+    datasets/wrist-camera/2026-12-16_230712 that the camera record was fitted from: the record put
+    the camera off, it had not moved since'
