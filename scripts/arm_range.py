@@ -97,7 +97,12 @@ CONFIRM_TORQUE = {'shoulder_pan': 500, 'shoulder_lift': 800, 'elbow_flex': 800,
                   'wrist_flex': 550, 'gripper': 450}
 
 FOUND = {}                              # the map so far, kept if the test stops part way
-PARK = dict(bus.FOLD_ABOVE)             # just above the folded rest
+# Above the folded rest, with the wrist unfolded to keep the jaw CLEAR of the
+# table: with the wrist camera mount on, the arm folds with its jaw 14 mm over
+# the table, and FOLD_ABOVE has it at 35 (2026-12-17). Here it is 72 mm up,
+# the mount 33 mm off the arm, and the mount stays clear as the arm settles
+# onto its rest and as the lift sweeps down to its stop.
+PARK = dict(bus.FOLD_ABOVE, wrist_flex=0.95)
 # The fold's pose over the base: forearm up, leaning forward, compact.
 COMPACT = dict(bus.FOLD_ABOVE, elbow_flex=pp.FOLD_ELBOW)
 # The same with the wrist straight: the elbow can fold all the way without
@@ -120,10 +125,15 @@ def points(arm, q):
     return [f[:3, 3] for f in arm.chain._origins(np.array(arm.arm_q(q)))[2:]]
 
 
-def problem(arm, q):
-    """Why the arm may not be in pose q, or None."""
+def lowest(arm, q):
+    """How high over the table the lowest of `points` is at q, m."""
+    return min(p[2] for p in points(arm, q))
+
+
+def problem(arm, q, floor=CLEAR):
+    """Why the arm may not be in pose q, or None. `floor`: as near the table as it may get."""
     for p in points(arm, q):
-        if p[2] < CLEAR:
+        if p[2] < floor:
             return f'a joint {p[2] * 1000:.0f} mm over the table'
         if arm.reach_of(p) > REACH_MAX:
             return f'a joint {arm.reach_of(p) * 1000:.0f} mm from the base'
@@ -131,11 +141,17 @@ def problem(arm, q):
 
 
 def path_problem(arm, qa, qb):
-    """The first problem along the joint-space line qa -> qb, or None."""
+    """
+    The first problem along the joint-space line qa -> qb, or None. A path
+    may start nearer the table than CLEAR, as the folded rest is (its jaw
+    14 mm over it with the wrist camera mount on, 2026-12-17), but may get
+    no nearer than it started.
+    """
     a, b = np.array(arm.arm_q(qa)), np.array(arm.arm_q(qb))
+    floor = min(CLEAR, lowest(arm, qa))
     for s in np.linspace(0.0, 1.0, pp.SAMPLES):
         q = dict(zip(arm.arm_joints, a + s * (b - a)))
-        why = problem(arm, q)
+        why = problem(arm, q, floor)
         if why:
             return why
     return None

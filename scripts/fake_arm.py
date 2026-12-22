@@ -70,10 +70,11 @@ GAINS = {REG_P: 16, REG_D: 32, REG_I: 0}
 COUNTS = 4096
 RAD_PER_COUNT = 2 * math.pi / COUNTS
 
-# The arm folded at its rest, limp, as its servos read it on 2026-12-09
-# (scripts/pick_place.py FOLDED, in that day's calibration): the lift and
-# the wrist sit on their own stops.
-FOLDED = {1: 2170, 2: 882, 3: 2818, 4: 3098, 5: 2824, 6: 2046}
+# The arm folded at its rest, limp, as its servos read it on 2026-12-17
+# with the wrist camera mount on (scripts/so101_bus.py FOLDED; the pan
+# straight ahead, where the fold turns it): the lift and the elbow sit on
+# their own stops.
+FOLDED = {1: 2032, 2: 897, 3: 3060, 4: 2935, 5: 2136, 6: 2085}
 # Registers 9 and 11 as scripts/servo_limits.py left them (the range map
 # of 2026-12-10 records them).
 LIMITS = {1: (761, 3472), 2: (862, 3246), 3: (915, 3159), 4: (881, 3162),
@@ -86,9 +87,9 @@ NAMES = {1: 'shoulder_pan', 2: 'shoulder_lift', 3: 'elbow_flex', 4: 'wrist_flex'
 # tests). Scaled by 16 / P: a stiffer servo is held off its goal less.
 SAG = {2: -12, 3: 10}
 # Physical stops, counts: where the arm's own parts stop a joint, torque
-# or not. Folded, the lift and the wrist rest on theirs, which is why the
+# or not. Folded, the lift and the elbow rest on theirs, which is why the
 # rest reads what it does. (low, high); None is no stop this side.
-STOPS = {2: (FOLDED[2], None), 4: (None, FOLDED[4])}
+STOPS = {2: (FOLDED[2], None), 3: (None, FOLDED[3])}
 
 
 def checksum(body):

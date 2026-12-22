@@ -31,7 +31,7 @@ import pytest
 from threevn_control import same_move as sm
 
 #: The real SO-101's folded rest (so101_follower.yaml, hardware.feetech.resting).
-REST = [0.0, -1.850, 1.198, 1.591, 2.636]
+REST = [0.0, -1.827, 1.569, 1.341, 1.582]
 
 #: Wide limits, so a test fails on the thing it is about and no other.
 WIDE = [(-3.0, 3.0)] * 5
@@ -87,19 +87,37 @@ def test_the_check_catches_the_setups_range_speed_and_the_table():
 
 def test_an_approach_may_start_inside_the_margin_but_not_go_deeper():
     """
-    The real arm rests inside its lift's margin; it may leave, not go further.
+    An arm resting inside its lift's margin may leave it, not go further.
 
-    Without `origin` the approach from the rest would be refused; with it,
-    a point deeper than the rest still is.
+    The real lift rested 0.02 inside it with the stock gripper (2026-12-09).
+    Without `origin` the approach from such a rest would be refused; with
+    it, a point deeper than the rest still is.
     """
     limits = list(WIDE)
-    limits[1] = (-1.88, 3.0)
+    limits[1] = (REST[1] - 0.03, 3.0)          # the rest 0.02 inside the 0.05 margin
     legs = sm.approach_legs(REST)
     assert sm.check(legs[0], limits) != []
     for leg in legs:
         assert sm.check(leg, limits, origin=REST) == []
-    deeper = [(0.0, [0.0, -1.87, 1.0, 1.0, 1.0], [0.0] * 5)]
+    deeper = [(0.0, [0.0, REST[1] - 0.02, 1.0, 1.0, 1.0], [0.0] * 5)]
     assert sm.check(deeper, limits, origin=REST) != []
+
+
+def test_an_approach_may_start_near_the_table_but_not_go_nearer():
+    """
+    Folded with the wrist camera mount on, the jaw rests 14 mm over the table.
+
+    Under the floor, an approach from there is allowed by `origin`; a point
+    lower than where it started still is not.
+    """
+    def height(q):                 # a stand-in: the lift alone sets the height
+        return 0.014 + 0.1 * (q[1] - REST[1])
+    legs = sm.approach_legs(REST)
+    assert sm.check(legs[0], WIDE, height=height) != []
+    for leg in legs:
+        assert sm.check(leg, WIDE, height=height, origin=REST) == []
+    lower = [(0.0, [0.0, REST[1] - 0.05, 1.0, 1.0, 1.0], [0.0] * 5)]
+    assert sm.check(lower, WIDE, height=height, origin=REST) != []
 
 
 def test_from_the_rest_the_elbow_moves_alone_first():

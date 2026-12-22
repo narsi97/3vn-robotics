@@ -87,8 +87,9 @@ TUCK_ELBOW = -0.4
 FOLDED_LIFT = -1.3
 #: Going back to a folded rest, the arm stops just short of it, every
 #: joint a little off its stop, and settles the rest of the way limp when
-#: the stack is stopped: scripts/pick_place.py FOLD_ABOVE.
-FOLD_ABOVE = {1: -1.69, 2: 1.05, 3: 1.56}
+#: the stack is stopped: scripts/so101_bus.py FOLD_ABOVE, which keeps the
+#: wrist camera mount 7.4 mm off the shoulder (2026-12-17).
+FOLD_ABOVE = {1: -1.69, 2: 1.42, 3: 1.31}
 
 #: Kept clear of every joint limit, rad.
 MARGIN = 0.05
@@ -190,11 +191,16 @@ def check(points, limits, setup=None, height=None, what='the move', origin=None)
     range the real setup allows (narrower, or None), `height` a function
     from positions to the lowest joint frame over the table, m.
 
-    `origin` is where an approach starts. The real arm rests with its lift
-    inside the margin of its limit, so an approach is allowed inside the
-    margin as long as it is no closer to the limit than it started.
+    `origin` is where an approach starts. The real arm rests folded with a
+    joint near or inside the margin of its limit, and its jaw near the table
+    (14 mm over it with the wrist camera mount on, 2026-12-17), so an
+    approach may start there as long as it gets no closer to the limit, nor
+    to the table, than it started.
     """
     problems = []
+    floor = CLEARANCE
+    if height is not None and origin is not None:
+        floor = min(CLEARANCE, height(origin))
     for t, q, v in points:
         for j, (x, (lo, hi)) in enumerate(zip(q, limits)):
             low, high = lo + MARGIN, hi - MARGIN
@@ -210,7 +216,7 @@ def check(points, limits, setup=None, height=None, what='the move', origin=None)
             problems.append(f'{what}: {max(abs(s) for s in v):.3f} rad/s at {t:.1f} s')
         if height is not None:
             low = height(q)
-            if low < CLEARANCE:
+            if low < floor:
                 problems.append(f'{what}: a joint {low * 1000:.0f} mm over the table at '
                                 f'{t:.1f} s')
         if len(problems) > 5:
