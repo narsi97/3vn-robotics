@@ -675,6 +675,24 @@ class Plans(unittest.TestCase):
         with self.assertRaisesRegex(sb.PlanError, 'swing low over the board'):
             arm.turn_aside_leg(start, dict(start, shoulder_pan=1.2), board)
 
+    def test_a_fold_facing_the_board_turns_the_way_its_jaw_does_not_swing_over_it(self):
+        # The pan as the range test of 2026-12-22 13:34 kept it (-78.8..+78.7 before): turning
+        # left, a fold facing the test board meets that end at -73, nearer than +75 to the right,
+        # and was turned that way, its jaw swinging low over the board.
+        arm, board, n = self.arm, cm.board_at(BOARD_AT), 'shoulder_pan'
+        saved = arm.lower[n], arm.upper[n]
+
+        def restore():
+            arm.lower[n], arm.upper[n] = saved
+        self.addCleanup(restore)
+        arm.lower[n], arm.upper[n] = math.radians(-75.9), math.radians(78.5)
+        q0 = rest(pan=0.0)
+        with self.assertRaisesRegex(sb.PlanError, 'swing low over the board'):
+            arm.turn_aside_leg(q0, dict(q0, shoulder_pan=arm.lower[n] + 0.05), board)
+        pan, words = cm.turn_to_leave(arm, board, q0, extra=math.radians(10))
+        self.assertGreater(pan, 0.5, words)
+        arm.turn_aside_leg(q0, dict(q0, shoulder_pan=pan), board)
+
     def test_a_fold_facing_the_board_is_told_which_way_to_turn(self):
         arm, board = self.arm, cm.board_at(BOARD_AT)
         for start in (0.3, -0.3):
@@ -697,6 +715,138 @@ class Plans(unittest.TestCase):
         with self.assertRaises(sb.PlanError) as caught:
             cm.plan_move(self.arm, self.board, fat, cb.parse_fen(cb.START), 'e2e4', rest())
         self.assertIn('pawn on', str(caught.exception))
+
+
+class CarryTurn(unittest.TestCase):
+    """The wrist kept to the roll it really turns now, and a piece carried without half a turn of it."""
+
+    # Where the looks of 2026-12-22 found the board measured at 21:36 (25 mm from there), as the
+    # chess app's trials kept it: c7c6 at 00:29 and d7d6 at 11:31, both stopped on the carry.
+    LOOKS = {'c7c6': ((0.26109, 0.00241), (0.02481, 0.99969), '4k3/pppppppp/8/8/4P3/8/PPPP1PPP/4K3', 191),
+             'd7d6': ((0.26052, 0.00257), (0.02254, 0.99975), '4k3/pp1ppppp/2p5/8/3PP3/8/PPP2PPP/4K3', 184)}
+
+    def setUp(self):
+        self.said = quiet(self)
+        self.arm = planner()
+        self.pieces = cm.load_pieces()
+        # As the plans had it on 2026-12-22 before the range test re-measured the roll, whatever
+        # range map datasets/calibration names now.
+        n, arm = 'wrist_roll', self.arm
+        saved = arm.lower[n], arm.upper[n]
+        arm.lower[n], arm.upper[n] = (max(arm.urdf_lower[n], math.radians(cm.ROLL_SAFE_DEG[0])),
+                                      min(arm.urdf_upper[n], math.radians(cm.ROLL_SAFE_DEG[1])))
+
+        def restore():
+            arm.lower[n], arm.upper[n] = saved
+        self.addCleanup(restore)
+
+    def look(self, move):
+        (x, y), (fx, fy), fen, stopped = self.LOOKS[move]
+        board = cb.Board(np.array([x, y, 0.025]), np.array([fx, fy, 0.0]), np.array([-fy, fx, 0.0]),
+                         np.array([0.0, 0.0, 1.0]), 0.0254)
+        return cm.planning(board), cb.parse_fen(fen), stopped
+
+    def free_wrist(self):
+        """The wrist free to the range test's -94..+247 deg again, as the plans had it on 2026-12-22."""
+        n, arm = 'wrist_roll', self.arm
+        saved = arm.lower[n], arm.upper[n]
+        arm.lower[n], arm.upper[n] = arm.urdf_lower[n], arm.urdf_upper[n]
+
+        def restore():
+            arm.lower[n], arm.upper[n] = saved
+        self.addCleanup(restore)
+
+    def test_the_wrist_limit_drops_only_the_lines_that_need_the_wrist_past_it(self):
+        # The board measured 2026-12-21 21:36: a knight on h6-h8, held across its head, closes
+        # along the rank toward a with the wrist at about +60 deg, toward h at about +240. Each
+        # lean's grips start from a solve that may come out with the wrist anywhere: kept to
+        # ROLL_SAFE_DEG, that solve lost the line toward a too, and the reach check refused them.
+        path = cb.RECORDS / 'chess-board-2026-12-21_213657.yaml'
+        if not path.exists():
+            self.skipTest(f'{path.name} is not here')
+        board, _, _ = cm.load_board(path, self.pieces)
+        knight = self.pieces['pieces']['knight']
+
+        def lines(square):
+            g = cm.plan_grip_at(self.arm, board, board.centre_of(square), board.up, knight, [], 0.05,
+                                held=False, every=True)
+            return {cm.line_name(o['line']): math.degrees(o['pinch']['wrist_roll']) for o in g['options']}
+        squares = ('h6', 'h7', 'h8')
+        kept = {sq: lines(sq) for sq in squares}
+        self.free_wrist()
+        for sq in squares:
+            free = lines(sq)
+            inside = {k: r for k, r in free.items() if cm.ROLL_SAFE_DEG[0] <= r <= cm.ROLL_SAFE_DEG[1]}
+            self.assertTrue(inside, f'{sq}: {free}')
+            self.assertEqual(set(kept[sq]), set(inside), f'{sq}: {kept[sq]} kept, {free} free')
+            for k, r in inside.items():
+                self.assertAlmostEqual(kept[sq][k], r, delta=3, msg=f'{sq} {k}')
+
+    def test_plans_keep_the_wrist_to_the_roll_it_turns_now_unless_a_newer_range_map_measured_it(self):
+        arm = self.arm
+        saved = dict(arm.lower), dict(arm.upper), dict(arm.setup_limits)
+
+        def restore():
+            arm.lower, arm.upper, arm.setup_limits = saved
+        self.addCleanup(restore)
+        capped = math.radians(cm.ROLL_SAFE_DEG[1])
+        free_to_end = {'kind': 'free', 'rad': 4.35, 'note': 'end of range'}
+        # The range test of 2026-12-22 13:34, the camera's cable taped loose: held at +170.6 deg.
+        held = {'kind': 'cable', 'rad': 2.978, 'count': 3046, 'note': 'end of range'}
+        for high, date, upper, source in (
+                (held, '2026-12-22', 2.978 - sb.SETUP_MARGIN, 'range-test.yaml'),
+                (free_to_end, '2026-12-23', arm.urdf_upper['wrist_roll'], None),
+                # Not measured since the wrist camera: no range map, one from before the camera,
+                # an end kept from an older map, a sweep that went weak or met the servo's own limit.
+                (None, None, capped, cm.ROLL_SAFE_SOURCE),
+                (free_to_end, '2026-12-10', capped, cm.ROLL_SAFE_SOURCE),
+                (dict(held, carried_from='range-old.yaml'), '2026-12-23', capped, cm.ROLL_SAFE_SOURCE),
+                ({'kind': 'weak', 'rad': 2.0}, '2026-12-23', capped, cm.ROLL_SAFE_SOURCE),
+                ({'kind': 'free', 'rad': 2.5, 'note': 'servo limit'}, '2026-12-23', capped, cm.ROLL_SAFE_SOURCE)):
+            arm.lower, arm.upper = dict(arm.urdf_lower), dict(arm.urdf_upper)
+            found = ((None, None) if high is None else
+                     (pathlib.Path('range-test.yaml'), {'date': date, 'found': {'wrist_roll': {'high': high}}}))
+            with mock.patch.object(sb, 'latest_range_map', return_value=found):
+                arm.setup_limits = arm._apply_range_map()
+            self.assertAlmostEqual(arm.upper['wrist_roll'], upper, msg=f'{high}, {date}')
+            self.assertEqual(arm.setup_limits.get('wrist_roll', (None, None, None))[2], source, f'{high}, {date}')
+            if source == cm.ROLL_SAFE_SOURCE:
+                self.assertGreaterEqual(math.degrees(arm.lower['wrist_roll']), cm.ROLL_SAFE_DEG[0] - 1e-9)
+                with self.assertRaises(cm.kin.Unreachable) as caught:
+                    arm._check_margin(dict(rest(), wrist_roll=math.radians(184)))
+                self.assertIn('+184 deg, past the', str(caught.exception))
+
+    def test_c7c6_and_d7d6_of_2026_12_22_carry_the_pawn_turning_the_wrist_under_a_quarter_turn(self):
+        arm = self.arm
+        for move in self.LOOKS:
+            board, position, stopped = self.look(move)
+            plan = cm.plan_move(arm, board, self.pieces, position, move, rest())
+            (p,) = plan['steps']
+            rolls = [math.degrees(p[w][g]['wrist_roll']) for w in ('pick', 'place') for g in ('hover', 'pinch')]
+            self.assertTrue(all(cm.ROLL_SAFE_DEG[0] <= r <= cm.ROLL_SAFE_DEG[1] for r in rolls), (move, rolls))
+            turn = abs(p['place']['hover']['wrist_roll'] - p['pick']['hover']['wrist_roll'])
+            self.assertLessEqual(turn, cm.CARRY_TURN, (move, rolls))
+            self.assertAlmostEqual(p['place']['turn'], turn)
+
+    def test_with_the_wrist_free_the_place_is_still_chosen_by_how_far_the_wrist_turns(self):
+        # As the app planned them: the pick's line the other way at the place (more room for the
+        # jaws), the wrist turned half a turn to +191 and +184 deg, where it stopped at +171.
+        self.free_wrist()
+        arm = self.arm
+        for move in self.LOOKS:
+            board, position, stopped = self.look(move)
+            (a, b, letter), = cb.steps(position, move)[0]
+            occupied = {sq: v for sq, v in position.items() if sq != a}
+            sizes = cb.piece_sizes(self.pieces, letter)
+            rise = cm.carry_rise(board, self.pieces, occupied, board.centre_of(a), board.centre_of(b), sizes)
+            p = cm.plan_step(arm, board, self.pieces, occupied, a, b, letter, None, rise)
+            point = board.centre_of(b)
+            lines = [tuple(p['pick']['line'])] + [ln for ln in cm.lines_for(sizes) if list(ln) != p['pick']['line']]
+            by_room = cm.plan_grip_at(arm, board, point, board.up, sizes, cm.obstacles(board, self.pieces, occupied, b),
+                                      rise, held=True, lines=lines, table=(point, board.up))
+            self.assertAlmostEqual(math.degrees(by_room['hover']['wrist_roll']), stopped, delta=2, msg=move)
+            self.assertEqual([-v for v in by_room['line']], p['pick']['line'], move)
+            self.assertLessEqual(p['place']['turn'], cm.CARRY_TURN, move)
 
 
 # ------------------------------------------------------------ a move on the simulated bus
@@ -1557,8 +1707,28 @@ class AimLearned(unittest.TestCase):
                 self.assertLess(np.linalg.norm(pinch - guess['shift'][:2]) * 1000, 3.0, (which, trial.name))
                 # Over it, what the hover sees beyond what the aim expects: under what moves the grip.
                 seen = hover - guess['shift'][:2] + guess['expect'][:2]
-                keep = cm.PIECE_KEEP if which == 'pick' else cm.NEAR_KEEP
-                self.assertLess(np.linalg.norm(seen), keep + 0.0015, (which, trial.name))
+                keep = cm.PIECE_KEEP_AIMED if which == 'pick' else cm.NEAR_KEEP_AIMED
+                self.assertLess(np.linalg.norm(seen), keep, (which, trial.name))
+
+    def test_at_23_56_the_look_over_b5_moved_the_grip_4_mm_the_wrong_way_for_the_look_down(self):
+        # 2026-12-21 23:56, b7b5 aimed: over b5 the look saw the jaw 4.0 mm from where the aim
+        # expected it and moved the grip for it; down there the camera then saw it 5.2 mm from
+        # where pieces had landed centred. Not moved, 1.9: now under NEAR_KEEP_AIMED it is not.
+        path = cm.TRIALS / 'chess-2026-12-21_235648.yaml'
+        if not path.exists():
+            self.skipTest('the real trial of 23:56 is not in this checkout')
+        step = yaml.safe_load(path.read_text())['steps'][0]
+        aim = {k: np.array(v) for k, v in step['aim']['place'].items() if k.endswith('_mm')}
+        over = step['near_place']['tries'][0]['aim_off_mm']
+        self.assertAlmostEqual(over, np.linalg.norm(aim['hover_mm'] + aim['expect_mm'] - aim['aimed_mm']), delta=0.1)
+        self.assertLess(over, cm.NEAR_KEEP_AIMED * 1000)
+        self.assertGreater(over, cm.NEAR_KEEP * 1000)
+        moved = aim['hover_mm'] + aim['expect_mm']
+        down = step['down_place']['tries'][0]['aim_off_mm']
+        self.assertAlmostEqual(down, np.linalg.norm(aim['pinch_mm'] - moved + aim['down_expect_mm']), delta=0.2)
+        stayed = np.linalg.norm(aim['pinch_mm'] - aim['aimed_mm'] + aim['down_expect_mm'])
+        self.assertAlmostEqual(stayed, 1.9, delta=0.1)
+        self.assertGreater(down, 2.5 * stayed)
 
 
 class LookClickSquare(unittest.TestCase):
@@ -1789,6 +1959,62 @@ class LookFirst(unittest.TestCase):
             arm.use_grip(cm.grip_offset(sizes, held))
             really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
             self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[which])) * 1000, 1.5, which)
+
+    def test_aimed_the_look_over_a_square_moves_the_grip_only_when_it_is_clearly_off(self):
+        # The arm 8 mm off as above; the first move's looks find it and aim the next. Then from
+        # the hover down the arm is further off, the look from high up none the wiser: over
+        # the pawn 2.5 mm, over e4 4 mm from where the aim expected. Each is left for the look
+        # down there, which moves the grip for it (2026-12-21 23:56: the look over b5 moved 4.0 mm
+        # for it, and down there the camera saw it 5.2 mm off, 1.9 had it not moved). Then,
+        # aimed by the first move alone, 4.5 mm over e2, no pawn's head to look at: down at a
+        # pick that look does not move the grip, so the look over it does; and 7.5 over e4.
+        arm, top, e3 = self.rig.arm, self.measured.centre[2], self.measured.centre_of('e3')
+        extra = {'pick': np.zeros(3), 'place': np.zeros(3)}
+
+        def error(q):
+            e, tool = np.eye(4), arm.tool_at(q)
+            e[:3, 3] = (-0.007, 0.004, 0.0)
+            if tool[2] - top < 0.1:                       # the hover is 55 mm up, the look 160
+                e[:3, 3] += extra['pick' if (tool - e3) @ self.measured.rank_axis < 0 else 'place']
+            return e
+        self.error = error
+        middle = self.pawn_at('e2', 0.0, 0.0)
+        sizes, fen = pieces()['pieces']['pawn'], '8/8/8/8/8/8/4P3/8 w - - 0 1'
+        self.move('e2e4', fen)
+
+        def really(done, which):
+            arm.use_grip(cm.grip_offset(sizes, which == 'place'))
+            q = done[f'reached_{which}']
+            return (error(q) @ np.append(arm.pinch_at(q), 1.0))[:3]
+        extra['pick'][:], extra['place'][:] = (0.0, -0.0025, 0.0), (0.0, -0.0045, 0.0)
+        heard = len(self.rig.said)
+        second = self.move('e2e4', fen)
+        said = '\n'.join(self.rig.said[heard:])
+        self.assertIn('left for the look down at it', said)
+        self.assertIn('left for the look down there', said)
+        done, planned = second['steps'][0], second['plan'][0]['targets']
+        over, down = done['near_pick']['piece'], done['down_pick']['piece']
+        self.assertTrue(cm.PIECE_KEEP * 1000 < over['aim_off_mm'] < cm.PIECE_KEEP_AIMED * 1000, over)
+        self.assertNotIn('moved_mm', over)
+        self.assertIn('moved_mm', down)
+        off = really(done, 'pick') - middle
+        self.assertLess(np.linalg.norm(off - self.truth.up * float(off @ self.truth.up)) * 1000, 1.0)
+        tries = done['near_place']['tries']
+        self.assertEqual(len(tries), 1, tries)                                       # looked, not moved
+        self.assertTrue(cm.NEAR_KEEP * 1000 < tries[0]['aim_off_mm'] < cm.NEAR_KEEP_AIMED * 1000, tries)
+        down = done['down_place']['tries']
+        self.assertEqual(len(down), 2, down)                                         # moved down there
+        self.assertLess(np.linalg.norm(really(done, 'place') - arm.pinch_at(planned['place'])) * 1000, 1.0)
+        sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].unlink()                          # aimed by the first alone
+        self.balls = ()
+        extra['pick'][:], extra['place'][:] = (0.0, -0.0045, 0.0), (0.0, -0.008, 0.0)
+        third = self.move('e2e4', fen)
+        done, planned = third['steps'][0], third['plan'][0]['targets']
+        for which, keep in (('pick', cm.NEAR_KEEP), ('place', cm.NEAR_KEEP_AIMED)):
+            tries = done[f'near_{which}']['tries']
+            self.assertGreater(tries[0]['aim_off_mm'], keep * 1000, (which, tries))
+            self.assertTrue(len(tries) == 2 or tries[0].get('slant'), (which, tries))   # moved over it
+            self.assertLess(np.linalg.norm(really(done, which) - arm.pinch_at(planned[which])) * 1000, 1.5, which)
 
     def test_down_where_it_lets_go_the_camera_puts_the_piece_on_the_square_where_the_look_over_it_could_not(self):
         # 2026-12-21: the close look over the square left the jaw 1.6-3.6 mm off; down there
