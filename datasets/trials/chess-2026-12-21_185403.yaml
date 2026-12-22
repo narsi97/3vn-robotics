@@ -1,0 +1,13 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move b7b5)
+date: '2026-12-21'
+started: '2026-12-21T18:54:03'
+provenance: measured
+board: chess-board-2026-12-21_153951.yaml
+move: b7b5
+position_before: 8/1p6/8/8/8/8/8/8
+outcome: 'stopped: out of the rest: wrist_flex would go to count 3179, outside the
+  881..3162 its servo is set to (python3 scripts/servo_limits.py show). Fold it by
+  hand: the shoulder back, the elbow bent down until the jaw is low by the table (the
+  wrist not bent all the way: then the camera mount stops the elbow), turned to the
+  side of the board; then run again.'
+ended: '2026-12-21T18:54:03'
