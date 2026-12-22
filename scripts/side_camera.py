@@ -126,6 +126,7 @@ ONE_VIEW_HFOV = 65.0     # deg: the first guess of a lens fitted to the placemen
 PLACE_RMS_WARN = 1.0     # px
 CONTRAST_MIN = 25.0      # grey levels, the light squares over the dark ones
 AXIS_WARN_DEG = 30.0     # the camera this far round from a side of the board: left and right unclear
+OFF_BY_ONE = 0.4         # of the squares' own contrast: the rows past a side say the grid is a square off
 WIDE = 0.05              # m: a board moved up to this far is followed
 SEARCH = 0.016           # m from the square's middle a piece is looked for: short of the next square's
 COARSE = 0.001           # m between the places tried first
@@ -230,9 +231,12 @@ def lens_from_one_view(corners, size, hfov_deg=ONE_VIEW_HFOV):
 
 # ------------------------------------------------------------ where the camera stands
 
-def pose_of(corners, k, d):
-    """The board's first corner frame in the camera's (4 x 4), and the fit's error, px rms."""
-    pts = corner_points()
+def pose_of(corners, k, d, pts=None):
+    """
+    The board's first corner frame in the camera's (4 x 4), and the fit's error, px rms.
+    `pts`: the corners' places in that frame (corner_points() when all 49 are given).
+    """
+    pts = corner_points() if pts is None else pts
     ok, rvec, tvec = cv2.solvePnP(pts, corners.reshape(-1, 1, 2), k, d, flags=cv2.SOLVEPNP_ITERATIVE)
     if not ok:
         raise NotFound('the board\'s corners do not fit a board')
@@ -289,6 +293,57 @@ def square_contrast(image, board, camera_in_board, k, d):
     return float(np.nanmedian(means[~dark]) - np.nanmedian(means[dark]))
 
 
+def like_squares(grey, board, camera_in_board, k, d, axis, index):
+    """
+    How much a row of would-be squares looks like squares named as `board` names them:
+    the median grey of those named light less that of those named dark. `axis` 0: the
+    row of squares `index` along the files (a file, -1 the frame past a), 1: along the
+    ranks. NaN when it is out of the picture.
+    """
+    cells = [(index, n) if axis == 0 else (n, index) for n in range(8)]
+    spots = [(f + a, r + b) for f, r in cells for a, b in ((0, 0), (-.3, -.3), (.3, -.3), (-.3, .3), (.3, .3))]
+    px, front = bf.to_pixels(np.array([board.point(f, r) for f, r in spots]), camera_in_board, k, d)
+    v = bf.sample(grey, px, front).reshape(8, 5)
+    dark = np.array([(f + r) % 2 == 0 for f, r in cells])
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        means = np.nanmedian(v, axis=1)
+        return float(np.nanmedian(means[~dark]) - np.nanmedian(means[dark]))
+
+
+def named_off(image, board, camera_in_board, k, d):
+    """
+    Whether the corner finder named the grid a square off (2026-12-21, the wrist camera:
+    it can take the board's light edge strip for a row of corners). A grid named right
+    has one row of squares past each side, then the frame; named a square off, it has
+    the frame just past one side and two rows of squares past the other. Returns
+    (files, ranks): where the real squares start, in squares from where they are named
+    (0 right, +1 one further toward h or 8, -1 toward a or 1). NotFound if unclear.
+    """
+    grey = (image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)).astype(np.float32)
+    out = []
+    for axis in (0, 1):
+        def like(i):
+            return like_squares(grey, board, camera_in_board, k, d, axis, i)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)
+            inner = float(np.nanmedian([like(i) for i in range(1, 7)]))
+        if not abs(inner) >= CONTRAST_MIN:
+            out.append(0)               # too little contrast to tell: the colour check says so
+            continue
+
+        def squares(i):                 # 1 like the squares, 0 like none; 0.5 out of the picture
+            v = like(i) / inner
+            return 0.5 if math.isnan(v) else v
+        on = squares(8) - squares(0)    # squares past the h (8) side, the frame at the a (1) side
+        back = squares(-1) - squares(7)
+        if on > OFF_BY_ONE and back > OFF_BY_ONE:
+            raise NotFound('the board\'s edges are unclear past its squares: is the whole board in the '
+                           'picture, its frame too, and nothing lying beside it?')
+        out.append(1 if on > OFF_BY_ONE else -1 if back > OFF_BY_ONE else 0)
+    return tuple(out)
+
+
 def where_in_picture(px, size):
     w, h = size
     across = 'left' if px[0] < w / 2 else 'right'
@@ -320,6 +375,29 @@ def place(image, white, lens=None, camera='1'):
     to_board, round_deg = orient(corner0, white)
     camera_in_board = np.linalg.inv(to_board)
     board = table_board()
+    files, ranks = named_off(image, board, camera_in_board, k, d)
+    named = None
+    if files or ranks:
+        # The finder took the edge strip for a row of corners: that row left out, the rest fitted
+        # again, the names moved one square away from it.
+        xy = bf.on_table(corners, camera_in_board, k, d, 0.0)[:, :2] / cb.SQUARE
+        keep = np.ones(len(corners), bool)
+        if files:
+            keep &= np.abs(xy[:, 0] + 3 * files) > 0.5
+        if ranks:
+            keep &= np.abs(xy[:, 1] + 3 * ranks) > 0.5
+        corners = corners[keep]
+        corner0, rms = pose_of(corners, k, d, corner_points()[keep])
+        to_board, round_deg = orient(corner0, white)
+        to_board[:3, 3] += cb.SQUARE * (files * to_board[:3, 0] + ranks * to_board[:3, 1])
+        camera_in_board = np.linalg.inv(to_board)
+        if named_off(image, board, camera_in_board, k, d) != (0, 0):
+            raise NotFound('the corners found do not line up with the board\'s squares, even a square over: '
+                           'is the whole board in the picture, its frame too?')
+        sides = [f'the {"a" if files > 0 else "h"} side' if files else '',
+                 f'the {"1" if ranks > 0 else "8"} side' if ranks else '']
+        named = ('the corner finder took the board\'s edge strip on ' + ' and '.join(x for x in sides if x)
+                 + ' for a row of corners: that row left out, the squares named again a square over')
     contrast = square_contrast(image, board, camera_in_board, k, d)
     if contrast < -CONTRAST_MIN:
         others = {'near': 'left or right', 'far': 'left or right', 'left': 'near or far',
@@ -353,8 +431,9 @@ def place(image, white, lens=None, camera='1'):
                       'from_the_middle': round(float(np.linalg.norm(eye[:2])) * 1000, 1),
                       'looking_down_deg': round(math.degrees(math.atan2(eye[2], np.linalg.norm(eye[:2]))), 1),
                       'round_from_a_side_deg': round(round_deg, 1)},
-        'fit': {'corners': len(corners), 'rms_px': round(rms, 3),
-                'offsets_mm_median': round(float(np.median(np.linalg.norm(offsets, axis=1))) * 1000, 2)},
+        'fit': dict({'corners': len(corners), 'rms_px': round(rms, 3),
+                     'offsets_mm_median': round(float(np.median(np.linalg.norm(offsets, axis=1))) * 1000, 2)},
+                    **({'named_again': named} if named else {})),
         'contrast': round(contrast, 1),
         'a1_in_picture': [round(float(v), 1) for v in a1[0]],
         'offsets_mm': [[round(float(v) * 1000, 3) for v in o] for o in offsets],
@@ -1005,6 +1084,8 @@ def cmd_place(args):
         f'{record["fit"]["corners"]} corners, {record["fit"]["rms_px"]:.2f} px rms')
     say(f'  a1 is the dark corner square at the {where_in_picture(record["a1_in_picture"], p.size)} of the '
         f'picture: check the names in {rel(folder / "marked.png")}')
+    if record['fit'].get('named_again'):
+        say(f'  note: {record["fit"]["named_again"]}')
     if record['fit']['rms_px'] > PLACE_RMS_WARN:
         say('  WARN  the corners fit the board loosely: measure the lens (make side-cam-lens)')
     if c['round_from_a_side_deg'] > AXIS_WARN_DEG:

@@ -297,6 +297,7 @@ class Placing(Scene):
         self.assertLess(turn, 0.2)
         self.assertLess(self.record['fit']['rms_px'], 0.3)
         self.assertEqual(self.record['fit']['corners'], 49)
+        self.assertNotIn('named_again', self.record['fit'])
         a1, _ = sc.project(self.board.centre_of('a1'), self.camera, K, D)
         self.assertLess(np.linalg.norm(np.array(self.record['a1_in_picture']) - a1), 1.0)
         self.assertGreater(self.record['contrast'], sc.CONTRAST_MIN)
@@ -318,6 +319,35 @@ class Placing(Scene):
                 again = sc.place(self.empty, 'left', LENS)
             self.assertTrue(np.allclose(again['camera_in_board'], self.record['camera_in_board'], atol=2e-4),
                             turn)
+
+    def a_square_over(self, files, ranks):
+        """
+        The corners as the finder gives them when it takes the board's edge strip for a row
+        of corners (the wrist camera, 2026-12-21): each a square over (files toward h, ranks
+        toward 8), the row past the last real one on the strip, in the finder's own order.
+        """
+        corners = sc.find_corners(self.empty)
+        cam = np.array(self.record['camera_in_board'])
+        xy = bf.on_table(corners, cam, K, D, 0.0)[:, :2] + cb.SQUARE * np.array([files, ranks])
+        px, _ = sc.project(np.c_[xy, np.zeros(len(xy))], cam, K, D)
+        return px
+
+    def test_a_grid_the_finder_named_a_square_off_is_named_again(self):
+        # One square off along one side flips every square's colour (white would then be refused,
+        # or taken a quarter turn off); off along both it does not, and was taken 36 mm off.
+        want = np.array(self.record['camera_in_board'])
+        for files, ranks in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1)):
+            over = self.a_square_over(files, ranks)
+            with mock.patch.object(sc, 'find_corners', lambda _image, c=over: c):
+                again = sc.place(self.empty, 'left', LENS)
+            got = np.array(again['camera_in_board'])
+            self.assertLess(np.linalg.norm(got[:3, 3] - want[:3, 3]) * 1000, 1.5, (files, ranks))
+            turn = math.degrees(np.arccos(np.clip((np.trace(got[:3, :3].T @ want[:3, :3]) - 1) / 2, -1, 1)))
+            self.assertLess(turn, 0.2, (files, ranks))
+            note = again['fit']['named_again']
+            for side, off, there in (('h', files, 1), ('a', files, -1), ('8', ranks, 1), ('1', ranks, -1)):
+                self.assertEqual(f'the {side} side' in note, off == there, (files, ranks, note))
+            self.assertEqual(again['fit']['corners'], (7 - abs(files)) * (7 - abs(ranks)), (files, ranks))
 
     def test_without_a_measured_lens_one_is_fitted_to_the_picture_alone(self):
         flat = render(self.camera, self.board, d=np.zeros(5), seed=11)
