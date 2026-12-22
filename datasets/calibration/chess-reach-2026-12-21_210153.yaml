@@ -1,0 +1,1242 @@
+what: which squares of the chess board the SO-101 can grip a piece on, planned offline
+date: '2026-12-21'
+provenance: computed
+method: 'scripts/chess_mover.py reach: per square, a grip planned with the jaws closing
+  along a file, a rank, a diagonal or square to the arm''s reach, leaning up to 30
+  deg, at the lowest and the highest grip of the pieces; the down leg checked (pick_place
+  vertical rule, servo limits from the range map, the camera mount''s keep_clear rule),
+  the gripper over the board. No neighbours.'
+board: datasets/calibration/chess-board-2026-12-21_205703.yaml
+pieces: datasets/calibration/chess-pieces.yaml
+tilts_deg:
+- 0
+- 10
+- 20
+- 30
+refused:
+- a1
+- a3
+- a4
+- b8
+- f8
+- g8
+- h1
+- h2
+- h3
+- h4
+capture_spot_mm:
+- 183.1
+- -187.6
+- 6.0
+capture_spot:
+  tilt_deg: 10
+squares:
+  a1:
+    low:
+      refused: 'along the rank toward h: the jaw leans 30 deg across the line, the
+        piece would be held 9 deg off upright; along the rank toward a: the jaw leans
+        30 deg across the line, the piece would be held 9 deg off upright'
+    high:
+      tilt_deg: 30
+      lines:
+        across the arm's reach (16 deg off the rank): 30
+        across the arm's reach (16 deg off the rank, the other way): 30
+    knight:
+      refused: 'along the rank toward h: the jaw leans 30 deg across the line, the
+        piece would be held 9 deg off upright; along the rank toward a: the jaw leans
+        30 deg across the line, the piece would be held 9 deg off upright'
+  b1:
+    low:
+      tilt_deg: 30
+      lines:
+        across the arm's reach (12 deg off the rank): 30
+        across the arm's reach (12 deg off the rank, the other way): 30
+    high:
+      tilt_deg: 30
+      lines:
+        across the arm's reach (12 deg off the rank): 30
+        across the arm's reach (12 deg off the rank, the other way): 30
+    knight:
+      tilt_deg: 30
+      lines:
+        across the arm's reach (12 deg off the rank): 30
+        across the arm's reach (12 deg off the rank, the other way): 30
+  c1:
+    low:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (7 deg off the rank): 30
+        across the arm's reach (7 deg off the rank, the other way): 30
+    high:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (7 deg off the rank): 30
+        across the arm's reach (7 deg off the rank, the other way): 30
+    knight:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (7 deg off the rank): 30
+        across the arm's reach (7 deg off the rank, the other way): 30
+  d1:
+    low:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (2 deg off the rank): 30
+        across the arm's reach (2 deg off the rank, the other way): 30
+    high:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (2 deg off the rank): 30
+        across the arm's reach (2 deg off the rank, the other way): 30
+    knight:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (2 deg off the rank): 30
+        across the arm's reach (2 deg off the rank, the other way): 30
+  e1:
+    low:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (3 deg off the rank): 30
+        across the arm's reach (3 deg off the rank, the other way): 30
+    high:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (3 deg off the rank): 30
+        across the arm's reach (3 deg off the rank, the other way): 30
+    knight:
+      tilt_deg: 30
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 30
+        across the arm's reach (3 deg off the rank): 30
+        across the arm's reach (3 deg off the rank, the other way): 30
+  f1:
+    low:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (7 deg off the rank): 30
+        across the arm's reach (7 deg off the rank, the other way): 30
+    high:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (7 deg off the rank): 30
+        across the arm's reach (7 deg off the rank, the other way): 30
+    knight:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (7 deg off the rank): 30
+        across the arm's reach (7 deg off the rank, the other way): 30
+  g1:
+    low:
+      tilt_deg: 30
+      lines:
+        across the arm's reach (12 deg off the rank): 30
+        across the arm's reach (12 deg off the rank, the other way): 30
+    high:
+      tilt_deg: 30
+      lines:
+        across the arm's reach (12 deg off the rank): 30
+        across the arm's reach (12 deg off the rank, the other way): 30
+    knight:
+      tilt_deg: 30
+      lines:
+        across the arm's reach (12 deg off the rank): 30
+        across the arm's reach (12 deg off the rank, the other way): 30
+  h1:
+    low:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 30 deg across the line,
+        the piece would be held 9 deg off upright'
+    high:
+      tilt_deg: 30
+      lines:
+        across the arm's reach (17 deg off the rank): 30
+        across the arm's reach (17 deg off the rank, the other way): 30
+    knight:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 30 deg across the line,
+        the piece would be held 9 deg off upright'
+  a2:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (18 deg off the rank): 20
+        across the arm's reach (18 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+  b2:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (13 deg off the rank): 20
+        across the arm's reach (13 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (13 deg off the rank): 20
+        across the arm's reach (13 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (13 deg off the rank): 20
+        across the arm's reach (13 deg off the rank, the other way): 20
+  c2:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (8 deg off the rank): 20
+        across the arm's reach (8 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (8 deg off the rank): 20
+        across the arm's reach (8 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (8 deg off the rank): 20
+        across the arm's reach (8 deg off the rank, the other way): 20
+  d2:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+  e2:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 30
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+  f2:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (8 deg off the rank): 20
+        across the arm's reach (8 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (8 deg off the rank): 20
+        across the arm's reach (8 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (8 deg off the rank): 20
+        across the arm's reach (8 deg off the rank, the other way): 20
+  g2:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (13 deg off the rank): 20
+        across the arm's reach (13 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (13 deg off the rank): 20
+        across the arm's reach (13 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (13 deg off the rank): 20
+        across the arm's reach (13 deg off the rank, the other way): 20
+  h2:
+    low:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 20 deg across the line,
+        the piece would be held 7 deg off upright'
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (18 deg off the rank): 30
+        across the arm's reach (18 deg off the rank, the other way): 20
+    knight:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 20 deg across the line,
+        the piece would be held 7 deg off upright'
+  a3:
+    low:
+      refused: 'along the rank toward h: the jaw leans 20 deg across the line, the
+        piece would be held 6 deg off upright; along the rank toward a: the jaw leans
+        20 deg across the line, the piece would be held 6 deg off upright'
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (20 deg off the rank): 20
+        across the arm's reach (20 deg off the rank, the other way): 20
+    knight:
+      refused: 'along the rank toward h: the jaw leans 20 deg across the line, the
+        piece would be held 6 deg off upright; along the rank toward a: the jaw leans
+        20 deg across the line, the piece would be held 6 deg off upright'
+  b3:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (14 deg off the rank): 20
+        across the arm's reach (14 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (14 deg off the rank): 20
+        across the arm's reach (14 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (14 deg off the rank): 20
+        across the arm's reach (14 deg off the rank, the other way): 20
+  c3:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (9 deg off the rank): 20
+        across the arm's reach (9 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (9 deg off the rank): 20
+        across the arm's reach (9 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (9 deg off the rank): 20
+        across the arm's reach (9 deg off the rank, the other way): 20
+  d3:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+  e3:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward h: 20
+        along the rank toward a: 20
+        across the arm's reach (3 deg off the rank): 20
+        across the arm's reach (3 deg off the rank, the other way): 20
+  f3:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (9 deg off the rank): 20
+        across the arm's reach (9 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (9 deg off the rank): 20
+        across the arm's reach (9 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (9 deg off the rank): 20
+        across the arm's reach (9 deg off the rank, the other way): 20
+  g3:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (15 deg off the rank): 20
+        across the arm's reach (15 deg off the rank, the other way): 20
+    high:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (15 deg off the rank): 20
+        across the arm's reach (15 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+        across the arm's reach (15 deg off the rank): 20
+        across the arm's reach (15 deg off the rank, the other way): 20
+  h3:
+    low:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 20 deg across the line,
+        the piece would be held 7 deg off upright'
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (20 deg off the rank): 20
+        across the arm's reach (20 deg off the rank, the other way): 20
+    knight:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 20 deg across the line,
+        the piece would be held 7 deg off upright'
+  a4:
+    low:
+      refused: 'along the rank toward h: the jaw leans 20 deg across the line, the
+        piece would be held 8 deg off upright; along the rank toward a: the jaw leans
+        20 deg across the line, the piece would be held 7 deg off upright'
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (22 deg off the rank): 20
+        across the arm's reach (22 deg off the rank, the other way): 20
+    knight:
+      refused: 'along the rank toward h: the jaw leans 20 deg across the line, the
+        piece would be held 8 deg off upright; along the rank toward a: the jaw leans
+        20 deg across the line, the piece would be held 7 deg off upright'
+  b4:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        diagonal toward h1: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (16 deg off the rank): 10
+        across the arm's reach (16 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  c4:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (10 deg off the rank): 10
+        across the arm's reach (10 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        diagonal toward h1: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (10 deg off the rank): 10
+        across the arm's reach (10 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (10 deg off the rank): 10
+        across the arm's reach (10 deg off the rank, the other way): 10
+  d4:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+  e4:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+  f4:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (10 deg off the rank): 10
+        across the arm's reach (10 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (10 deg off the rank): 10
+        across the arm's reach (10 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (10 deg off the rank): 10
+        across the arm's reach (10 deg off the rank, the other way): 10
+  g4:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (16 deg off the rank): 10
+        across the arm's reach (16 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+  h4:
+    low:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 20 deg across the line,
+        the piece would be held 8 deg off upright'
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (22 deg off the rank): 20
+        across the arm's reach (22 deg off the rank, the other way): 20
+    knight:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 20 deg across the line,
+        the piece would be held 8 deg off upright'
+  a5:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (21 deg off the a8-h1 diagonal): 10
+        across the arm's reach (21 deg off the a8-h1 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  b5:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        diagonal toward h1: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (18 deg off the rank): 10
+        across the arm's reach (18 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  c5:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (11 deg off the rank): 10
+        across the arm's reach (11 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        diagonal toward h1: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (11 deg off the rank): 10
+        across the arm's reach (11 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (11 deg off the rank): 10
+        across the arm's reach (11 deg off the rank, the other way): 10
+  d5:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (3 deg off the rank): 10
+        across the arm's reach (3 deg off the rank, the other way): 10
+  e5:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+  f5:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (11 deg off the rank): 10
+        across the arm's reach (11 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (11 deg off the rank): 10
+        across the arm's reach (11 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (11 deg off the rank): 10
+        across the arm's reach (11 deg off the rank, the other way): 10
+  g5:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (18 deg off the rank): 10
+        across the arm's reach (18 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+  h5:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (20 deg off the a1-h8 diagonal): 10
+        across the arm's reach (20 deg off the a1-h8 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+  a6:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (18 deg off the a8-h1 diagonal): 10
+        across the arm's reach (18 deg off the a8-h1 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  b6:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (20 deg off the rank): 10
+        across the arm's reach (20 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  c6:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (12 deg off the rank): 10
+        across the arm's reach (12 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        diagonal toward h1: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (12 deg off the rank): 10
+        across the arm's reach (12 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (12 deg off the rank): 10
+        across the arm's reach (12 deg off the rank, the other way): 10
+  d6:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+  e6:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (4 deg off the rank): 10
+        across the arm's reach (4 deg off the rank, the other way): 10
+  f6:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (13 deg off the rank): 10
+        across the arm's reach (13 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (13 deg off the rank): 10
+        across the arm's reach (13 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (13 deg off the rank): 10
+        across the arm's reach (13 deg off the rank, the other way): 10
+  g6:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (21 deg off the rank): 10
+        across the arm's reach (21 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+  h6:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (17 deg off the a1-h8 diagonal): 10
+        across the arm's reach (17 deg off the a1-h8 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  a7:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (14 deg off the a8-h1 diagonal): 10
+        across the arm's reach (14 deg off the a8-h1 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  b7:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (22 deg off the a8-h1 diagonal): 10
+        across the arm's reach (22 deg off the a8-h1 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  c7:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (14 deg off the rank): 10
+        across the arm's reach (14 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        diagonal toward h1: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (14 deg off the rank): 10
+        across the arm's reach (14 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (14 deg off the rank): 10
+        across the arm's reach (14 deg off the rank, the other way): 10
+  d7:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (5 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (5 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (5 deg off the rank, the other way): 10
+  e7:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (5 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (5 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (5 deg off the rank, the other way): 10
+  f7:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (15 deg off the rank): 10
+        across the arm's reach (15 deg off the rank, the other way): 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (15 deg off the rank): 10
+        across the arm's reach (15 deg off the rank, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+        across the arm's reach (15 deg off the rank): 10
+        across the arm's reach (15 deg off the rank, the other way): 10
+  g7:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward a: 10
+        across the arm's reach (21 deg off the a1-h8 diagonal): 10
+        across the arm's reach (21 deg off the a1-h8 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward a: 10
+  h7:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (13 deg off the a1-h8 diagonal): 10
+        across the arm's reach (13 deg off the a1-h8 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  a8:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward a8: 10
+        along the rank toward h: 10
+        along the rank toward a: 10
+        across the arm's reach (9 deg off the a8-h1 diagonal): 10
+        across the arm's reach (9 deg off the a8-h1 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+  b8:
+    low:
+      refused: 'along the rank toward h: the jaw leans 20 deg across the line, the
+        piece would be held 10 deg off upright; along the rank toward a: the jaw leans
+        20 deg across the line, the piece would be held 9 deg off upright'
+    high:
+      tilt_deg: 20
+      lines:
+        diagonal toward a8: 20
+        across the arm's reach (17 deg off the a8-h1 diagonal, the other way): 20
+    knight:
+      refused: 'along the rank toward h: the jaw leans 20 deg across the line, the
+        piece would be held 10 deg off upright; along the rank toward a: the jaw leans
+        20 deg across the line, the piece would be held 9 deg off upright'
+  c8:
+    low:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (17 deg off the rank, the other way): 20
+    knight:
+      tilt_deg: 20
+      lines:
+        along the rank toward a: 20
+  d8:
+    low:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (6 deg off the rank, the other way): 30
+    high:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (6 deg off the rank, the other way): 30
+    knight:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (6 deg off the rank, the other way): 30
+  e8:
+    low:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (6 deg off the rank, the other way): 30
+    high:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (6 deg off the rank, the other way): 30
+    knight:
+      tilt_deg: 30
+      lines:
+        along the rank toward a: 30
+        across the arm's reach (6 deg off the rank, the other way): 30
+  f8:
+    low:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 20 deg across the line,
+        the piece would be held 7 deg off upright'
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (18 deg off the rank, the other way): 20
+    knight:
+      refused: 'along the rank toward h: the wrist cannot roll the jaws onto that
+        line at 30 deg; along the rank toward a: the jaw leans 20 deg across the line,
+        the piece would be held 7 deg off upright'
+  g8:
+    low:
+      refused: 'along the rank toward h: the jaw leans 20 deg across the line, the
+        piece would be held 9 deg off upright; along the rank toward a: the jaw leans
+        20 deg across the line, the piece would be held 10 deg off upright'
+    high:
+      tilt_deg: 20
+      lines:
+        across the arm's reach (17 deg off the a1-h8 diagonal, the other way): 20
+    knight:
+      refused: 'along the rank toward h: the jaw leans 20 deg across the line, the
+        piece would be held 9 deg off upright; along the rank toward a: the jaw leans
+        20 deg across the line, the piece would be held 10 deg off upright'
+  h8:
+    low:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10
+    high:
+      tilt_deg: 10
+      lines:
+        diagonal toward h8: 10
+        diagonal toward a1: 10
+        across the arm's reach (8 deg off the a1-h8 diagonal): 10
+        across the arm's reach (8 deg off the a1-h8 diagonal, the other way): 10
+    knight:
+      tilt_deg: 10
+      lines:
+        along the rank toward h: 10
+        along the rank toward a: 10

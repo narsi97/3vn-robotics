@@ -1,0 +1,458 @@
+what: the chess board in the SO-101's base frame, from the wrist camera
+date: '2026-12-21'
+provenance: measured
+method: 'scripts/chess_mover.py board: the limp arm held still by hand, the wrist
+  camera on the empty board; per shot base -> gripper (joints, URDF) -> camera (the
+  profile''s camera block) -> board (solvePnP on the 7 x 7 inner corners, the measured
+  lens); the mean of the shots'
+white_sits: far
+white_by: typed
+white_seen:
+  image: datasets/chess/board-2026-12-21_205703/pieces-0.png
+  fen: rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR
+  how: 'the board found in the picture: the whole grid (47 of 49 corners)'
+  sides:
+    near:
+      lighter_by: null
+      white_pieces: 3
+      black_pieces: 0
+    far:
+      lighter_by: null
+      white_pieces: 0
+      black_pieces: 3
+camera: '0'
+camera_by: its fingers
+cameras_tried:
+  0:
+    white: 97.4
+    black: 6.1
+    wrist: true
+calibration: datasets/calibration/so101-follower-2026-12-08.yaml
+zeros:
+  shoulder_pan: 2032
+  shoulder_lift: 2088
+  elbow_flex: 2037
+  wrist_flex: 2061
+  wrist_roll: 1105
+  gripper: 2046
+camera_block:
+  at_mm:
+  - -6.96
+  - 66.92
+  - 16.66
+  look:
+  - 0.01618
+  - -0.48047
+  - 0.87686
+  up:
+  - 0.0085
+  - 0.87701
+  - 0.4804
+  hfov_deg: 49.5
+  width: 640
+  height: 480
+  provenance: measured
+lens: src/threevn_robot_description/config/so101_wrist_camera.yaml
+board:
+  centre_mm:
+  - 246.91
+  - -14.81
+  - 20.97
+  file_axis:
+  - 0.07658
+  - 0.99595
+  - 0.04709
+  rank_axis:
+  - -0.99582
+  - 0.07404
+  - 0.05343
+  up:
+  - 0.04973
+  - -0.05099
+  - 0.99746
+  square_mm: 25.4
+corner0_in_base:
+- - -0.076581
+  - -0.995822
+  - -0.04973
+  - 0.328623
+- - -0.995951
+  - 0.074045
+  - 0.050986
+  - 0.055435
+- - -0.047091
+  - 0.053433
+  - -0.99746
+  - 0.02049
+- - 0.0
+  - 0.0
+  - 0.0
+  - 1.0
+fit:
+  shots: 5
+  apart_mm:
+  - 1.5
+  - 2.9
+  - 1.3
+  - 1.4
+  - 2.0
+  apart_deg:
+  - 0.42
+  - 0.84
+  - 0.24
+  - 0.54
+  - 0.68
+  colours:
+    dark_squares: 62.9
+    light_squares: 124.2
+    a1_dark: true
+tilt_deg: 4.08
+mean_known_to_mm: 1.0
+squares_mm:
+  a1:
+  - 328.6
+  - -109.9
+  - 12.0
+  b1:
+  - 330.6
+  - -84.6
+  - 13.2
+  c1:
+  - 332.5
+  - -59.3
+  - 14.4
+  d1:
+  - 334.5
+  - -34.0
+  - 15.6
+  e1:
+  - 336.4
+  - -8.7
+  - 16.8
+  f1:
+  - 338.4
+  - 16.5
+  - 18.0
+  g1:
+  - 340.3
+  - 41.8
+  - 19.2
+  h1:
+  - 342.2
+  - 67.1
+  - 20.4
+  a2:
+  - 303.3
+  - -108.1
+  - 13.4
+  b2:
+  - 305.3
+  - -82.8
+  - 14.6
+  c2:
+  - 307.2
+  - -57.5
+  - 15.8
+  d2:
+  - 309.2
+  - -32.2
+  - 17.0
+  e2:
+  - 311.1
+  - -6.9
+  - 18.2
+  f2:
+  - 313.1
+  - 18.4
+  - 19.4
+  g2:
+  - 315.0
+  - 43.7
+  - 20.6
+  h2:
+  - 316.9
+  - 69.0
+  - 21.8
+  a3:
+  - 278.0
+  - -106.2
+  - 14.8
+  b3:
+  - 280.0
+  - -80.9
+  - 15.9
+  c3:
+  - 281.9
+  - -55.6
+  - 17.1
+  d3:
+  - 283.9
+  - -30.3
+  - 18.3
+  e3:
+  - 285.8
+  - -5.0
+  - 19.5
+  f3:
+  - 287.8
+  - 20.3
+  - 20.7
+  g3:
+  - 289.7
+  - 45.6
+  - 21.9
+  h3:
+  - 291.7
+  - 70.9
+  - 23.1
+  a4:
+  - 252.7
+  - -104.3
+  - 16.1
+  b4:
+  - 254.7
+  - -79.0
+  - 17.3
+  c4:
+  - 256.6
+  - -53.7
+  - 18.5
+  d4:
+  - 258.6
+  - -28.4
+  - 19.7
+  e4:
+  - 260.5
+  - -3.1
+  - 20.9
+  f4:
+  - 262.5
+  - 22.2
+  - 22.1
+  g4:
+  - 264.4
+  - 47.5
+  - 23.3
+  h4:
+  - 266.4
+  - 72.8
+  - 24.5
+  a5:
+  - 227.5
+  - -102.4
+  - 17.5
+  b5:
+  - 229.4
+  - -77.1
+  - 18.7
+  c5:
+  - 231.3
+  - -51.8
+  - 19.9
+  d5:
+  - 233.3
+  - -26.5
+  - 21.1
+  e5:
+  - 235.2
+  - -1.2
+  - 22.2
+  f5:
+  - 237.2
+  - 24.1
+  - 23.4
+  g5:
+  - 239.1
+  - 49.4
+  - 24.6
+  h5:
+  - 241.1
+  - 74.7
+  - 25.8
+  a6:
+  - 202.2
+  - -100.5
+  - 18.8
+  b6:
+  - 204.1
+  - -75.2
+  - 20.0
+  c6:
+  - 206.0
+  - -49.9
+  - 21.2
+  d6:
+  - 208.0
+  - -24.6
+  - 22.4
+  e6:
+  - 209.9
+  - 0.7
+  - 23.6
+  f6:
+  - 211.9
+  - 26.0
+  - 24.8
+  g6:
+  - 213.8
+  - 51.2
+  - 26.0
+  h6:
+  - 215.8
+  - 76.5
+  - 27.2
+  a7:
+  - 176.9
+  - -98.7
+  - 20.2
+  b7:
+  - 178.8
+  - -73.4
+  - 21.4
+  c7:
+  - 180.8
+  - -48.1
+  - 22.6
+  d7:
+  - 182.7
+  - -22.8
+  - 23.8
+  e7:
+  - 184.6
+  - 2.5
+  - 25.0
+  f7:
+  - 186.6
+  - 27.8
+  - 26.2
+  g7:
+  - 188.5
+  - 53.1
+  - 27.4
+  h7:
+  - 190.5
+  - 78.4
+  - 28.6
+  a8:
+  - 151.6
+  - -96.8
+  - 21.5
+  b8:
+  - 153.5
+  - -71.5
+  - 22.7
+  c8:
+  - 155.5
+  - -46.2
+  - 23.9
+  d8:
+  - 157.4
+  - -20.9
+  - 25.1
+  e8:
+  - 159.3
+  - 4.4
+  - 26.3
+  f8:
+  - 161.3
+  - 29.7
+  - 27.5
+  g8:
+  - 163.2
+  - 55.0
+  - 28.7
+  h8:
+  - 165.2
+  - 80.3
+  - 29.9
+shots:
+- image: datasets/chess/board-2026-12-21_205703/shot-0.png
+  q:
+    shoulder_pan: 0.16107
+    shoulder_lift: -1.25173
+    elbow_flex: 0.34361
+    wrist_flex: 1.7426
+    wrist_roll: 1.61835
+    gripper: 1.65363
+  counts:
+    shoulder_pan: 2137
+    shoulder_lift: 1272
+    elbow_flex: 2261
+    wrist_flex: 3197
+    wrist_roll: 2160
+    gripper: 3124
+  grid_moved:
+  - 0
+  - 1
+- image: datasets/chess/board-2026-12-21_205703/shot-1.png
+  q:
+    shoulder_pan: 0.15647
+    shoulder_lift: -1.25173
+    elbow_flex: 0.34515
+    wrist_flex: 1.7426
+    wrist_roll: 1.61835
+    gripper: 1.65363
+  counts:
+    shoulder_pan: 2134
+    shoulder_lift: 1272
+    elbow_flex: 2262
+    wrist_flex: 3195
+    wrist_roll: 2160
+    gripper: 3124
+  grid_moved:
+  - 0
+  - 1
+- image: datasets/chess/board-2026-12-21_205703/shot-2.png
+  q:
+    shoulder_pan: 0.13806
+    shoulder_lift: -1.53551
+    elbow_flex: 0.48627
+    wrist_flex: 1.78862
+    wrist_roll: 1.61375
+    gripper: 1.65363
+  counts:
+    shoulder_pan: 2122
+    shoulder_lift: 1087
+    elbow_flex: 2354
+    wrist_flex: 3227
+    wrist_roll: 2157
+    gripper: 3124
+  grid_moved:
+  - 0
+  - 1
+- image: datasets/chess/board-2026-12-21_205703/shot-3.png
+  q:
+    shoulder_pan: 0.10584
+    shoulder_lift: -1.65056
+    elbow_flex: 0.57678
+    wrist_flex: 1.78862
+    wrist_roll: 1.61375
+    gripper: 1.65363
+  counts:
+    shoulder_pan: 2101
+    shoulder_lift: 1012
+    elbow_flex: 2414
+    wrist_flex: 3227
+    wrist_roll: 2157
+    gripper: 3124
+  grid_moved:
+  - 0
+  - 1
+- image: datasets/chess/board-2026-12-21_205703/shot-4.png
+  q:
+    shoulder_pan: 0.13192
+    shoulder_lift: -1.81163
+    elbow_flex: 0.69796
+    wrist_flex: 1.79016
+    wrist_roll: 1.61375
+    gripper: 1.65363
+  counts:
+    shoulder_pan: 2118
+    shoulder_lift: 907
+    elbow_flex: 2494
+    wrist_flex: 3228
+    wrist_roll: 2157
+    gripper: 3124
+  grid_moved:
+  - 0
+  - 1
