@@ -365,6 +365,10 @@ PLAIN = (
     (r'(\w+) fell (\d+) deg behind its goal', 'The {0} joint fell {1} deg behind where it was sent: something '
                                               'blocked it, or the move asked too much of it. The arm holds where it '
                                               'stopped. Do not switch its power off while it holds itself up.'),
+    # so101_bus: a joint ended a move short of its goal (no servo error): the arm holds there too.
+    (r'(\w+) stopped (\d+) deg short', 'The {0} joint stopped {1} deg short of where it was sent: something '
+                                         'blocked it, or the move asked too much of it. The arm holds where it '
+                                         'stopped. Do not switch its power off while it holds itself up.'),
     (r'servo error flags|overload|0x20', 'A servo reports an error (often an overload). Let the arm down into your '
                                          'hand first (Rest), then power it off and on, and try again.'),
     (r'stopped by the person at the arm', 'Stopped: you pressed Stop or answered no. The arm held where it was.'),

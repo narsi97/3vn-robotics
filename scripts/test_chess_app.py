@@ -346,7 +346,9 @@ class FailureWords(unittest.TestCase):
                 ('  STOPPED: servo error flags before arming: {"gripper": 32}', 'Rest), then power it off and on'),
                 # A joint left behind is no servo error: the arm holds itself up, so never "power it off".
                 ('  STOPPED: wrist_roll fell 15 deg behind its goal mid-move: blocked or overloaded. Holding where '
-                 'it is.', 'Do not switch its power off')):
+                 'it is.', 'Do not switch its power off'),
+                ('  STOPPED: wrist_roll stopped 12 deg short: blocked, overloaded, or calibration is off',
+                 'wrist_roll joint stopped 12 deg short')):
             got = sf.plain(said)
             self.assertIsNotNone(got, said)
             self.assertIn(words, got, said)
