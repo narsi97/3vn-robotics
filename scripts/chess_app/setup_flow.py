@@ -361,8 +361,12 @@ PLAIN = (
                                     'to its upright rest.'),
     (r'the arm moved since it was planned', 'The arm was moved by hand after the plan was made: let it settle, '
                                             'then try again.'),
-    (r'servo error flags|overload|0x20', 'A servo reports an error (often an overload). Power the arm off and on, '
-                                         'then try again.'),
+    # so101_bus: a joint left behind its goal (no servo error): the arm holds where it stopped.
+    (r'(\w+) fell (\d+) deg behind its goal', 'The {0} joint fell {1} deg behind where it was sent: something '
+                                              'blocked it, or the move asked too much of it. The arm holds where it '
+                                              'stopped. Do not switch its power off while it holds itself up.'),
+    (r'servo error flags|overload|0x20', 'A servo reports an error (often an overload). Let the arm down into your '
+                                         'hand first (Rest), then power it off and on, and try again.'),
     (r'stopped by the person at the arm', 'Stopped: you pressed Stop or answered no. The arm held where it was.'),
     (r'no spot off the board', 'There is no spot beside the board the arm can put a captured piece on.'),
     (r'comes (-?\d+) mm from (.+?)(?:\.|$)', 'No safe way was found: the gripper would come {0} mm from {1}.'),

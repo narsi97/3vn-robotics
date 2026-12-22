@@ -343,7 +343,10 @@ class FailureWords(unittest.TestCase):
                 ('  STOPPED: the board was not found from the look: 12 corners', 'could not find the board'),
                 ('  STOPPED: missed the pawn on e7: nothing in the jaw', 'the pawn on e7 was not where'),
                 ('  STOPPED: over e4 -> down: the gripper comes 1 mm from the pawn on d5', '1 mm from the pawn on d5'),
-                ('  STOPPED: servo error flags before arming: {"gripper": 32}', 'Power the arm off and on')):
+                ('  STOPPED: servo error flags before arming: {"gripper": 32}', 'Rest), then power it off and on'),
+                # A joint left behind is no servo error: the arm holds itself up, so never "power it off".
+                ('  STOPPED: wrist_roll fell 15 deg behind its goal mid-move: blocked or overloaded. Holding where '
+                 'it is.', 'Do not switch its power off')):
             got = sf.plain(said)
             self.assertIsNotNone(got, said)
             self.assertIn(words, got, said)
@@ -567,6 +570,66 @@ class Server(unittest.TestCase):
         self.assertIsNone(state['arm_last'], 'the arm itself has not moved')
         state = json.loads(self.call('/api/game/undo', {})[1])
         self.assertEqual([m['uci'] for m in state['moves']], [])
+
+    def test_a_piece_left_in_the_jaw_is_let_go_before_anything_else(self):
+        # 2026-12-22 00:29: the pawn gripped on c7, the carry to c6 stopped (the wrist fell behind), the arm left
+        # holding it; Try again then planned a fresh pick on c7, from a pose it took for the folded rest.
+        self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
+        self.app.new_game()
+        self.app.human_move('e2e4')
+        self.app.set_arm_move('c7c6')
+        self.app.paths.trials.mkdir(parents=True, exist_ok=True)
+        trial = self.app.paths.trials / f'chess-{time.strftime("%Y-%m-%d_%H%M%S")}.yaml'
+        trial.write_text(yaml.safe_dump({
+            'move': 'c7c6', 'started': '2026-12-22T00:29:40', 'ended': '2026-12-22T00:30:52',
+            'outcome': 'stopped: wrist_roll fell 15 deg behind its goal mid-move: blocked or overloaded. '
+                       'Holding where it is.',
+            'steps': [{'piece': 'pawn', 'from': 'c7', 'to': 'c6', 'jaw_closed_deg': 5.9,
+                       'jaw_hold': {'squeeze_deg': 4.0, 'load': 0.2}}]}))
+
+        class Ended:                          # a move run as it ends: the release answered "keep"
+            name, title, returncode, stopped, meta = 'move', 'The arm\'s move c6', 1, False, {}
+
+            def __init__(self, lines):
+                self.lines = lines
+
+            def output(self):
+                return self.lines
+        started = time.time() - 60
+        fen = self.app.game.position.fen()
+        moved = Ended(['  STOPPED: wrist_roll fell 15 deg behind its goal mid-move', '  Left holding, torque ON.'])
+        self.app._ended(moved)
+        self.app._arm_move_ended(moved, 'c7c6', fen, started)
+        state = json.loads(self.call('/api/state')[1])['game']
+        self.assertEqual({k: state['held'][k] for k in ('piece', 'from', 'to')},
+                         {'piece': 'pawn', 'from': 'c7', 'to': 'c6'})
+        self.assertIn('Do not switch its power off', state['held']['why'])
+        for path in ('/api/game/arm/go', '/api/game/arm/by-hand', '/api/game/undo', '/api/game/new'):
+            status, body = self.call(path, {})
+            self.assertEqual(status, 400, path)
+            self.assertIn('still holds the pawn from c7', json.loads(body)['error'], path)
+        self.assertIsNone(self.app.runner.job, 'nothing started')
+        # A restarted app with a state saved before it kept this finds it from the try's record.
+        self.app.held = None
+        self.app.arm['since'] = '2026-12-22T00:30:53'
+        self.assertEqual(self.app._held_from_trials()['from'], 'c7')
+        self.app.arm['since'] = '2026-12-22T01:30:53'      # held since long after: not that try
+        self.assertIsNone(self.app._held_from_trials())
+        # Let go (Rest, "I am holding it"): the arm limp, the pawn in your hand, the move yours to finish.
+        self.app._arm_move_ended(moved, 'c7c6', fen, started)
+        self.assertIsNotNone(self.app.held)
+        rest = Ended(['  torque off', '  limp: fold it down by hand'])
+        rest.name, rest.returncode = 'rest', 0
+        self.app._ended(rest)
+        state = self.app.game_state()
+        self.assertIsNone(state['held'])
+        self.assertIn('let go of the pawn from c7 into your hand', state['pending']['note'])
+        state = json.loads(self.call('/api/game/arm/by-hand', {'move': 'c7c6'})[1])
+        self.assertEqual(state['moves'][-1]['by'], 'hand (for the arm)')
+        # "The jaw is empty now": let go some other way.
+        self.app.held = {'piece': 'pawn', 'from': 'd7', 'to': 'd6', 'move': 'd7d6'}
+        state = json.loads(self.call('/api/game/held/clear', {})[1])
+        self.assertIsNone(state['held'])
 
 
 # ------------------------------------------------------------------ on the fakes, the real mover

@@ -90,7 +90,8 @@ function renderBar(s) {
     'held upright': 'holding itself upright', holding: 'holding (motors on)', limp: 'limp',
     unknown: 'not known yet',
   }[arm.state] || arm.state;
-  chip('#chip-arm', arm.port ? armWords : (arm.ports && arm.ports.length > 1 ? 'several serial devices' : 'servo board not found'),
+  const held = s.game && s.game.held;
+  chip('#chip-arm', arm.port ? (held ? `${armWords} · the ${held.piece} in its jaw` : armWords) : (arm.ports && arm.ports.length > 1 ? 'several serial devices' : 'servo board not found'),
     arm.port ? (arm.state === 'limp' ? 'ok' : arm.state === 'unknown' ? 'idle' : 'warn') : 'bad',
     arm.port ? `${arm.port}${arm.since ? ` · since ${arm.since.slice(11, 16)} (${arm.by})` : ''}` : 'Plug the arm\'s USB cable into this Mac and switch its power on.');
   const c = s.camera || {};
@@ -677,10 +678,12 @@ function armTurn(s) {
         'Choose its move')));
     return out;
   }
+  if (g.held) return out.concat(heldTurn(g.held, p));
   const piece = g.board[p.uci.slice(0, 2)];
   out.push(el('p', { class: 'big' }, `${p.san}`),
     el('p', {}, `${cap(NAME[piece.toLowerCase()])} ${p.uci.slice(0, 2)} → ${p.uci.slice(2, 4)}`, el('span', { class: 'muted' }, ` · ${p.how}`)));
   if (p.cannot) out.push(el('p', { class: 'warn-line' }, `The arm cannot make it: ${p.cannot}. Make it on the real board, then press "I made it by hand".`));
+  if (p.note) out.push(el('p', { class: 'warn-line' }, p.note));
   const refusedPlan = tried && /No safe way|cannot reach that grip|out of the arm's reach/.test(tried.words || '');
   if (tried) out.push(el('p', { class: 'problem' }, `Its last try did not finish: ${tried.words}`),
     el('p', { class: 'muted' }, refusedPlan
@@ -689,13 +692,35 @@ function armTurn(s) {
   else if (notStarted) out.push(el('p', { class: 'problem' }, s.last.problem));
   out.push(el('div', { class: 'row' },
     p.cannot ? null : el('button', { class: refusedPlan ? 'quiet' : 'primary', onclick: () => act('/api/game/arm/go') },
-      tried || notStarted ? 'Try again' : 'Make it'),
+      tried || notStarted || p.note ? 'Try again' : 'Make it'),
     el('button', { class: 'quiet', onclick: () => act('/api/game/arm/by-hand', { move: p.uci }, () => say(`${p.san} recorded as made by hand. Your move.`)) },
       'I made it by hand'),
     el('button', { class: refusedPlan || p.cannot ? 'primary' : 'quiet', onclick: () => { ui.choosing = true; ui.picked = null; renderPlay(true); } },
       'Choose another')));
   if (s.settings.plan_only) out.push(el('p', { class: 'muted' }, 'Plan only is on (Game settings): the arm plans and checks the move, and moves nothing.'));
   return out;
+}
+
+// A stopped move left the piece in the jaw: a new try would go to pick it up where it was, so first
+// the arm lets go of it into your hand (the mover cannot yet go on from where it stopped).
+function heldTurn(h, p) {
+  return [
+    el('p', { class: 'big' }, p.san || h.move),
+    el('p', {}, `${cap(h.piece)} ${h.from} → ${h.to}`),
+    el('p', { class: 'problem' }, `The arm holds the ${h.piece} from ${h.from} in its jaw. It stopped on its way to ${h.to}: ${h.why}`),
+    el('ol', { class: 'howto' },
+      el('li', {}, `Hold the arm up with one hand and the ${h.piece} with the other.`),
+      el('li', {}, 'Press Let it go, then "I am holding it": the jaw opens and the arm goes limp.'),
+      el('li', {}, `Put the ${h.piece} on ${h.to} and press "I made it by hand", or back on ${h.from} and press Try again.`)),
+    el('div', { class: 'row' },
+      el('button', { class: 'primary', disabled: busy(), onclick: () => act('/api/rest') }, 'Let it go'),
+      el('button', { class: 'quiet', disabled: busy(), onclick: () => {
+        if (confirm(`Only if the jaw has already let go of the ${h.piece} (for example from the Terminal). The app then takes it that the jaw is empty.`)) {
+          act('/api/game/held/clear');
+        }
+      } }, 'The jaw is empty now')),
+    el('p', { class: 'muted' }, `The arm cannot yet go on to ${h.to} from where it stopped: a new try starts over, from picking the ${h.piece} up on ${h.from}.`),
+  ];
 }
 
 function logTail(job, n = 5) {

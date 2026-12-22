@@ -94,6 +94,9 @@ class App:
         self.camera_check = saved.get('camera_check')
         self.last = saved.get('last')              # the last run's outcome, as the page says it
         self.pending = saved.get('pending')        # the arm's next move, chosen
+        self.held = saved.get('held')              # a piece a stopped move left in the arm's jaw
+        if 'held' not in saved:                    # a state saved before the app kept it
+            self.held = self._held_from_trials()
         try:
             self.game = chess.Game.from_record(saved['game']) if saved.get('game') else self.new_game_obj()
         except (ValueError, KeyError):
@@ -144,7 +147,8 @@ class App:
     def save(self):
         with self.lock:
             data = {'settings': self.settings, 'arm': self.arm, 'camera_check': self.camera_check,
-                    'last': self.last, 'pending': self.pending, 'game': self.game.as_record()}
+                    'last': self.last, 'pending': self.pending, 'held': self.held,
+                    'game': self.game.as_record()}
             tmp = self.state_path.with_suffix('.tmp')
             tmp.write_text(json.dumps(data, indent=1))
             tmp.replace(self.state_path)
@@ -251,6 +255,8 @@ class App:
         with self.lock:
             if arm:
                 self.arm = {'state': arm, 'since': now(), 'by': job.title}
+            if arm == 'limp' and self.held:
+                self._let_go(self.held)
             self.last = {'name': job.name, 'title': job.title, 'ok': problem is None, 'problem': problem,
                          'returncode': job.returncode, 'at': now(), 'meta': job.meta}
             self.save()
@@ -323,6 +329,7 @@ class App:
         body = body or {}
         if self.runner.busy():
             raise ValueError('A run is going: start a new game when it has ended.')
+        self._refuse_while_held('a new game would leave it there')
         changes = {k: body[k] for k in ('kinds', 'arm_side') if k in body}
         if changes:
             self.set_settings(changes)
@@ -337,6 +344,53 @@ class App:
     def game_start_placement(self):
         """The pieces as the game starts, for the board's last shot (white's side from the pieces)."""
         return chess.start_fen(self.settings['kinds']).split()[0]
+
+    def _held_from_trials(self):
+        """Once, for a state saved before the app kept `held`: the newest try of the pending move gripped
+        its piece, did not put it down, and left the arm holding (its arm state set as that try ended)."""
+        move = (self.pending or {}).get('uci')
+        if self.arm.get('state') != 'holding' or not move or not self.arm.get('since'):
+            return None
+        for path in sorted(self.paths.trials.glob('chess-*.yaml'), reverse=True):
+            trial = sf.read_yaml(path) or {}
+            if trial.get('move') != move or not trial.get('steps'):
+                continue
+            gripped = held_in_jaw(trial)
+            try:
+                gap = abs(time.mktime(time.strptime(str(trial.get('ended'))[:19], '%Y-%m-%dT%H:%M:%S'))
+                          - time.mktime(time.strptime(self.arm['since'][:19], '%Y-%m-%dT%H:%M:%S')))
+            except ValueError:
+                return None
+            if not gripped or gap > 60:
+                return None
+            return dict(gripped, move=move, since=trial.get('ended'), trial=self.paths.plain(path),
+                        why=sf.plain_outcome(trial.get('outcome')) if trial.get('outcome') else 'it stopped')
+        return None
+
+    def _let_go(self, held):
+        """The arm went limp with a piece in its jaw: it let go into your hand."""
+        self.held = None
+        if self.pending and self.pending.get('uci') == held['move']:
+            self.pending['note'] = (f'The arm let go of the {held["piece"]} from {held["from"]} into your hand. '
+                                    f'Put it on {held["to"]} and press "I made it by hand", or back on '
+                                    f'{held["from"]} and press Try again.')
+
+    def _refuse_while_held(self, doing):
+        if self.held:
+            h = self.held
+            raise ValueError(f'The arm still holds the {h["piece"]} from {h["from"]} in its jaw: {doing}. Hold the '
+                             f'arm and the {h["piece"]}, press "Let it go", then put the {h["piece"]} where it '
+                             'belongs.')
+
+    def held_clear(self):
+        """You say the jaw is empty (let go some other way, e.g. from the Terminal)."""
+        with self.lock:
+            if self.runner.busy():
+                raise ValueError('A run is going: wait for it.')
+            if self.held:
+                self._let_go(self.held)
+            self.save()
+        return self.game_state()
 
     def arm_turn(self):
         return self.game.position.turn == self.settings['arm_side'] and self.game.status() is None
@@ -401,6 +455,7 @@ class App:
         with self.lock:
             if not self.arm_turn():
                 raise ValueError('It is not the arm\'s move.')
+            self._refuse_while_held('a new try would go to pick it up again')
             if not self.pending or not self.pending.get('uci'):
                 self.choose_arm_move()
             if not self.pending or not self.pending.get('uci'):
@@ -409,6 +464,7 @@ class App:
                 raise ValueError(f'The arm cannot make {self.pending["san"]}: {self.pending["cannot"]}. '
                                  'Make it by hand, or choose another.')
             self._need_board()
+            self.pending.pop('note', None)
             move = self.pending['uci']
             fen = self.game.position.fen()
         args = ['move', move, '--fen', fen, '--pieces', str(self.paths.pieces), *self._camera_arg()]
@@ -455,6 +511,13 @@ class App:
                                    if outcome is None and job.returncode == 0
                                    else sf.plain_outcome(outcome) if outcome
                                    else sf.explain(job.output(), job.returncode, job.stopped))
+                gripped = held_in_jaw(trial[1]) if trial else None
+                if gripped:
+                    held = dict(gripped, move=move, since=now(), trial=result['trial'], why=result['words'])
+                    if self.arm.get('state') == 'holding':
+                        self.held = held
+                    else:
+                        self._let_go(held)
             self.last = dict(self.last or {}, arm_move=result)
             self.save()
 
@@ -483,6 +546,7 @@ class App:
                 raise ValueError('The arm is busy: wait for it.')
             if not self.arm_turn():
                 raise ValueError('It is not the arm\'s move.')
+            self._refuse_while_held('it cannot be on the board too')
             move = (move or (self.pending or {}).get('uci') or '').strip().lower()
             if move not in self.game.position.legal_moves():
                 raise ValueError(f'{move or "no move"} is not a legal move here.')
@@ -498,6 +562,7 @@ class App:
                 raise ValueError('The arm is busy: wait for it.')
             if not self.game.moves:
                 raise ValueError('No move to take back.')
+            self._refuse_while_held('taking moves back would leave it there')
             taken = [self.game.undo()]
             if taken[0]['by'] != 'you' and self.game.moves and self.game.moves[-1]['by'] == 'you':
                 taken.append(self.game.undo())
@@ -572,7 +637,7 @@ class App:
             return {
                 'fen': pos.fen(), 'placement': pos.placement(), 'board': pos.pieces(), 'turn': pos.turn,
                 'arm_side': self.settings['arm_side'], 'human_side': human,
-                'arm_turn': self.arm_turn(), 'legal': legal, 'in_check': pos.in_check() if not status else False,
+                'arm_turn': self.arm_turn(), 'held': self.held, 'legal': legal, 'in_check': pos.in_check() if not status else False,
                 'status': {'result': status[0], 'why': status[1]} if status else None,
                 'moves': g.moves, 'last_move': last, 'start': g.start, 'kinds': self.settings['kinds'],
                 'refused': self.refused(), 'pending': self.pending,
@@ -736,6 +801,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             '/api/game/arm/by-hand': lambda: app.arm_by_hand(body.get('move')),
             '/api/game/arm/set': lambda: app.set_arm_move(body.get('move')),
             '/api/game/undo': app.undo,
+            '/api/game/held/clear': app.held_clear,
             '/api/game/landing': lambda: (app.measure_landing(body.get('square')), app.state())[1],
         }
         route = routes.get(url.path)
@@ -745,6 +811,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, route())
         except (ValueError, RuntimeError) as exc:
             return self._send(400, {'error': str(exc)})
+
+
+def held_in_jaw(trial):
+    """{'piece', 'from', 'to'}: a piece the move gripped (its jaw closed on it) and did not put down."""
+    for step in trial.get('steps') or []:
+        if step.get('jaw_hold') and not step.get('placed'):
+            return {'piece': step.get('piece') or 'piece', 'from': step.get('from'), 'to': step.get('to')}
+    return None
 
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
