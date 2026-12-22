@@ -42,7 +42,18 @@ KINDS = (
     ('confirm', '[Enter; q quits]',
      [('Yes', '', 'primary'), ('No: stop', 'q', 'danger')]),
     ('measure', 'Measured by hand?', None),
+    # Measuring the board: the wrist camera found by its fingers, white's side by the pieces.
+    ('jaw', 'its white finger is out of the wrist',
+     [('I closed it: look again', '', 'primary'), ('Stop', 'q', 'danger')]),
+    ('fingers', 'No camera showed the gripper\'s fingers',
+     [('Look again', '', 'primary'), ('Stop', 'q', 'danger')]),
+    ('white', 'Type here where white sits', None),       # its two sides, from the question
+    # Measuring a landing: a click on another square than the move's.
+    ('landing', 'Is that the piece the move put on',
+     [('Yes, that is the piece', 'y', 'primary'), ('No, another piece', '', 'quiet')]),
 )
+
+WHITE_PAIR = re.compile(r'seen from the arm: (\w+) or (\w+)')
 
 
 def classify(text):
@@ -56,6 +67,15 @@ def classify(text):
             shown = shown.replace('Type how far it is off toward h and toward 8, mm, as two numbers '
                                   '(e.g. 3 -2), or Enter to skip:',
                                   'How far is it off toward h and toward 8, in mm (two numbers, e.g. 3 -2)?')
+            shown = re.sub(r',? then Enter(?: to look again)? \(q stops\)$', '.', shown)
+            shown = re.sub(r'\s*\(q stops\)$', '', shown)
+            if kind == 'white':
+                pair = WHITE_PAIR.search(text)
+                shown = 'The pieces did not say where white sits. Where does white sit, seen from the arm?'
+                buttons = ([(f'White sits {side}', side, 'primary') for side in pair.groups()]
+                           + [('Stop', 'q', 'danger')]) if pair else None
+            if kind == 'landing':
+                shown = shown.split('?')[0] + '?'
             return kind, shown, buttons
     return 'other', text.strip(), None
 

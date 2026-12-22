@@ -151,6 +151,7 @@ def board_step(paths):
     out['record'] = {
         'file': path.name, 'path': paths.plain(path), 'when': when(path.name),
         'white_sits': record.get('white_sits'), 'camera': record.get('camera'),
+        'white_by': record.get('white_by'), 'camera_by': record.get('camera_by'),
         'known_to_mm': record.get('mean_known_to_mm'), 'tilt_deg': record.get('tilt_deg'),
         'apart_mm': fit.get('apart_mm'), 'a1_dark': colours.get('a1_dark'),
         'centre_mm': [round(float(v)) for v in centre[:2]],

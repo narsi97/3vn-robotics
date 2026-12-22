@@ -121,6 +121,11 @@ const NOTES = {
   step: 'The next phase of the move. Stop here leaves the arm holding where it is.',
   confirm: '',
   measure: 'No click in the picture window: type what a ruler says, or skip.',
+  jaw: 'Measuring the board: the wrist camera is found by the gripper\'s two fingers in its picture, and the white one '
+    + 'swings out of view when the jaw is wide open.',
+  fingers: 'Measuring the board: hold the arm up where the light reaches the fingers, the jaw nearly closed.',
+  white: 'The board\'s shades leave two sides; the pieces were to say which, and did not. Seen from the arm, looking out over the board.',
+  landing: 'The click in the picture window was on another square than the one the move put the piece on.',
 };
 
 function renderQuestion(s) {
@@ -335,22 +340,29 @@ const STEP_VIEW = {
 
   board(step) {
     const rec = step.record;
-    const white = el('select', { id: 'white-sits' }, ['far', 'near', 'left', 'right'].map((w) =>
-      el('option', { value: w, selected: (ui.setup.steps[0].white_sits || 'far') === w }, `white sits ${w}`)));
+    const chosen = (ui.state && ui.state.settings && ui.state.settings.white_sits) || '';
+    const white = el('select', { id: 'white-sits' },
+      el('option', { value: '', selected: !chosen }, 'white: found by the pieces'),
+      ['far', 'near', 'left', 'right'].map((w) => el('option', { value: w, selected: chosen === w }, `white sits ${w}`)));
     return [
       el('h2', {}, '2 · Measure the board'),
       el('ol', { class: 'howto' },
         el('li', {}, 'Take every piece off the board.'),
         el('li', {}, 'The arm must be limp (motors off). If it holds itself up, press Rest and let it down into your hand.'),
-        el('li', {}, 'Press Measure. A window opens on the Mac with the camera\'s live view.'),
+        el('li', {}, 'Press Measure. A window opens on the Mac with the camera\'s live view. Keep the jaw nearly closed: '
+          + 'the camera is checked by the gripper\'s fingers in its picture.'),
         el('li', {}, 'Hold the arm about 30 cm above the board\'s middle, the camera looking down, so it sees the WHOLE board. '
           + 'Hold it still: each still moment with all 49 inner corners in view is one shot. Move a little between shots.'),
-        el('li', {}, 'Say which side white sits on, seen from the arm looking out over the board.')),
+        el('li', {}, 'Then, unless you said where white sits, set the pieces up as for the game (step 5 shows them) and hold '
+          + 'the arm over the board once more: the lighter army is white.')),
       stateLine(step),
-      el('div', { class: 'row' }, white, runButton('Measure', 'board', {}, 'primary'),
+      el('div', { class: 'row' }, white,
+        el('button', { class: 'primary', disabled: busy(),
+          onclick: () => act('/api/run', { kind: 'board', white: $('#white-sits').value || null }) }, 'Measure'),
         el('span', { class: 'muted' }, 'or press Q in the camera window to stop')),
       rec ? el('dl', { class: 'facts' },
-        fact('Measured', rec.when), fact('White sits', rec.white_sits), fact('Camera', rec.camera),
+        fact('Measured', rec.when), fact('White sits', rec.white_by ? `${rec.white_sits} (${rec.white_by})` : rec.white_sits),
+        fact('Camera', rec.camera_by ? `${rec.camera} (found by ${rec.camera_by})` : rec.camera),
         fact('Known to', `about ${rec.known_to_mm} mm`), fact('Each shot from the mean', rec.apart_mm ? `${rec.apart_mm.join(', ')} mm` : '–'),
         fact('Tilt', `${rec.tilt_deg}°`), fact('a1', rec.a1_dark === false ? 'LIGHT: wrong side?' : 'dark, as it should be'),
         fact('Middle', `${rec.centre_mm[0]} mm out, ${rec.centre_mm[1]} mm across, from the arm's base`)) : null,

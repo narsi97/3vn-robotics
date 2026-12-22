@@ -259,12 +259,14 @@ class App:
         body = body or {}
         pieces = ['--pieces', str(self.paths.pieces)]
         if kind == 'board':
-            white = body.get('white') or self.white_sits()
-            if white not in ('near', 'far', 'left', 'right'):
-                raise ValueError('say where white sits: near, far, left or right of the arm')
+            # White's side: as you say, else the mover finds it from the pieces set up after the
+            # empty board's shots (the lighter army is white); they are the game's, so say which.
+            white = body.get('white') or None
+            if white not in (None, 'near', 'far', 'left', 'right'):
+                raise ValueError('white sits near, far, left or right of the arm, or leave it to the pieces')
             self.set_settings({'white_sits': white})
-            args = ['board', '--white', white, '--camera', self.camera_number(),
-                    '--shots', str(self.settings['shots']), *pieces]
+            args = ['board', *(['--white', white] if white else []), '--camera', self.camera_number(),
+                    '--shots', str(self.settings['shots']), '--fen', self.game_start_placement(), *pieces]
             return self.start('board', args, 'Measuring the board')
         if kind == 'reach':
             return self.start('reach', ['reach', *pieces], 'Working out the reach map')
@@ -331,6 +333,10 @@ class App:
             self.choose_arm_move()
             self.save()
         return self.game_state()
+
+    def game_start_placement(self):
+        """The pieces as the game starts, for the board's last shot (white's side from the pieces)."""
+        return chess.start_fen(self.settings['kinds']).split()[0]
 
     def arm_turn(self):
         return self.game.position.turn == self.settings['arm_side'] and self.game.status() is None

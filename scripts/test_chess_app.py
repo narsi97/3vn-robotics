@@ -247,6 +247,26 @@ class Questions(unittest.TestCase):
             time.sleep(0.02)
         self.fail('no question: ' + '\n'.join(job.output()))
 
+    def test_the_movers_board_and_landing_questions_get_their_own_buttons(self):
+        # As chess_mover asks them (its board: the camera by its fingers, white by the pieces; its look).
+        asked = {
+            'jaw': ("The jaw is open 95 deg: its white finger is out of the wrist camera's view. Close it by "
+                    'hand until nearly shut, then Enter (q stops)', ['', 'q']),
+            'fingers': ("No camera showed the gripper's fingers at the bottom of its picture. Lift the arm so "
+                        'the fingers are in the light, the jaw nearly closed, then Enter to look again (q stops)',
+                        ['', 'q']),
+            'white': ('The pieces did not say. Type here where white sits, seen from the arm: left or right '
+                      '(q stops)', ['left', 'right', 'q']),
+            'landing': ('Is that the piece the move put on b5? y keeps it as where it landed; Enter or anything '
+                        'else does not (a piece put back, or another one)', ['y', '']),
+        }
+        for want, (text, answers) in asked.items():
+            kind, shown, buttons = jobs.classify(text)
+            self.assertEqual(kind, want, text)
+            self.assertEqual([b[1] for b in buttons], answers, text)
+            self.assertNotIn('(q stops)', shown)
+            self.assertNotIn('Enter', shown)
+
     def test_each_question_becomes_buttons_and_an_answer_goes_on(self):
         job = self.mover()
         q = self.question(job)
