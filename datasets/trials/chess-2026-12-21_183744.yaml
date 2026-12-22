@@ -168,3 +168,30 @@ steps:
     gripper: 0.1074
   placed: true
 ended: '2026-12-21T18:39:10'
+landed:
+- square: b5
+  piece_height_mm: 25
+  camera_from: the board's corners in the picture
+  arm_against_corners_mm: 28.8
+  picture: datasets/chess/look-2026-12-21_184204/marked.png
+  clicked_px:
+  - 332
+  - 303
+  offset_mm:
+    files: 55.6
+    ranks: 49.5
+  off_centre_mm: 74.4
+  not_a_landing: 'the click was on an empty square two files from the pawn; the pawn in the picture stood two squares toward 8 from b5, on b7 (put back there after the move)'
+- square: b5
+  piece_height_mm: 25
+  camera_from: the board's corners in the picture
+  arm_against_corners_mm: 25.2
+  picture: datasets/chess/look-2026-12-21_184940/marked.png
+  clicked_px:
+  - 493
+  - 303
+  offset_mm:
+    files: 1.5
+    ranks: 49.9
+  off_centre_mm: 49.9
+  not_a_landing: 'the pawn on b7 (the user: on b7), put back after the move; 1.7 mm from b7''s centre. Where the arm put it on b5 was not measured'
