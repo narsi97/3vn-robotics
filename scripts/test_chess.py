@@ -1380,6 +1380,87 @@ class FakeCamera:
         pass
 
 
+class AimLearned(unittest.TestCase):
+    """The arm's aim, learned from where its camera's looks found it needs its grip."""
+
+    AXIS = np.array([0.0388, 0.0])
+
+    def sample(self, at, pinch=None, hover=None, which='place', board='a.yaml'):
+        return {'which': which, 'at': np.asarray(at, float), 'board': board,
+                'pinch': None if pinch is None else np.asarray(pinch, float) / 1000,
+                'hover': None if hover is None else np.asarray(hover, float) / 1000}
+
+    def test_the_same_square_again_is_aimed_by_what_its_looks_found(self):
+        at = self.AXIS + (0.200, -0.070)
+        aim = cm.Aim([self.sample(at, (3, -12), (6, -6)) for _ in range(3)], self.AXIS, 'a.yaml')
+        guess = aim.guess('place', at)
+        weight = sum(0.5 ** (n / cm.AIM_HALF) for n in range(3))
+        np.testing.assert_allclose(guess['shift'][:2] * 1000, np.array([3, -12]) * weight / (weight + cm.AIM_PRIOR),
+                                   atol=0.05)
+        # The look over it expects the hover to see 6.7 mm less than the pinch needs.
+        self.assertAlmostEqual(float(np.linalg.norm(guess['expect'])) * 1000, 6.1, delta=0.4)
+        self.assertEqual(guess['looks'], 3)
+        self.assertIsNone(aim.guess('pick', at))                       # no pick seen there
+
+    def test_a_shift_across_the_reach_turns_with_the_arm_round_its_pan_axis(self):
+        aim = cm.Aim([self.sample(self.AXIS + (0.200, 0.0), (0, -10))], self.AXIS)
+        turn = math.radians(15)
+        at = self.AXIS + 0.200 * np.array([math.cos(turn), math.sin(turn)])
+        shift = aim.guess('place', at)['shift'][:2]
+        out = np.array([math.cos(turn), math.sin(turn)])
+        self.assertAlmostEqual(float(shift @ out), 0.0, places=6)        # still across the reach, turned
+        w = math.exp(-0.5 * (0.200 * turn / cm.AIM_SIGMA_ARC) ** 2)
+        self.assertAlmostEqual(float(shift @ np.array([-out[1], out[0]])) * 1000, -10 * w / (w + cm.AIM_PRIOR),
+                               places=3)
+
+    def test_far_from_any_look_it_is_not_aimed_and_a_wild_look_is_held_to_the_most(self):
+        aim = cm.Aim([self.sample(self.AXIS + (0.200, 0.0), (0, -40))], self.AXIS)
+        self.assertIsNone(aim.guess('place', self.AXIS + (0.320, 0.0)))
+        self.assertAlmostEqual(float(np.linalg.norm(aim.guess('place', self.AXIS + (0.200, 0.0))['shift'])),
+                               cm.AIM_MAX, places=9)
+
+    def test_looks_on_another_board_measure_count_less(self):
+        at = self.AXIS + (0.200, -0.070)
+        samples = [self.sample(at, (0, -10), board='a.yaml'), self.sample(at, (0, -4), board='b.yaml')]
+        on_a = cm.Aim(samples, self.AXIS, 'a.yaml').guess('place', at)['shift'][1] * 1000
+        on_b = cm.Aim(samples, self.AXIS, 'b.yaml').guess('place', at)['shift'][1] * 1000
+        self.assertLess(on_a, -7.5)
+        self.assertGreater(on_b, -6.5)
+
+    def test_the_looks_kept_before_aim_are_read_as_the_shifts_they_found(self):
+        board = cb.Board((0.25, 0, 0.03), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+        step = {'near_place': {'tries': [{'jaw_off_mm': [5.6, 6.4]}, {'jaw_off_mm': [3.4, -2.4]}]},
+                'down_place': {'tries': [{'jaw_off_mm': [5.6, -1.3], 'nudge_mm': [4.7]}, {'jaw_off_mm': [0.5, 0.1]}]},
+                'near_pick': {'piece': {'found': True, 'jaw_off_mm': [9.7, 1.3], 'moved_mm': 9.8}},
+                'down_pick': {'piece': {'found': True, 'jaw_off_mm': [1.0, 1.5]}}}
+        hover, pinch = cm.looks_needed(step, 'place', board)
+        np.testing.assert_allclose(hover * 1000, (-5.6, -6.4), atol=1e-9)    # the first look over it
+        np.testing.assert_allclose(pinch * 1000, (-11.2, -5.1), atol=1e-9)   # moved for it, then the first down
+        hover, pinch = cm.looks_needed(step, 'pick', board)
+        np.testing.assert_allclose(hover * 1000, (-9.7, -1.3), atol=1e-9)
+        np.testing.assert_allclose(pinch * 1000, (-10.7, -2.8), atol=1e-9)
+
+    def test_the_real_looks_of_21_42_and_21_57_aim_the_next_b7b5_so_the_looks_over_it_move_nothing(self):
+        record = 'chess-board-2026-12-21_213657.yaml'
+        trials = [cm.TRIALS / f'chess-2026-12-21_{t}.yaml' for t in ('214211', '215721')]
+        if not (cb.RECORDS / record).exists() or not all(t.exists() for t in trials):
+            self.skipTest('the real trials of 21:42 and 21:57 are not in this checkout')
+        board = cb.Board.from_record(yaml.safe_load((cb.RECORDS / record).read_text()))
+        samples = [s for s in cm.aim_samples() if s['trial'] <= 'chess-2026-12-21_215721']
+        aim = cm.Aim(samples, board=record)
+        for which, square in (('pick', 'b7'), ('place', 'b5')):
+            guess = aim.guess(which, board.centre_of(square)[:2])
+            for trial in trials:
+                step = yaml.safe_load(trial.read_text())['steps'][0]
+                hover, pinch = cm.looks_needed(step, which, board)
+                # Down at it, what the pinch needed less the aim: a few mm, not 10 to 12.
+                self.assertLess(np.linalg.norm(pinch - guess['shift'][:2]) * 1000, 3.0, (which, trial.name))
+                # Over it, what the hover sees beyond what the aim expects: under what moves the grip.
+                seen = hover - guess['shift'][:2] + guess['expect'][:2]
+                keep = cm.PIECE_KEEP if which == 'pick' else cm.NEAR_KEEP
+                self.assertLess(np.linalg.norm(seen), keep + 0.0015, (which, trial.name))
+
+
 class LookClickSquare(unittest.TestCase):
     """The landing look names the square a click is on when it is not the one looked at
     (21:48: b5 empty in the picture, a pawn on b7 clicked: 54 mm, two squares toward 8)."""
