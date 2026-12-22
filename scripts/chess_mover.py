@@ -43,12 +43,14 @@ later one says how far it has moved since, and the move is planned
 again on the board where it is now (scripts/board_find.py). Then for
 each piece to move: open the jaw, over the piece; the camera looks again
 from there, close, and if the jaw is off the square as it sees it, the
-grip is planned again there and the arm goes over it again (NEAR);
+grip is planned again there and the arm goes over it again (NEAR); a
+pawn it looks at itself, its round head, over it and down at it, and
+moves the grip onto it (PIECE);
 straight down (a joint the servos left short of its goal sent on by as
-much); down there the camera looks once more, for the record; grip,
-straight up, over the new square (the same close look), straight down,
-where the jaw moves sideways by what the camera sees (DOWN), let go,
-straight up; then up to the upright rest, where it stays,
+much); down there the camera looks once more; grip, straight up, over
+the new square (the same close look), straight down, where the jaw
+moves sideways by what the camera sees (DOWN), let go, straight up;
+then up to the upright rest, where it stays,
 powered, until the next move. A capture first puts the captured piece
 on a spot off the board; castling is the king's move and then the
 rook's (the rook's first if lifting it over the king leans too far).
@@ -170,9 +172,21 @@ LOOK_AGAIN = 1
 DOWN_KEEP = 0.001         # m: a jaw no further off than this opens where it is
 DOWN_MAX = 0.008          # m: further, the look down there is not trusted to move by
 DOWN_TRIES = 1            # sideways moves at most where it lets go, looked at again
-#: rad: no joint turns further than this for it (2026-12-21, offline: a grip planned again
-#: from scratch there took another closing line, the wrist turning 230 deg by the board).
+#: rad: no joint turns further than this for a grip moved (aside) over a square or down at it
+#: (2026-12-21, offline: a grip planned again from scratch there took another closing line,
+#: the wrist turning 230 deg by the board).
 ASIDE_TURN = 0.1
+#: The piece to pick, not its square: a pawn's round head, found in the picture over the square
+#: (board_find.find_head) and down at it, between the jaws. The board's corners close by
+#: wandered 2-4 mm from look to look (2026-12-21 17:08, 17:36); the head was found in each of
+#: six pictures over b7. A grip moved by less than PIECE_KEEP is not moved; over the square by
+#: no more than PIECE_MAX, down at it (the jaws round it) only from PIECE_DOWN_KEEP to
+#: PIECE_DOWN_MAX, once each.
+ROUND_TOPS = ('p',)          # pieces whose top is a ball: the pawn's head
+PIECE_KEEP = 0.0015
+PIECE_MAX = 0.016
+PIECE_DOWN_KEEP = 0.0015
+PIECE_DOWN_MAX = 0.005
 #: Down at a piece: while the jaw is more than NUDGE_MM from where it was sent (a joint left
 #: short of its goal by gravity or friction: the pan 1.1 deg at b7 on 2026-12-21, 4 mm
 #: there), the joints are sent on by what they lack, at most NUDGE_TRIES times. b7b5 at
@@ -1931,18 +1945,114 @@ def check_again(arm, board, pieces, plan, k, p, which, here):
 
 class NearLooks:
     """
-    Over each square, before going down: the camera close by, the grip planned again on the
-    board as it sees it there; and down at the piece, before the jaw closes or opens, again:
-    moved sideways by what it sees there.
+    Over each square, before going down, the camera close by; and down at the piece, before
+    the jaw closes or opens, again. Picking a piece with a round top (ROUND_TOPS), it looks
+    at the piece itself and moves the grip onto it; otherwise, and where it lets go, at the
+    board's corners close by, and moves the grip onto the square.
     """
 
     def __init__(self, eye, pieces, folder):
         self.eye, self.pieces, self.folder = eye, pieces, folder
 
+    def piece(self, arm, plan, k, p, where):
+        """
+        The piece step k picks, seen itself: its round top found close by, `where` 'over' (the
+        hover) or 'down' (the jaws round it). Returns (the step, its grip moved onto the piece
+        if the jaw was off it; what was seen, its 'found' False if the top was not found).
+        """
+        import board_find as bf  # noqa: PLC0415
+        import cv2  # noqa: PLC0415
+        sizes, square = p['sizes'], p['from']
+        radius = sizes['body_mm'] / 2000
+        board = p.get('board_pick', plan['board'])     # as the plans have it, ARM_LOW up
+        true = lowered(board)
+        centre = true.centre_of(square) + true.up * (sizes['height_mm'] / 1000 - radius)
+        name = f'{k}-pick-{square}-piece-{where}'
+        self.folder.mkdir(parents=True, exist_ok=True)
+        shots = self.eye.pictures(arm)
+        cv2.imwrite(str(self.folder / f'{name}-raw.png'), shots[-1][0])
+        (self.folder / f'{name}-raw.yaml').write_text(yaml.safe_dump({'joints_rad': pp.rounded(shots[-1][1])},
+                                                                     sort_keys=False))
+        seen = {'found': False, 'picture': plain_path(self.folder / f'{name}-raw.png')}
+        try:
+            heads = [bf.find_head(image, centre, radius, self.eye.camera_in_base(q), self.eye.k, self.eye.d)
+                     for image, q in shots]
+        except bf.NotFound as exc:
+            seen['not_found'] = str(exc)
+            say(f'  {where} {square}, the camera did not find the {cb.NAMES["p"]}\'s head ({exc})')
+            return p, seen
+        apart = max(np.linalg.norm(h['centre'] - heads[0]['centre']) for h in heads) * 1000
+        if apart > LOOK_AGREE * 1000:
+            seen['not_found'] = f'its pictures put it {apart:.1f} mm apart: was the arm still?'
+            say(f'  {where} {square}, the camera\'s pictures of the head disagree by {apart:.1f} mm: '
+                'not moved for it')
+            return p, seen
+        image, q = shots[-1]
+        x, y, r = heads[-1]['circle']
+        drawn = image.copy()
+        cv2.circle(drawn, (int(round(x)), int(round(y))), int(round(r)), (0, 255, 0), 2)
+        cv2.imwrite(str(self.folder / f'{name}.png'), drawn)
+        # Where the grip point is, or will be down there, against the piece's middle, in the board's plane.
+        arm.use_grip(grip_offset(sizes, False))
+        grip = arm.pinch_at(arm.positions() if where == 'down' else p['pick']['pinch'])
+        gap = grip - heads[-1]['centre']
+        gap = gap - true.up * float(gap @ true.up)
+        h, r8 = float(gap @ true.file_axis) * 1000, float(gap @ true.rank_axis) * 1000
+        off = math.hypot(h, r8)
+        seen.update(found=True, picture=plain_path(self.folder / f'{name}.png'),
+                    jaw_off_mm=[round(h, 1), round(r8, 1)], circle_px=[round(v, 1) for v in heads[-1]['circle']],
+                    r_px_expected=heads[-1]['r_px_expected'])
+        say(f'  {where} {square}, the camera sees the {cb.NAMES["p"]}: the jaw {off:.1f} mm off its middle, '
+            f'{h:+.1f} toward h, {r8:+.1f} toward 8')
+        keep, most = (PIECE_KEEP, PIECE_MAX) if where == 'over' else (PIECE_DOWN_KEEP, PIECE_DOWN_MAX)
+        if off < keep * 1000:
+            return p, seen
+        if off > most * 1000:
+            seen['too_far'] = True
+            say(f'    more than {most * 1000:.0f} mm: not moved for it')
+            return p, seen
+        occupied = occupied_at(plan['position'], plan['steps'], k)
+        new = dict(p)
+        try:
+            new['pick'] = aside(arm, p, 'pick', -gap)
+            if where == 'down':
+                check_aside(arm, board, self.pieces, occupied, p, new, 'pick')
+            check_again(arm, board, self.pieces, plan, k, new, 'pick', p['pick']['hover'])
+        except (PlanError, kin.Unreachable) as exc:
+            seen['not_planned'] = str(exc)
+            say(f'    not planned again there ({exc}): as it is')
+            return p, seen
+        lack = {n: arm.goal[n] - p['pick']['pinch'][n] for n in arm.arm_joints}   # what nudges added
+        p = plan['steps'][k] = new
+        if where == 'over' and p['pick']['slant']:
+            say(f'    over the {cb.NAMES["p"]} is out of reach: down to it a little sideways')
+            seen['slant'] = True
+        elif where == 'over':
+            arm.move(p['pick']['hover'], speed=bus.SPEED / 2, label=f'over the {cb.NAMES["p"]} on {square}')
+        else:
+            arm.move({n: p['pick']['pinch'][n] + lack[n] for n in arm.arm_joints}, speed=bus.SPEED / 4,
+                     label=f'round the {cb.NAMES["p"]} on {square}', careful=True)
+            seen['nudge_mm'] = nudge(arm, p['pick']['pinch'])
+        seen['moved_mm'] = round(off, 1)
+        return p, seen
+
     def over(self, arm, plan, k, p, which):
-        """At step k's hover: (the step, planned again if the jaw was off; what was seen)."""
+        """
+        At step k's hover: (the step, planned again if the jaw was off; what was seen). For a
+        piece with a round top, picked, the piece itself; the board if its top is not found.
+        """
         if which == 'place' and p['to'] == cb.CAPTURED:
             return p, None
+        piece = None
+        if which == 'pick' and p['piece'].lower() in ROUND_TOPS:
+            p, piece = self.piece(arm, plan, k, p, 'over')
+            if piece['found']:
+                return p, {'piece': piece}
+        p, seen = self.board_over(arm, plan, k, p, which)
+        return p, dict(seen, piece=piece) if piece else seen
+
+    def board_over(self, arm, plan, k, p, which):
+        """At step k's hover, the board close by: (the step, planned again if the jaw was off; what was seen)."""
         square = p['from'] if which == 'pick' else p['to']
         board = p.get(f'board_{which}', plan['board'])
         tries = []
@@ -1964,8 +2074,9 @@ class NearLooks:
                 break
             new = dict(p)
             try:
-                new[which] = grip_again(arm, seen, self.pieces, occupied_at(plan['position'], plan['steps'], k),
-                                        p, which)
+                # Moved, not planned again: planned again from scratch over e4 (offline) the grip
+                # took another closing line, the wrist turning 4 rad over the board.
+                new[which] = aside(arm, p, which, -(h * seen.file_axis + r * seen.rank_axis) / 1000)
                 if which == 'place':
                     new['plane'] = (seen.centre_of(square), seen.up)
                 check_again(arm, seen, self.pieces, plan, k, new, which, p[which]['hover'])
@@ -1975,18 +2086,36 @@ class NearLooks:
                 break
             new[f'board_{which}'] = board = seen
             p = plan['steps'][k] = new
+            if p[which]['slant']:
+                say(f'    over where the camera sees {square} is out of reach: down to it a little sideways')
+                tries[-1]['slant'] = True
+                break
             arm.move(p[which]['hover'], speed=bus.SPEED / 2, label=f'over {square}, where the camera sees it')
         return p, {'tries': tries}
 
     def down(self, arm, plan, k, p, which):
         """
-        Down at the piece, before the jaw closes or opens: (the step, planned again if the jaw
-        was off; what was seen). The camera sees the square against the jaw where it is now
-        (the joints read). Where it lets go, off more than DOWN_KEEP, the grip point is moved
-        by as much (aside: nothing else about the grip changes), nudged, and looked at again.
+        Down at the piece, before the jaw closes or opens: (the step, moved if the jaw was off;
+        what was seen). Picking a piece with a round top, the piece itself (piece); otherwise,
+        and if its top is not found, the board (board_down).
         """
         if which == 'place' and p['to'] == cb.CAPTURED:
             return p, None
+        piece = None
+        if which == 'pick' and p['piece'].lower() in ROUND_TOPS:
+            p, piece = self.piece(arm, plan, k, p, 'down')
+            if piece['found']:
+                return p, {'piece': piece}
+        p, seen = self.board_down(arm, plan, k, p, which)
+        return p, dict(seen, piece=piece) if piece else seen
+
+    def board_down(self, arm, plan, k, p, which):
+        """
+        Down at the piece, the board close by: (the step, moved if the jaw was off; what was
+        seen). The camera sees the square against the jaw where it is now (the joints read).
+        Where it lets go, off more than DOWN_KEEP, the grip point is moved by as much (aside:
+        nothing else about the grip changes), nudged, and looked at again.
+        """
         square = p['from'] if which == 'pick' else p['to']
         board = p.get(f'board_{which}', plan['board'])
         tries, moves = [], DOWN_TRIES if which == 'place' else 0
@@ -2036,7 +2165,9 @@ class NearLooks:
 def aside(arm, p, which, shift):
     """
     Step p's pick or place with its grip point moved `shift` (m, base frame) and nothing else:
-    the jaw pointing as it was, solved from where it was. Raises kin.Unreachable.
+    the jaw pointing as it was, solved from where it was. Raises kin.Unreachable. If the pose
+    straight over the moved grip is out of reach, the old one is kept ('slant': the jaw goes
+    down to it a little sideways; the legs' check allows 10 mm).
     """
     old = p[which]
     arm.use_grip(grip_offset(p['sizes'], which == 'place'))
@@ -2050,8 +2181,8 @@ def aside(arm, p, which, shift):
     try:
         hover = arm.quick_solve(arm.tool_at(pinch) + (0.0, 0.0, rise), old['hover'], pointing, grip=False)
     except kin.Unreachable:
-        hover = old['hover']
-    return dict(old, pinch=pinch, hover=hover)
+        return dict(old, pinch=pinch, slant=True)
+    return dict(old, pinch=pinch, hover=hover, slant=False)
 
 
 def check_aside(arm, board, pieces, occupied, p, new, which):

@@ -585,6 +585,60 @@ def _result(board, dx, dy, turn, rms, contrast, found, keep, camera_in_base, k, 
             'offsets': offsets}
 
 
+#: A round piece top (a pawn's head) looked for this far from where it would be, standing mid-square:
+#: past the arm's own aim (7-11 mm, 2026-12-21) and a piece set down a little off, short of the
+#: next square's (25.4 mm away).
+HEAD_SEARCH = 0.016
+HEAD_SIZES = (0.7, 1.35)    # the circle's radius, of the head's own, as the camera would see it
+HEAD_CIRCLE = 0.8           # how round (HoughCircles' HOUGH_GRADIENT_ALT param2)
+
+
+def find_head(image, centre, radius, camera_in_base, k, d, search=HEAD_SEARCH):
+    """
+    A piece's round top, a ball of `radius` m, where `centre` (base frame) would be if the piece
+    stood mid-square. Returns {'centre': its centre (base frame, on the level of `centre`),
+    'circle': (x, y, r) pixels, 'off_mm': how far from `centre`} or raises NotFound.
+
+    In the picture the round outlines near there (the head, the collar under it, nearer the
+    board, smaller): the one whose size is nearest the head's, as far from the camera as
+    `centre` is, and whose middle, taken back to that level, is within `search`. A circle's
+    middle is a ball's to well under a millimetre this close.
+    """
+    grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    centre = np.asarray(centre, float)
+    near = float(np.linalg.norm(centre - camera_in_base[:3, 3]))
+    r_px = k[0, 0] * radius / near
+    turns = np.linspace(0, 2 * math.pi, 12, endpoint=False)
+    ring = centre + search * np.c_[np.cos(turns), np.sin(turns), np.zeros(12)]
+    px, front = to_pixels(np.vstack([centre, ring]), camera_in_base, k, d)
+    if not front.all():
+        raise NotFound('where the piece should be is behind the camera')
+    h, w = grey.shape[:2]
+    x0, y0 = np.floor(px.min(axis=0) - 1.5 * r_px).astype(int)
+    x1, y1 = np.ceil(px.max(axis=0) + 1.5 * r_px).astype(int)
+    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)
+    if x1 - x0 < 2 * r_px or y1 - y0 < 2 * r_px:
+        raise NotFound('where the piece should be is out of the picture')
+    roi = cv2.medianBlur(np.ascontiguousarray(grey[y0:y1, x0:x1]), 5)
+    circles = cv2.HoughCircles(roi, cv2.HOUGH_GRADIENT_ALT, dp=1.5, minDist=max(r_px * 0.5, 5),
+                               param1=150, param2=HEAD_CIRCLE, minRadius=int(HEAD_SIZES[0] * r_px),
+                               maxRadius=int(math.ceil(HEAD_SIZES[1] * r_px)))
+    best = None
+    for x, y, r in ([] if circles is None else circles[0]):
+        x, y = x + x0, y + y0
+        at = on_table([[x, y]], camera_in_base, k, d, centre[2])[0]
+        off = float(np.linalg.norm((at - centre)[:2]))
+        if off > search:
+            continue
+        if best is None or abs(r - r_px) < abs(best['circle'][2] - r_px):
+            best = {'centre': at, 'circle': (float(x), float(y), float(r)), 'off_mm': round(off * 1000, 1),
+                    'r_px_expected': round(float(r_px), 1)}
+    if best is None:
+        raise NotFound(f'no round top {radius * 2000:.0f} mm across within {search * 1000:.0f} mm of the '
+                       'square\'s middle (a piece there? the light?)')
+    return best
+
+
 def draw(image, found, camera_in_base, k, d, offsets=None):
     """The picture: the corners used (green circles), where the found board puts them (red)."""
     out = image.copy() if image.ndim == 3 else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
