@@ -675,6 +675,24 @@ class Plans(unittest.TestCase):
         with self.assertRaisesRegex(sb.PlanError, 'swing low over the board'):
             arm.turn_aside_leg(start, dict(start, shoulder_pan=1.2), board)
 
+    def test_a_fold_facing_the_board_turns_the_way_its_jaw_does_not_swing_over_it(self):
+        # The pan as the range test of 2026-12-22 13:34 kept it (-78.8..+78.7 before): turning
+        # left, a fold facing the test board meets that end at -73, nearer than +75 to the right,
+        # and was turned that way, its jaw swinging low over the board.
+        arm, board, n = self.arm, cm.board_at(BOARD_AT), 'shoulder_pan'
+        saved = arm.lower[n], arm.upper[n]
+
+        def restore():
+            arm.lower[n], arm.upper[n] = saved
+        self.addCleanup(restore)
+        arm.lower[n], arm.upper[n] = math.radians(-75.9), math.radians(78.5)
+        q0 = rest(pan=0.0)
+        with self.assertRaisesRegex(sb.PlanError, 'swing low over the board'):
+            arm.turn_aside_leg(q0, dict(q0, shoulder_pan=arm.lower[n] + 0.05), board)
+        pan, words = cm.turn_to_leave(arm, board, q0, extra=math.radians(10))
+        self.assertGreater(pan, 0.5, words)
+        arm.turn_aside_leg(q0, dict(q0, shoulder_pan=pan), board)
+
     def test_a_fold_facing_the_board_is_told_which_way_to_turn(self):
         arm, board = self.arm, cm.board_at(BOARD_AT)
         for start in (0.3, -0.3):
@@ -711,6 +729,16 @@ class CarryTurn(unittest.TestCase):
         self.said = quiet(self)
         self.arm = planner()
         self.pieces = cm.load_pieces()
+        # As the plans had it on 2026-12-22 before the range test re-measured the roll, whatever
+        # range map datasets/calibration names now.
+        n, arm = 'wrist_roll', self.arm
+        saved = arm.lower[n], arm.upper[n]
+        arm.lower[n], arm.upper[n] = (max(arm.urdf_lower[n], math.radians(cm.ROLL_SAFE_DEG[0])),
+                                      min(arm.urdf_upper[n], math.radians(cm.ROLL_SAFE_DEG[1])))
+
+        def restore():
+            arm.lower[n], arm.upper[n] = saved
+        self.addCleanup(restore)
 
     def look(self, move):
         (x, y), (fx, fy), fen, stopped = self.LOOKS[move]
@@ -756,13 +784,6 @@ class CarryTurn(unittest.TestCase):
 
     def test_plans_keep_the_wrist_to_the_roll_it_turns_now_unless_a_newer_range_map_measured_it(self):
         arm = self.arm
-        self.assertAlmostEqual(math.degrees(arm.upper['wrist_roll']), cm.ROLL_SAFE_DEG[1])
-        self.assertGreaterEqual(math.degrees(arm.lower['wrist_roll']), cm.ROLL_SAFE_DEG[0] - 1e-9)
-        self.assertEqual(arm.setup_limits['wrist_roll'][2], cm.ROLL_SAFE_SOURCE)
-        with self.assertRaises(cm.kin.Unreachable) as caught:
-            arm._check_margin(dict(rest(), wrist_roll=math.radians(184)))
-        self.assertIn('+184 deg, past the', str(caught.exception))
-        # Measured again since the wrist camera was fitted: what the range test found is kept to.
         saved = dict(arm.lower), dict(arm.upper), dict(arm.setup_limits)
 
         def restore():
@@ -770,22 +791,30 @@ class CarryTurn(unittest.TestCase):
         self.addCleanup(restore)
         capped = math.radians(cm.ROLL_SAFE_DEG[1])
         free_to_end = {'kind': 'free', 'rad': 4.35, 'note': 'end of range'}
+        # The range test of 2026-12-22 13:34, the camera's cable taped loose: held at +170.6 deg.
+        held = {'kind': 'cable', 'rad': 2.978, 'count': 3046, 'note': 'end of range'}
         for high, date, upper, source in (
-                ({'kind': 'cable', 'rad': 3.2}, '2026-12-23', 3.2 - sb.SETUP_MARGIN, 'range-test.yaml'),
+                (held, '2026-12-22', 2.978 - sb.SETUP_MARGIN, 'range-test.yaml'),
                 (free_to_end, '2026-12-23', arm.urdf_upper['wrist_roll'], None),
-                # Not measured since the wrist camera: an end kept from an older map, a sweep that
-                # went weak or met the servo's own limit, a map from before the camera.
-                ({'kind': 'cable', 'rad': 3.2, 'carried_from': 'range-old.yaml'}, '2026-12-23', capped,
-                 cm.ROLL_SAFE_SOURCE),
+                # Not measured since the wrist camera: no range map, one from before the camera,
+                # an end kept from an older map, a sweep that went weak or met the servo's own limit.
+                (None, None, capped, cm.ROLL_SAFE_SOURCE),
+                (free_to_end, '2026-12-10', capped, cm.ROLL_SAFE_SOURCE),
+                (dict(held, carried_from='range-old.yaml'), '2026-12-23', capped, cm.ROLL_SAFE_SOURCE),
                 ({'kind': 'weak', 'rad': 2.0}, '2026-12-23', capped, cm.ROLL_SAFE_SOURCE),
-                ({'kind': 'free', 'rad': 2.5, 'note': 'servo limit'}, '2026-12-23', capped, cm.ROLL_SAFE_SOURCE),
-                (free_to_end, '2026-12-10', capped, cm.ROLL_SAFE_SOURCE)):
+                ({'kind': 'free', 'rad': 2.5, 'note': 'servo limit'}, '2026-12-23', capped, cm.ROLL_SAFE_SOURCE)):
             arm.lower, arm.upper = dict(arm.urdf_lower), dict(arm.urdf_upper)
-            newer = {'date': date, 'found': {'wrist_roll': {'high': high}}}
-            with mock.patch.object(sb, 'latest_range_map', return_value=(pathlib.Path('range-test.yaml'), newer)):
-                narrowed = arm._apply_range_map()
+            found = ((None, None) if high is None else
+                     (pathlib.Path('range-test.yaml'), {'date': date, 'found': {'wrist_roll': {'high': high}}}))
+            with mock.patch.object(sb, 'latest_range_map', return_value=found):
+                arm.setup_limits = arm._apply_range_map()
             self.assertAlmostEqual(arm.upper['wrist_roll'], upper, msg=f'{high}, {date}')
-            self.assertEqual(narrowed.get('wrist_roll', (None, None, None))[2], source, f'{high}, {date}')
+            self.assertEqual(arm.setup_limits.get('wrist_roll', (None, None, None))[2], source, f'{high}, {date}')
+            if source == cm.ROLL_SAFE_SOURCE:
+                self.assertGreaterEqual(math.degrees(arm.lower['wrist_roll']), cm.ROLL_SAFE_DEG[0] - 1e-9)
+                with self.assertRaises(cm.kin.Unreachable) as caught:
+                    arm._check_margin(dict(rest(), wrist_roll=math.radians(184)))
+                self.assertIn('+184 deg, past the', str(caught.exception))
 
     def test_c7c6_and_d7d6_of_2026_12_22_carry_the_pawn_turning_the_wrist_under_a_quarter_turn(self):
         arm = self.arm

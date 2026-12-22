@@ -2554,7 +2554,12 @@ def turn_to_leave(arm, board, q0, extra=math.radians(15)):
     Where a folded arm the board is in the way of should be turned: (the
     pan that clears it with a margin, which way in words), or None when
     no turn of this fold does. The nearest pan out of the board's way,
-    then `extra` more, within the pan's range.
+    then `extra` more, within the pan's range, of the ways the jaw turns
+    there without swinging low over the board (turn_aside_leg). The
+    nearer way can be the one that swings it over: 2026-12-22 the range
+    test kept the pan 3 deg short of where it had (-75.9 deg), so a fold
+    facing the test board met that end turning left at -73, nearer than
+    +75 to the right, was turned left and refused.
     """
     here = q0['shoulder_pan']
     best = None
@@ -2570,6 +2575,10 @@ def turn_to_leave(arm, board, q0, extra=math.radians(15)):
                 continue
             aim = pan + sign * extra
             aim = min(max(aim, arm.lower['shoulder_pan'] + 0.05), arm.upper['shoulder_pan'] - 0.05)
+            try:
+                arm.turn_aside_leg(q0, dict(q0, shoulder_pan=aim), board)
+            except PlanError:
+                break              # farther that way the turn starts the same
             if best is None or abs(aim - here) < abs(best - here):
                 best = aim
             break
