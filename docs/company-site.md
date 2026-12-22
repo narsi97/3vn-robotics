@@ -1,0 +1,288 @@
+# The company site: brief
+
+The front page of 3VN Robotics as a company: three businesses, one look.
+Written 2026-12-22, the day the user decided that 3VN Robotics is
+becoming a company with three linked businesses. It replaces decision 1
+of [the front page brief](homepage.md) (the front page is for learners
+only, and business content stays off it).
+
+## Where it stands (2026-12-22)
+
+- **The front page is the course's.** `/robotics/` is `home_html` in
+  `scripts/build_site.py`: the h1 "The software that brings a robot to
+  life", one course card, the seasons, and "Built in the open". The
+  course page `/robotics/robotics-software-engineering/` holds the lab
+  and the real arm's dated status. Live build: `0d87a32`, deployed
+  2026-12-21.
+- **The business page is hidden.** `for-small-businesses.html` ("Is an
+  open arm right for your task?") is a reference page, noindex, linked
+  only from the reference.
+- **The chess player is not on main.** It is a local web app on branch
+  `chess/app` that drives the real SO-101. Every move it tries writes a
+  record, `datasets/trials/chess-*.yaml`. Another session is merging it
+  into main.
+- **There are two looks.** The site's colours are its own (`STYLE` and
+  `DARK` in `build_site.py`: paper by day, blueprint by night, with the
+  three strokes of the 3VN mark as accents). The chess app has its own
+  (teal on warm paper, light only). `3vn-design` has no robotics product.
+- **What the server allows.** The CSP (`docker/nginx/headers.conf`) has
+  `script-src 'self'`, `connect-src 'self'` and `form-action 'self'`.
+  So there are no inline scripts and no forms posting anywhere else.
+  Styles may be inline.
+
+## Decisions (decided by the user, 2026-12-22)
+
+All ten were recommended and agreed the same day; 10 was changed.
+
+| # | Decision | Decided |
+|---|---|---|
+| 1 | **The three doors** | **Learn / Robot apps / Solutions.** These are words a visitor already knows. "RaaS" and "marketplace" do not name a door. |
+| 2 | **Status** | **Every item carries a dated chip:** *Live*, *In trials* or *Planned* (and *Taking enquiries*, decision 10), each with its date. The chip shows a word and a shape (● ◐ ✉ ○), never colour alone (DESIGN.md rule 7). Live: the course (2026-11-15) and the browser lab (2026-12-01). In trials: the chess player on the real SO-101 (2026-12-21). Planned: remote robot sessions and a marketplace, medical-kit packing, workshops and beginner robots (all decided 2026-12-22), and Season 2 on the XLeRobot (decided 2026-12-07). |
+| 3 | **No "marketplace" yet** | The platform is called **Robot apps** until other people's robots or apps are on it. Its planned item reads "open to other people's robots and apps". |
+| 4 | **RaaS** | RaaS appears only on Solutions, as the way they are priced: **a pilot, then a monthly fee that keeps the robot running and improving.** No figure is shown until one is set. |
+| 5 | **The address** | **It stays `3vnsystems.com/robotics/`.** It gains `learn/`, `apps/` and `solutions/`. The course and the lab keep their URLs. |
+| 6 | **Contact** | **By email only:** a `mailto:` link to 3vnsystems@gmail.com, the address the business page already gives. A static site with `form-action 'self'` has no form to offer. |
+| 7 | **The look** | **One `robotics` product in `3vn-design`.** It has *Paper* (light, the default) and *Blueprint* (dark), taken from the site's own palette and checked by the contrast gate. Its accent is the 3VN mark's blue, already on every page of the site. The chess app moves from teal to it when it loads the shell. |
+| 8 | **The hero line** | **It keeps "The software that brings a robot to life"** (the user's phrase, and on the link preview). A new lede names the three ways in. |
+| 9 | **Chess facts before the chess PR** | **The counted figures, confirmed:** the counts from the 35 records on `chess/app` (below). Once those records are on main, the build counts them itself. |
+| 10 | **Solutions' own chip** | ~~Planned~~ **Taking enquiries, 2026-12-22**: a fourth chip word, true because the email address works. No customer task has been run, and each of the four steps shows what already exists for it. |
+
+## The sitemap
+
+```
+3vnsystems.com/robotics/
+├── index.html                       the company front page (new)          listed
+├── learn/index.html                 courses, seasons, built in the open   listed
+│                                    (today's front page, moved)
+├── apps/index.html                  the chess player and what is planned  listed
+├── solutions/index.html             assess, simulate, trial, run          listed
+├── robotics-software-engineering/   the course and its lab (unchanged)    listed
+│   ├── index.html                   the course, the lab, the real arm
+│   └── lab.html                     the full lab
+├── reference.html, <doc>.html       the reference (unchanged)             noindex
+├── for-small-businesses.html        the full guide Solutions links to     noindex
+├── privacy.html                                                           noindex
+└── shell.css                        the shared stylesheet (new)
+```
+
+**Every page gets the same header and footer.**
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│ ◆ 3VN Robotics    Learn · Robot apps · Solutions · Lab   ◐ · Sign in│
+└─────────────────────────────────────────────────────────────────────┘
+  ...
+  ◆ Part of 3VN Systems · Open source (GitHub, Apache 2.0) · Privacy ·
+    Contact                                   v0.x · <commit> · built <date>
+```
+
+- The tab for the page's own door is marked: lessons, the course and the
+  reference are under **Learn**, and the lab is under **Lab**.
+- **Reference leaves the header.** It is one click away in the course
+  map, on Learn and on the course page. **Learn** remembers the page last
+  read in that half (`nav.js`, as the Course tab does today).
+- The "preview" badge goes. The chips now say what is live and what is
+  not, and the course still says it is unfinished.
+- On a phone the doors take a second row, as the tabs do today.
+
+## The front page, `/robotics/`
+
+At the site's reading width (880 px). On a phone everything stacks.
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│ 1 HERO                                                              │
+│   3VN ROBOTICS                                                      │
+│   The software that brings a robot to life          ┌─────────────┐ │
+│   We teach it, run it as robot apps, and build it   │ the SO-101  │ │
+│   for your task, on open robots and in the open.    │ drawing, or │ │
+│   [ Try the arm in your browser → ]  Tell us your   │ the photo / │ │
+│   task                                              │ clip later  │ │
+│                                                     └─────────────┘ │
+├─────────────────────────────────────────────────────────────────────┤
+│ 2 THREE DOORS                                                       │
+│ ┌ LEARN ──────────────┐ ┌ ROBOT APPS ─────────┐ ┌ SOLUTIONS ──────┐ │
+│ │ ● Live  2026-11-15  │ │ ◐ In trials 2026-12-21│ │ ✉ Taking        │ │
+│ │                     │ │                       │ │ enquiries 12-22 │ │
+│ │ Courses on open     │ │ Skills a robot runs.  │ │ Your task, done │ │
+│ │ robots. Robotics    │ │ The chess player:     │ │ with an open    │ │
+│ │ Software Engineering│ │ [counted moves, if    │ │ arm: assess,    │ │
+│ │ 50 lessons, 6       │ │  confirmed]           │ │ simulate, trial,│ │
+│ │ stages, ~37½ h; the │ │                       │ │ run. A pilot,   │ │
+│ │ lab: 166 tasks      │ │                       │ │ then monthly.   │ │
+│ │ ○ Workshops ○ S2    │ │ ○ Medical kits ○ Remote│ │                 │ │
+│ │ Learn →             │ │ Robot apps →          │ │ Solutions →     │ │
+│ └─────────────────────┘ └───────────────────────┘ └─────────────────┘ │
+├─────────────────────────────────────────────────────────────────────┤
+│ 3 ONE LOOP (inline SVG, labels as text)                             │
+│                    the open code and the arm                        │
+│        LEARN ── apps reuse what the course builds ──▶ ROBOT APPS    │
+│          ▲  students learn on the open projects           │         │
+│          │                                                 ▼         │
+│          └── customers' tasks come back ◀────────── SOLUTIONS       │
+│              as new apps and lessons          take them to customers│
+├─────────────────────────────────────────────────────────────────────┤
+│ 4 PROOF                                                             │
+│   [chess clip, when there is one]                                   │
+│   ✓ / ✗ dated lines: the chess player's trials, then ARM_STATUS     │
+│   The code (Apache 2.0) · The roadmap · The reference               │
+├─────────────────────────────────────────────────────────────────────┤
+│ 5 CONTACT                                                           │
+│   Tell us about your task: 3vnsystems@gmail.com                     │
+│   what it picks up · where it goes · how many · what a miss costs · │
+│   who works near it.  We reply by email; the answer may be "not yet"│
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+- **The doors are the page.** Each is a card: its chip, one sentence,
+  its counted facts, what is planned (each with its own chip), and the
+  way in.
+- **The loop** is a small inline SVG coloured by the stylesheet. Every
+  arrow carries its words as text, so it reads without colour and to a
+  screen reader (a `<title>` and the same sentences as a list).
+- **Pictures are optional.** These slots show what is there and
+  nothing of what is not. Without a file the hero keeps the SO-101's
+  line drawing (marked FIG. 1, which no one takes for a photo), and the
+  proof is the dated list alone, with no empty frame.
+  - `course/media/home/arm-bench.webp`: a photo of the arm, 4:3,
+    ≤ 200 KB. It takes the hero's place and becomes the link preview.
+  - `course/media/home/chess-move.mp4`: 10–20 s of the arm making a
+    move, muted, ≤ 2 MB. It sits in the proof and on Robot apps, with
+    the photo as its poster.
+  - `course/media/home/arm-moving.mp4` stays the course page's clip.
+- **The link preview** (`link-preview.png`) keeps its h1. Its second
+  line moves from courses to the three ways in. It is redrawn the same
+  way: the mark card, 1200 x 630.
+
+## Learn, `/robotics/learn/`
+
+Today's front page, moved as it is: the course card, "One course, grown
+in seasons" and "Built in the open". Its hero says what Learn is:
+courses on open robots, starting in the browser. It also gains:
+
+- **Planned:** workshops (2026-12-22), beginner robots for children
+  (2026-12-22), and courses on robots built here (2026-12-22). Each is a
+  line with its chip. None is described beyond what has been decided.
+- Season 2 keeps its card in the seasons, now with a chip.
+
+## Robot apps, `/robotics/apps/`
+
+- **The chess player (In trials, 2026-12-21).** The SO-101 plays chess
+  on a real board. It finds the board with its wrist camera, plans each
+  move and carries the piece, and it writes down every try. Its facts
+  are counted (below). It runs on a laptop beside the arm. It is not
+  online, and the page says so. There is a slot for the clip.
+- **Planned (2026-12-22):** medical-kit packing; remote robot sessions
+  (connect to a real arm from the browser); and a platform open to
+  other people's robots and apps.
+- **How an app is made:** from what the course builds. The chess player
+  is built on the course's own servo-bus code, kinematics, pick and place
+  and wrist camera (`chess_mover.py` imports them). Every app keeps a
+  record of each try.
+
+## Solutions, `/robotics/solutions/`
+
+This page grows out of the business page. It keeps the honest answers
+and links the full guide for the detail.
+
+1. **Assess:** yes, not yet or no, for your task. The guide exists:
+   *Is an open arm right for your task?*
+2. **Simulate:** your task, on the arm in the browser first. The lab is
+   kinematic (no physics), and the page says so.
+3. **Trial:** a measured run on your own parts, every try recorded the
+   way the chess player records its own.
+4. **Run:** a pilot, then a monthly fee that keeps the robot running and
+   improving. This is RaaS, and it is planned.
+
+Then what the arm cannot do (from the guide: hobby servos, no payload or
+repeatability measured yet), safety ("software limits are not a safety
+system"), and contact.
+
+## Every claim, and where it comes from
+
+| Page | Claim | Source |
+|---|---|---|
+| Front, Learn | The course: *Live, since 2026-11-15* | `docs/course-site.md`: "Public since 2026-11-15" |
+| Front, Learn | 50 lessons in 6 stages, about 37½ hours, 44 written | Counted at build from `course/*.yaml` (`coverage()`; `make course-check` prints it) |
+| Front, Learn | Free for now | `course/*.yaml`: every stage is `price: free` |
+| Front, Learn | The lab: *Live, since 2026-12-01* | 3vn-infra Course site run, 2026-12-01 19:43 UTC: `073f346`, the first deployed build with `build_lab.py` (merged 2026-11-29, `d4eb9f9`) |
+| Front, Learn | The lab: 166 tasks in 50 lessons | Counted at build (`build_lab.lab_lessons`) |
+| Front, apps | The chess player: *In trials, since 2026-12-21* | The first record, `datasets/trials/chess-2026-12-21_130539.yaml` (on `chess/app`) |
+| Front, apps | **Confirmed 2026-12-22:** 13 of 35 moves done on the real arm, 2026-12-21 to 2026-12-22, median 89 s per move done | Counted from the 35 records on `chess/app` (13:05 on 12-21 to 11:49 on 12-22). The other 22 were stopped by the arm's own checks or by a person. Once the records are on main, `build_site.py` counts them at build time. |
+| All | Planned items and their dates | The user's decisions of 2026-12-22 (`company-three-businesses`); Season 2 from `course/seasons-plan.md` (2026-12-07) |
+| Front, proof | The real arm's dated lines | `ARM_STATUS` in `build_site.py`, as today |
+| Footer, proof | Open source, Apache 2.0 | `LICENSE`; `REPO_URL` |
+| Solutions | The arm: about US$130–140 in parts | `course/course.yaml` |
+| Solutions | What it cannot do, and safety | `docs/for-small-businesses.md`, `docs/safety.md` |
+| Solutions | A pilot, then a monthly fee | Decision 4. No figure. |
+
+Nothing on these pages says the course builds a robot "from scratch".
+The SO-101's body, CAD and URDF are borrowed, and the course builds the
+software. No robot is listed until it runs here: there is no AR4.
+
+## One look
+
+- **Tokens:** `3vn-design/tokens/products/robotics.mjs` holds Paper and
+  Blueprint. It fills every house role, plus the site's own: `kicker`
+  (eyebrows, numbers, terms: the mark's violet), `story` (the real
+  arm's findings: its teal), `term`/`termText` (code, dark in both),
+  the four topic families, and the chips (`live`, `trials`, `planned`,
+  each with a wash). The gate holds each family and chip at 4.5:1.
+- **Vendored, not linked.** `npm run vendor -- robotics
+  <this repo>/scripts/vendor/3vn-design/tokens.css` copies the built
+  file here, with the commit it came from. The site builds in Docker
+  from this repo alone, as the other products do (3vn-design's README,
+  "Distributing it").
+- **One shared stylesheet.** `make site` writes `shell.css`: the tokens,
+  the header, the footer and the chips, nothing that styles a bare
+  element. Every page links it. The chess app can load the same file
+  (with `data-look` on `<html>`) without a clash. The course's own rules
+  stay inline, and they read the tokens through the site's short names
+  (`--ink: var(--3vn-text)` and so on), so the lab, which reads
+  `--bg` and `--accent`, keeps working.
+- **The theme switch** sets `data-look` (light, dark, or none for Auto),
+  which is what `tokens.css` answers to.
+- **New parts follow the house rules.** Chips are words and shapes
+  (rule 7), the doors are cards with no rules between rows (rule 33),
+  and one accent button per screen (rule 9). The course pages keep
+  their current layout.
+
+## Built (2026-12-22)
+
+- **The pages.** `company_html` (the front page), `learn_html`,
+  `apps_html` and `solutions_html` in `scripts/build_site.py`. What each
+  door offers, and its state and date, is `OFFERS`; a chip is `chip()`.
+  The chess figures are `chess_facts()`: counted from
+  `datasets/trials/chess-*.yaml` when they are in the checkout, else
+  `CHESS_CONFIRMED` (decision 9). The site image copies
+  `datasets/trials/` (`Dockerfile.site`), so once the chess records are
+  on main the deployed site counts them too.
+- **The shell.** `shell.css` = the vendored tokens + `SHELL_CSS`
+  (header, footer, chips, every rule scoped). `PAGE` links it with a
+  content hash, so a cached copy is never stale. The doors are
+  `doors_html`; `nav.js` makes Learn remember.
+- **Rule 33 reached two old parts.** The dated lists (`ul.arm-status`,
+  also on the course page) are tinted rows now, not rows between rules.
+  The build guide's *on hold* box moved onto the warning tokens: its
+  old amber was below 3:1 on Paper.
+- **The link preview** keeps its h1; its second line is now "Courses,
+  robot apps and solutions, on open robots."
+- **Checks.** `scripts/test_company.py` (chips, offers, chess counts,
+  the shell's scoping, every token named is defined) and
+  `scripts/test_topics.py` (the families, read from the vendored
+  tokens), both in `make course-check`.
+- **Not done here:** the photo and the chess clip (only the user can
+  shoot them; the pages look right without them), the chess app
+  loading `shell.css`, and the 3vnsystems-homepage sitemap, which lists
+  only the course.
+
+## Done means
+
+- The user has agreed this brief.
+- `make site` and `make course-check` pass, and the contrast gate in
+  3vn-design passes with the robotics product.
+- Screenshots at 390 and 1280 px, light and dark, of the four new pages
+  and a lesson, in the PRs.
+- The page answers in five seconds: what 3VN Robotics is, what is live,
+  and where to click.
+- Nothing is pushed or deployed without the user's yes.

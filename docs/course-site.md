@@ -100,9 +100,16 @@ errors.
 
 ## One site, one course, one robot
 
-The site is **3VN Robotics**. Its front page, `site/index.html`, lists
-the courses it offers: one for now, *Robotics Software Engineering*,
-taught on the SO-101. The course lives in its own folder,
+The site is **3VN Robotics**. Its front page, `site/index.html`, is
+the company's (docs/company-site.md, 2026-12-22): three doors, each
+with its own page a level down. **Learn** (`site/learn/`) lists the
+courses: one for now, *Robotics Software Engineering*, taught on the
+SO-101. **Robot apps** (`site/apps/`) is the skills a real robot runs,
+the chess player first. **Solutions** (`site/solutions/`) is a
+customer's task, in four steps. What each offers, and in what state
+(Live, In trials, Taking enquiries, Planned, each with its date), is
+`OFFERS` in `build_site.py`, which the front page and the doors' pages
+read. The course lives in its own folder,
 `site/robotics-software-engineering/`, topic pages included, so a
 second course would be a second folder rather than a rewrite. The
 project's documentation sits at the top level beside the front page,
@@ -166,11 +173,14 @@ they stay findable without reading as part of the course.
 
 ## Finding your way around
 
-The site is two things, and the header names them: **Course**, which
-you follow in order, and **Reference**, which you look things up in.
-Between them is **Lab**, one page rather than a half: the course's robot,
-to drive in the browser (below).
-Every page sits in a frame of three columns:
+Every page wears the same header and footer: `PAGE` in the
+generator, styled by `shell.css` (below). The header names the three
+doors and the lab: **Learn** (the courses, their lessons and the
+reference, which you look things up in), **Robot apps**, **Solutions**,
+and **Lab**, one page: the course's robot, to drive in the browser
+(below). The door a page is under is marked. The footer says whose it
+is (3VN Systems), that it is open source, and links privacy and the
+contact address. The course's pages sit in a frame of three columns:
 
 - **A map down the left.** On a course page it is the course: every
   stage folds, the stage this page belongs to is open, and this page is
@@ -196,10 +206,11 @@ checkbox and its label, so that is what the button is: the checkbox is
 visually hidden but focusable, and the label shows its focus ring.
 
 **The header never moves.** It is the same width on every page, and
-every control in it (tabs, theme, Menu) is `--control` tall, so moving
+every control in it (doors, theme, Menu) is `--control` tall, so moving
 between pages changes nothing above the page. Below 900 px it is two
-fixed rows: brand, theme and Menu, then the tabs. To fit the theme switch, the `preview` badge goes below
-460 px and Menu becomes its icon alone below 400 px.
+fixed rows: brand, theme and Menu, then the doors. Menu becomes its
+icon alone below 400 px. The `preview` badge went on 2026-12-22: the
+status chips now say what is live and what is not.
 
 **The theme switch.** Auto, Light and Dark, at the right of the header.
 Auto follows the reader's system setting; Light and Dark override it on
@@ -211,17 +222,17 @@ The switch only shows where that script ran: without it nothing could
 carry the choice to the next page, so the system setting decides, as
 before.
 
-**The tabs remember.** Leave a lesson for the reference and come back
-by the Course tab, and you land on that lesson, where you stopped
-reading; the same the other way. The open tab still goes to its half's
+**Learn remembers.** Leave a lesson for Robot apps, Solutions or the
+lab and come back by Learn, and you land on that lesson, where you
+stopped reading. On a page under Learn, Learn still goes to its own
 front page. That needs memory, so it is a script,
 `nav.js` (`NAV_JS` in the generator), and `sessionStorage`, so it lasts
 as long as the browser tab. Because the header does not follow the
-page, a reader scrolls back up to reach the tabs, so where the page is
+page, a reader scrolls back up to reach the doors, so where the page is
 when it is left means nothing: what is kept is where the reader last
 stopped scrolling, anywhere below the top 300 px. Back, forward and
 reload keep the spot; any other way into a page starts at its top.
-Without the script, the tabs are plain links to each half's front page.
+Without the script, every door is a plain link to its front page.
 
 Tiers are **shown, not enforced**. The lock badge and the price are
 visible; nothing checks them. There are no accounts and no payment, so
@@ -241,13 +252,15 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   public, and it may live at a bare domain tomorrow. Per
   `projects-for-businesses/README.md`, each move is meant to be a config
   change rather than a rewrite, so nothing may hardcode the prefix. The
-  one exception is what has to be a whole address: the front page's link
-  preview (`og:url`, `og:image`) and its canonical address, all from
-  `SITE_URL` in `build_site.py`, which a move changes.
+  one exception is what has to be a whole address: the listed company
+  pages' link previews (`og:url`, `og:image`) and canonical addresses,
+  all from `SITE_URL` in `build_site.py`, which a move changes. The
+  doors' folders, like `tags/`, redirect relatively when asked for
+  without their slash (`default.conf`), so the prefix survives.
 - **Nothing needs JavaScript, except the lab.** The enforced CSP is
   `script-src 'self'` with no `'unsafe-inline'`, so an inline `<script>`
   would be blocked, and a file served beside the pages is not. `nav.js`
-  and `theme.js` only make the tabs remember and the theme switch work
+  and `theme.js` only make Learn remember and the theme switch work
   (above); everything else is links, `<details>` and one checkbox, and
   works with them blocked. The lab cannot draw a robot without a
   script, so it is the one page that needs one: an ES module and
@@ -257,16 +270,30 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   tasks are written out. Styles are inline because `style-src` does permit
   `'unsafe-inline'`. The server sends `nosniff`, so the files must keep
   arriving as JavaScript: nginx's own MIME types do that.
-- **Two themes.** Paper by day and blueprint by night, following the
-  reader's system setting through `prefers-color-scheme` unless they
-  pick one with the switch (above). Blueprint's colours are written
-  once (`DARK`) and used for both. The accents are the three strokes of the
-  3VN mark. Headings use the system's serif and code its monospace, so
-  no font is downloaded. The robot's drawing (`ROBOT_ART`) is inline SVG
+- **Two looks, from the house tokens.** Paper by day and Blueprint by
+  night, following the reader's system setting through
+  `prefers-color-scheme` unless they pick one with the switch (above),
+  which sets `data-look` on `<html>`. Every colour is 3vn-design's
+  `robotics` product (2026-12-22), vendored as
+  `scripts/vendor/3vn-design/tokens.css` with the commit it came from.
+  `make site` writes `shell.css`: those tokens, then the shell (the
+  header, the footer and the status chips, every rule scoped to its own
+  class, so the chess app can load the same file). Every page links
+  it. The course's own rules stay inline and read the tokens through
+  short names (`--ink: var(--3vn-text)` and so on), so the lab, which
+  reads `--bg` and `--accent`, did not change. To change a colour,
+  change `tokens/products/robotics.mjs` in 3vn-design, where its
+  contrast gate measures it, then
+  `npm run vendor -- robotics <this repo>/scripts/vendor/3vn-design/tokens.css`.
+  `scripts/test_company.py` fails a token the site names that the
+  vendored file does not define. The accents are the three strokes of
+  the 3VN mark. Headings use the system's serif and code its monospace,
+  so no font is downloaded. The robot's drawing (`ROBOT_ART`) is inline SVG
   coloured by the stylesheet, so it follows the theme; a robot without
   one gets no picture.
-- **Listed, or noindex.** The front page, the course and its lab are
-  listed: open to search engines. Every other page (the reference, the
+- **Listed, or noindex.** The front page, Learn, Robot apps,
+  Solutions, the course and its lab are listed: open to search
+  engines. Every other page (the reference, the
   page for businesses, privacy, the old addresses that redirect) says
   `noindex` twice: in its `<meta>` (a page's `listed` in
   `build_site.py`) and in an `X-Robots-Tag` header (a map on the path in
@@ -277,7 +304,8 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   (3vnsystems-homepage), not this site's.
 
 **Public since 2026-11-15. Decided 2026-12-17: the front page, the
-course and the lab may be indexed** (docs/homepage.md). The site's own
+course and the lab may be indexed** (docs/homepage.md), **and on
+2026-12-22 Learn, Robot apps and Solutions** (docs/company-site.md). The site's own
 pages and headers say so from that build on. The shared Caddy in
 3vn-infra still adds `X-Robots-Tag: noindex` to everything under
 `/robotics/`, so until that header goes there too, search engines see
@@ -880,7 +908,9 @@ get none and look as they always did.
 
 A family overrides `--accent` and `--violet` (links, markers, numbers,
 terms) in both themes, so the page is still this site in another colour.
-The values are `FAMILY_LIGHT` and `FAMILY_DARK` in `scripts/build_site.py`.
-`scripts/test_topics.py` parses them and fails any below 4.5:1 against
-`--bg`, `--panel` and `--sunken`, in light and dark. `make course-check`
+The values are the tokens' `family<Name>` roles (3vn-design's robotics
+product), whose gate holds each at 4.5:1 on the page, a card and the
+sunken well. `scripts/test_topics.py` measures the vendored copy again
+and fails any below 4.5:1 against `--bg`, `--panel` and `--sunken`, in
+light and dark. `make course-check`
 refuses a topic with no family, or one that is not defined.

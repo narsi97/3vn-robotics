@@ -4,6 +4,12 @@ The front page of Robotics Software Engineering, the course: who it is
 for, what it says, and what it is built from. Written 2026-12-17 (Day 1
 of the week of 2026-12-18), built on Day 2, polished and shipped on Day 3.
 
+> **Moved on 2026-12-22.** 3VN Robotics became a company with three
+> businesses, and its front page shows all three ([the company site
+> brief](company-site.md)). Decision 1 below (learners only) is
+> replaced. This page's front page now lives at `learn/` (`learn_html`),
+> as it was.
+
 ## Where it stood
 
 - **The front page was the course's card.** `site/index.html` is
