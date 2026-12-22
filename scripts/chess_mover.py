@@ -1116,6 +1116,21 @@ def check_step(arm, board, pieces, occupied, p, here, tuck):
     at_b = others + (board_block(board, pieces) if p['to'] == cb.CAPTURED else [])
     open_a, open_b = (p['pick']['jaw'], None), (p['place']['jaw'], None)
     held = (p['held_jaw'], p['sizes'])
+    # Over the piece, before the jaws go down round it and once they have let go of it, they clear
+    # its top: the ways there and on pass over it, not by its head (the legs straight down and up
+    # leave it out). 2026-12-22 e8d8 (11:49): lifted 30 mm off the king, gripped 18 mm up and 45
+    # tall, the open jaws were still by its head, 0.5 mm over its top, and the way back to the
+    # upright rest was refused. Short, plan_steps lifts it higher.
+    for which, square in (('pick', a), ('place', p['to'])):
+        if square == cb.CAPTURED:
+            continue
+        gaps = arm.clearance(p[which]['hover'], p[which]['jaw'], over_board,
+                             obstacles(board, pieces, {square: p['piece']}))
+        gap = min(g for g, w in gaps if w != 'the board')
+        if gap < CLEAR_MIN:
+            raise PlanError(f'over {square}: the open jaws {gap * 1000:.1f} mm from the top of the '
+                            f'{cb.NAMES[p["piece"].lower()]} they '
+                            + ('go down round' if which == 'pick' else 'let go of'))
     legs = [(f'-> over {a}', here, p['pick']['hover'], 'transit', open_a, over_board),
             (f'over {a} -> down', p['pick']['hover'], p['pick']['pinch'], 'vertical', open_a, over_board),
             (f'{a} -> up', p['pick']['pinch'], p['pick']['hover'], 'vertical', held, over_board),
