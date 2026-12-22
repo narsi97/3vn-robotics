@@ -1,0 +1,262 @@
+date: '2026-12-22'
+provenance: measured
+method: 'scripts/arm_range.py: each joint driven slowly at reduced torque toward each
+  end of its software range; a stop is where it fell behind, confirmed by a push at
+  full torque harder than the test''s own'
+calibration: datasets/calibration/so101-follower-2026-12-08.yaml
+zeros:
+  shoulder_pan:
+  - 2032
+  - 1
+  shoulder_lift:
+  - 2088
+  - 1
+  elbow_flex:
+  - 2037
+  - 1
+  wrist_flex:
+  - 2061
+  - 1
+  wrist_roll:
+  - 1105
+  - 1
+  gripper:
+  - 2046
+  - 1
+servo_limits:
+  shoulder_pan:
+  - 761
+  - 3472
+  shoulder_lift:
+  - 862
+  - 3246
+  elbow_flex:
+  - 915
+  - 3159
+  wrist_flex:
+  - 881
+  - 3162
+  wrist_roll:
+  - 0
+  - 4095
+  gripper:
+  - 1912
+  - 3204
+software_range_rad:
+  gripper:
+  - -0.1245
+  - 1.6953
+  shoulder_pan:
+  - -1.8699
+  - 1.8699
+  wrist_roll:
+  - -1.645
+  - 4.3133
+  wrist_flex:
+  - -1.6081
+  - 1.6081
+  elbow_flex:
+  - -1.64
+  - 1.64
+  shoulder_lift:
+  - -1.6953
+  - 1.6953
+found:
+  gripper:
+    low:
+      kind: stop
+      rad: -0.0061
+      count: 2042
+      target_rad: -0.1979
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.0
+      note: end of range
+      lowest_supply_v: 5.1
+      lowest_supply_servo: gripper
+    high:
+      kind: free
+      rad: 1.7549
+      count: 3190
+      target_rad: 1.7687
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 4.6
+      lowest_supply_servo: gripper
+  shoulder_pan:
+    low:
+      kind: stop
+      rad: -1.4251
+      count: 1103
+      target_rad: -1.942
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 4.1
+      lowest_supply_servo: wrist_roll
+    high:
+      kind: stop
+      rad: 1.4696
+      count: 2990
+      target_rad: 1.9499
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 4.6
+      lowest_supply_servo: wrist_roll
+  wrist_roll:
+    low:
+      kind: free
+      rad: -1.6674
+      count: 18
+      target_rad: -1.6874
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 3.9
+      lowest_supply_servo: gripper
+    high:
+      kind: cable
+      rad: 2.9775
+      count: 3046
+      target_rad: 4.3933
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 4.7
+      lowest_supply_servo: wrist_roll
+  wrist_flex:
+    low:
+      kind: stop
+      rad: -1.603
+      count: 1016
+      target_rad: -1.6881
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 3.9
+      lowest_supply_servo: gripper
+    high:
+      kind: free
+      rad: 1.6674
+      count: 3148
+      target_rad: 1.6812
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 4.6
+      lowest_supply_servo: wrist_roll
+  elbow_flex:
+    low:
+      kind: free
+      rad: -1.7119
+      count: 921
+      target_rad: -1.7135
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 4.6
+      lowest_supply_servo: gripper
+    high:
+      kind: stop
+      rad: 1.5923
+      count: 3075
+      target_rad: 1.7135
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 0.2
+        wrist_flex: 0.0
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 5.0
+      lowest_supply_servo: wrist_roll
+  shoulder_lift:
+    low:
+      kind: free
+      rad: -1.7702
+      count: 934
+      target_rad: -1.7753
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 1.05
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: end of range
+      lowest_supply_v: 5.2
+      lowest_supply_servo: wrist_flex
+    high:
+      kind: table
+      rad: -1.3192
+      count: 1228
+      target_rad: -1.31
+      from_pose:
+        shoulder_pan: -0.046
+        shoulder_lift: -1.69
+        elbow_flex: 1.05
+        wrist_flex: 1.56
+        wrist_roll: 2.636
+        gripper: 0.044
+      note: 'cut short: a joint 59 mm over the table'
+      lowest_supply_v: 4.0
+      lowest_supply_servo: gripper
+problems:
+- 'shoulder_pan low: it stops at -1.425 rad, inside the -1.87..+1.87 the software
+  may use'
+- 'shoulder_pan high: it stops at +1.470 rad, inside the -1.87..+1.87 the software
+  may use'
+- 'wrist_roll high: the cable holds it at +2.978 rad, inside the -1.65..+4.31 the
+  software may use'
+- 'wrist_flex low: it stops at -1.603 rad, inside the -1.61..+1.61 the software may
+  use'
+- 'elbow_flex high: it stops at +1.592 rad, inside the -1.64..+1.64 the software may
+  use'
+untested: []
