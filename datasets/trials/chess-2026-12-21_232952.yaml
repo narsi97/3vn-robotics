@@ -1,0 +1,96 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move d7d6)
+date: '2026-12-21'
+started: '2026-12-21T23:29:52'
+provenance: measured
+board: chess-board-2026-12-21_153951.yaml
+move: d7d6
+position_before: 4k3/pppppppp/8/8/4P3/8/PPPP1PPP/4K3
+outcome: stopped by the person at the arm
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+plan:
+- piece: pawn
+  from: d7
+  to: d6
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: along the file toward 8
+  clear_mm: 12.6
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.0366
+      shoulder_lift: -0.0154
+      elbow_flex: -0.0192
+      wrist_flex: 1.6054
+      wrist_roll: -0.023
+    pick:
+      shoulder_pan: -0.0366
+      shoulder_lift: -0.0055
+      elbow_flex: 0.1914
+      wrist_flex: 1.3849
+      wrist_roll: -0.0221
+    over_to:
+      shoulder_pan: -0.0141
+      shoulder_lift: -0.0342
+      elbow_flex: 0.0097
+      wrist_flex: 1.4207
+      wrist_roll: -1.5331
+    place:
+      shoulder_pan: -0.0141
+      shoulder_lift: -0.0203
+      elbow_flex: 0.2156
+      wrist_flex: 1.201
+      wrist_roll: -1.5127
+board_seen:
+  how: 22 corners the pieces left in view
+  first_look: false
+  corners: 22
+  rms_mm: 0.75
+  moved_mm: 13.0
+  since_measured_mm: 23.2
+  picture: datasets/chess/look-move-2026-12-21_232956/seen.png
+plan_after_look:
+- piece: pawn
+  from: d7
+  to: d6
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: along the file toward 8
+  clear_mm: 12.6
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.0069
+      shoulder_lift: -0.0189
+      elbow_flex: -0.015
+      wrist_flex: 1.6047
+      wrist_roll: -0.0366
+    pick:
+      shoulder_pan: -0.0069
+      shoulder_lift: -0.0089
+      elbow_flex: 0.1955
+      wrist_flex: 1.3842
+      wrist_roll: -0.0355
+    over_to:
+      shoulder_pan: 0.0172
+      shoulder_lift: -0.0382
+      elbow_flex: 0.0145
+      wrist_flex: 1.42
+      wrist_roll: -1.5419
+    place:
+      shoulder_pan: 0.0172
+      shoulder_lift: -0.0242
+      elbow_flex: 0.2203
+      wrist_flex: 1.2002
+      wrist_roll: -1.5211
+stopped_after_s: 59.0
+steps:
+- piece: pawn
+  from: d7
+  to: d6
+ended: '2026-12-21T23:31:15'
