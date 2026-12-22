@@ -64,11 +64,15 @@ class Sweep(unittest.TestCase):
         # Full torque back on every joint, the jaw at its 50%.
         for i, s in r.bus.servos.items():
             self.assertEqual(s.limit, 500 if i == 6 else 1000, f'servo {i}')
-        # Every goal sent kept the whole arm off the table and near the base.
+        # Every goal sent kept the whole arm near the base, and no nearer the
+        # table than the folded rest it set out from: with the wrist camera
+        # mount on, the rest has its jaw 14 mm up (2026-12-17).
         arm = r.arm
-        for _, goal in r.bus.goals:      # 4 cm: the folded rest itself has a joint 5 cm up
+        floor = ar.lowest(arm, ar.bus.FOLDED) - 0.001
+        self.assertGreater(floor, 0.0)
+        for _, goal in r.bus.goals:
             q = {n: arm.to_rad(n, goal[arm.cal[n]['id']]) for n in arm.names}
-            self.assertGreater(min(p[2] for p in ar.points(arm, q)), 0.04)
+            self.assertGreater(min(p[2] for p in ar.points(arm, q)), floor)
             self.assertLessEqual(max(arm.reach_of(p) for p in ar.points(arm, q)), ar.REACH_MAX)
         # Ends above the rest, holding.
         for n in arm.arm_joints:
@@ -352,9 +356,20 @@ class MapSanity(unittest.TestCase):
 
     def test_a_stop_that_leaves_out_the_rest_is_warned_of(self):
         r = rig(self)
-        arm = self.arm_with(r, {'wrist_flex': {'high': {'kind': 'stop', 'rad': 1.595}}})
-        self.assertIn('wrist_flex', arm.setup_limits)
+        # A stop short of where the arm rests: the map and the rest disagree.
+        arm = self.arm_with(r, {'elbow_flex': {'high': {'kind': 'stop',
+                                                        'rad': sb.FOLDED['elbow_flex'] - 0.05}}})
+        self.assertIn('elbow_flex', arm.setup_limits)
         self.assertIn('leaves out the folded rest', r.text())
+
+    def test_the_rest_lying_on_a_stop_the_map_found_is_not_warned_of(self):
+        r = rig(self)
+        # 2026-12-17: folded, the elbow rests on the stop the range test found
+        # (count 3060 against 3068), inside the margin a move keeps from it.
+        arm = self.arm_with(r, {'elbow_flex': {'high': {'kind': 'stop',
+                                                        'rad': sb.FOLDED['elbow_flex'] + 0.012}}})
+        self.assertIn('elbow_flex', arm.setup_limits)
+        self.assertNotIn('leaves out', r.text())
 
     def test_a_map_from_another_zero_is_not_used(self):
         r = rig(self)

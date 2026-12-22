@@ -103,15 +103,18 @@ GRIP_TORQUE = 500    # of 1000: the jaw squeezes, it does not crush (LeRobot use
 SETUP_MARGIN = 0.10  # rad kept clear of a stop the range test found (a clamp is plastic;
                      # a move can run a few degrees past its goal before it settles)
 LATE_STOP = 0.5      # s: a move this far behind its schedule (paused, Ctrl-Z) stops
-# The arm folded at rest, limp, as read on 2026-12-09 (the lift and the wrist
-# sit on their own stops there). pick_place's fold stops short of it at
-# FOLD_ABOVE, every joint a little off its stop, and lets it settle limp.
-# The roll read 1.127 then, count 2824 through the zero of the time (2089);
-# through the zero the wrist camera measured on 2026-12-16 (1105) the same
-# count is 2.636.
-FOLDED = {'shoulder_pan': -0.046, 'shoulder_lift': -1.850, 'elbow_flex': 1.198,
-          'wrist_flex': 1.591, 'wrist_roll': 2.636, 'gripper': 0.0}
-FOLD_ABOVE = dict(FOLDED, shoulder_lift=-1.69, elbow_flex=1.05, wrist_flex=1.56)
+# The arm folded at rest, limp, with the wrist camera mount on, as read on
+# 2026-12-17 (datasets/calibration/rest-2026-12-17.yaml): the lift and the
+# elbow sit on their own stops, and the mount stays 3.8 mm off the shoulder
+# in the lab's model. The rest read on 2026-12-09 with the stock gripper
+# (elbow 1.198, wrist 1.591, roll 2.636 through today's zero) puts the mount
+# into the shoulder at any roll. The arm rests at any pan; the fold turns it
+# straight ahead. pick_place's fold stops short of the rest at FOLD_ABOVE,
+# every joint a little off its stop, and lets it settle limp: the mount is
+# 7.4 mm clear there and on the way down.
+FOLDED = {'shoulder_pan': 0.0, 'shoulder_lift': -1.827, 'elbow_flex': 1.569,
+          'wrist_flex': 1.341, 'wrist_roll': 1.582, 'gripper': 0.060}
+FOLD_ABOVE = dict(FOLDED, shoulder_lift=-1.69, elbow_flex=1.42, wrist_flex=1.31)
 
 
 # ------------------------------------------------------------ the session log
@@ -450,8 +453,12 @@ class Bus:
                 say(f'  WARN  the range map {path.name} leaves {n} no room ({lo:+.2f}..{hi:+.2f} '
                     'rad): not used for it. Run the range test again.')
                 continue
-            for what, pose in (('the folded rest', FOLDED), ('just above it', FOLD_ABOVE)):
-                if not lo <= pose[n] <= hi:
+            # The rest lies limp ON its stops (the elbow on the one the range
+            # test found), so it may be anywhere up to a stop itself; the
+            # pose just above it is driven to, and keeps the margin.
+            for what, pose, give in (('the folded rest', FOLDED, SETUP_MARGIN),
+                                     ('just above it', FOLD_ABOVE, 0.0)):
+                if not lo - give <= pose[n] <= hi + give:
                     say(f'  WARN  the range map {path.name} keeps {n} to {lo:+.2f}..{hi:+.2f} rad, '
                         f'which leaves out {what} ({pose[n]:+.2f})')
             self.lower[n], self.upper[n] = lo, hi

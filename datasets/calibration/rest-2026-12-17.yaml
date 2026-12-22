@@ -1,0 +1,65 @@
+what: the SO-101 follower folded at its rest, limp, with the wrist camera mount on
+date: '2026-12-17'
+provenance: measured
+method: folded by hand with torque off (closed jaws, the wrist turned as it was), let go; all six present
+  positions read once the arm had been still for 2 s. Nothing written to the servos.
+calibration: datasets/calibration/so101-follower-2026-12-08.yaml
+zeros:
+  shoulder_pan:
+  - 2032
+  - 1
+  shoulder_lift:
+  - 2088
+  - 1
+  elbow_flex:
+  - 2037
+  - 1
+  wrist_flex:
+  - 2061
+  - 1
+  wrist_roll:
+  - 1105
+  - 1
+  gripper:
+  - 2046
+  - 1
+supply_volts: 5.3
+counts:
+  shoulder_pan: 2194
+  shoulder_lift: 897
+  elbow_flex: 3060
+  wrist_flex: 2935
+  wrist_roll: 2136
+  gripper: 2085
+rad:
+  shoulder_pan: 0.2485
+  shoulder_lift: -1.827
+  elbow_flex: 1.5693
+  wrist_flex: 1.3407
+  wrist_roll: 1.5815
+  gripper: 0.0598
+on_stops:
+  shoulder_lift: low, its own stop
+  elbow_flex: high, the stop the range test found at count 3068 (range-2026-12-10_063532.yaml)
+pan: 'not part of the rest: the arm rests at any pan (read 2194 here, +14 deg, as it was left). The tools
+  fold it straight ahead (0).'
+keep_clear:
+  model: 'the lab''s, scripts/keep_clear.py: the mount''s mesh at its measured place, the camera at its
+    measured place'
+  within_2_mm: none
+  nearest_mm:
+    base_link: 46.1
+    shoulder_link: 3.8
+    upper_arm_link: 27.9
+    lower_arm_link: 45.4
+  nearest_point: the gripper body by the wrist, 49 mm from the lens; the camera board is not the near
+    part
+  prediction: at the roll it rests at, the model put the mount against the shoulder from elbow 89 deg
+    with the wrist at 77 deg; the arm settled at 89.9 and 76.8
+before: the rest read on 2026-12-09 with the stock gripper (counts 2170 882 2818 3098 2824 2046) puts
+  the mount into the shoulder in the model at every roll from -92 to +155 deg
+used_by:
+- scripts/so101_bus.py FOLDED and FOLD_ABOVE
+- so101_follower.yaml hardware.feetech.resting
+- threevn_control same_move FOLD_ABOVE
+- scripts/fake_arm.py FOLDED

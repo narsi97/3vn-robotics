@@ -211,8 +211,12 @@ def run(arm, joints, ps, ask=input):
             bus.say('  gains back as found: ' + ', '.join(
                 f'{n} P {found[n]["p"]}' for n in joints))
 
+    # The roll turns to the rest's on the way down: folding the elbow at
+    # START's roll (0) brings the wrist camera mount within a millimetre of
+    # the shoulder, and at the rest's it stays 7 mm clear.
     arm.move(dict(START, shoulder_lift=bus.FOLD_ABOVE['shoulder_lift'], elbow_flex=TUCK_ELBOW,
-                  wrist_flex=bus.FOLD_ABOVE['wrist_flex']), speed=SPEED, label='down, elbow tucked')
+                  wrist_flex=bus.FOLD_ABOVE['wrist_flex'], wrist_roll=bus.FOLD_ABOVE['wrist_roll']),
+             speed=SPEED, label='down, elbow tucked')
     arm.move({'elbow_flex': bus.FOLD_ABOVE['elbow_flex']}, speed=SPEED, label='fold the elbow')
     bus.say('\n' + table(results, joints))
     return {'date': datetime.date.today().isoformat(),
