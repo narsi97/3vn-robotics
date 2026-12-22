@@ -223,6 +223,15 @@ AIM_MIN = 0.001           # m
 #: as measured, and each measure has its own few mm (b5's pinch needed 13 mm on 15:39's, 12 mm
 #: on 21:36's, 4.7 mm apart; its hover saw 7.5 mm apart).
 AIM_OTHER = 0.25
+#: Where a piece put down was measured to land (the laptop camera, or make chess-look), the aim
+#: learns the place from that too: the shift the pinch needed for it to land centred. A landing
+#: farther off than this is taken for a look at another piece (2026-12-21: looks 50-74 mm off
+#: b5 were of the pawn already put back on b7).
+LANDED_MAX = 0.010        # m
+#: Where a piece landed is a few mm unsure (2026-12-21 22:00 and 22:06, one landing: 3.4 mm
+#: apart): how far aside of what the camera sees down there the jaw lets go is learned against
+#: "none" weighing this much, a look right there 1: half after one landing, 4/5 after four.
+LANDED_PRIOR = 1.0
 #: Down at a piece: while the jaw is more than NUDGE_MM from where it was sent (a joint left
 #: short of its goal by gravity or friction: the pan 1.1 deg at b7 on 2026-12-21, 4 mm
 #: there), the joints are sent on by what they lack, at most NUDGE_TRIES times. b7b5 at
@@ -2683,43 +2692,96 @@ def looks_needed(step, which, board):
             None if down_first is None else moved + needed(down_first))
 
 
+def looks_moved(step, which, board):
+    """
+    How far aside of its plan a step's looks moved the grip in all, over the square and down
+    at it (base x, y, m), as the trials kept them before they kept 'aim'.
+    """
+    def needed(off):
+        return -(off[0] * board.file_axis + off[1] * board.rank_axis)[:2] / 1000
+    moved = np.zeros(2)
+    for look, slanted in ((step.get(f'near_{which}') or {}, True), (step.get(f'down_{which}') or {}, False)):
+        piece = look.get('piece') or {}
+        if piece.get('found'):
+            if 'moved_mm' in piece:
+                moved = moved + needed(piece['jaw_off_mm'])
+            continue
+        tries = look.get('tries') or []
+        for i, t in enumerate(tries):
+            if ('jaw_off_mm' in t and (i < len(tries) - 1 or (slanted and t.get('slant')))
+                    and not t.get('not_planned') and not t.get('too_far')):
+                moved = moved + needed(t['jaw_off_mm'])
+    return moved
+
+
+def landed_offset(trial, square):
+    """
+    Where the trial's looks after the move found the piece put on `square`, (toward h, toward 8)
+    mm from its middle, the looks' mean; None if none was kept. A look marked not the landing,
+    or farther off than LANDED_MAX, is left out; one measured again counts as measured again.
+    """
+    found = []
+    for entry in trial.get('landed') or []:
+        if entry.get('square') != square or entry.get('not_the_landing'):
+            continue
+        off = (entry.get('remeasured') or {}).get('offset_mm') or entry.get('offset_mm')
+        if not off or off.get('files') is None or off.get('ranks') is None:
+            continue
+        files, ranks = float(off['files']), float(off['ranks'])
+        if math.hypot(files, ranks) <= LANDED_MAX * 1000:
+            found.append((files, ranks))
+    return None if not found else tuple(np.mean(found, axis=0))
+
+
 def aim_samples(folder=None):
     """
     The trials' looks over and down at each square, oldest first, as Aim learns from them:
     {'which', 'at' (the square's middle, base x, y), 'hover', 'pinch' (the grip shift each
-    needed, or None), m}. From each step's 'aim' where kept, else worked out from its looks.
+    look needed, or None), 'landed' (a place: the shift its piece needed to land centred, where
+    its landing was measured, else None), m}. From each step's 'aim' where kept, else worked
+    out from its looks.
     """
     folder = TRIALS if folder is None else pathlib.Path(folder)
     samples, boards = [], {}
+
+    def board_of(name):
+        if name not in boards:
+            try:
+                boards[name] = cb.Board.from_record(yaml.safe_load((cb.RECORDS / name).read_text()))
+            except (OSError, TypeError, KeyError, ValueError, yaml.YAMLError):
+                boards[name] = None
+        return boards[name]
     for path in sorted(folder.glob('chess-*.yaml')):
         try:
             trial = yaml.safe_load(path.read_text()) or {}
         except (OSError, yaml.YAMLError):
             continue
+        name = str(trial.get('board'))
         for step in trial.get('steps') or []:
             for which in ('pick', 'place'):
                 square = step.get('from') if which == 'pick' else step.get('to')
                 if not square or square in (cb.CAPTURED, 'off the board'):
                     continue
                 kept = (step.get('aim') or {}).get(which)
+                landed = (landed_offset(trial, square) if which == 'place' and step.get('placed')
+                          and trial.get('outcome') == 'done' else None)
                 if kept is not None:
-                    if kept.get('at_mm') and (kept.get('hover_mm') or kept.get('pinch_mm')):
-                        samples.append({'which': which, 'at': _xy_m(kept['at_mm']), 'hover': _xy_m(kept.get('hover_mm')),
-                                        'pinch': _xy_m(kept.get('pinch_mm')), 'trial': path.stem,
-                                        'board': str(trial.get('board'))})
-                    continue
-                name = str(trial.get('board'))
-                if name not in boards:
-                    try:
-                        boards[name] = cb.Board.from_record(yaml.safe_load((cb.RECORDS / name).read_text()))
-                    except (OSError, TypeError, KeyError, ValueError, yaml.YAMLError):
-                        boards[name] = None
-                if boards[name] is None:
-                    continue
-                hover, pinch = looks_needed(step, which, boards[name])
-                if hover is not None or pinch is not None:
-                    samples.append({'which': which, 'at': boards[name].centre_of(square)[:2], 'hover': hover,
-                                    'pinch': pinch, 'trial': path.stem, 'board': name})
+                    hover, pinch, at = _xy_m(kept.get('hover_mm')), _xy_m(kept.get('pinch_mm')), kept.get('at_mm')
+                    released = _xy_m(kept.get('shift_mm'))
+                else:
+                    board = board_of(name)
+                    if board is None:
+                        continue
+                    (hover, pinch), at = looks_needed(step, which, board), board.centre_of(square)[:2] * 1000
+                    released = looks_moved(step, which, board) if landed is not None else None
+                if landed is not None and board_of(name) is not None and released is not None:
+                    board = board_of(name)
+                    landed = released + -(landed[0] * board.file_axis + landed[1] * board.rank_axis)[:2] / 1000
+                else:
+                    landed = None
+                if at is not None and (hover is not None or pinch is not None or landed is not None):
+                    samples.append({'which': which, 'at': _xy_m(at), 'hover': hover, 'pinch': pinch,
+                                    'landed': landed, 'trial': path.stem, 'board': name})
     return samples
 
 
@@ -2727,19 +2789,24 @@ class Aim:
     """
     Where the arm needs its grip, learned from its own camera's looks (the trials): for each
     pick and place, how far aside of the plan the look over the square found the hover needed
-    the grip, and the look down at it the pinch. A new pick or place is aimed by the shifts
-    near it, nearest and newest counting most, each turned with the arm (along its reach and
-    round its pan axis). The look over it then expects what the hover saw to differ from the
-    pinch as before, and moves only for the rest: a board slid, or an aim not yet learned.
+    the grip, and the look down at it the pinch; and for a place whose landing was measured
+    (the laptop camera, make chess-look), how far it needed it for the piece to land centred.
+    A new pick or place is aimed by the shifts near it, nearest and newest counting most, each
+    turned with the arm (along its reach and round its pan axis). The look over it then expects
+    what the hover sees to differ from where the grip goes down as before, and the look down at
+    it what the camera sees there to differ from where the pieces landed centred: each moves
+    only for the rest (a board slid, an aim not yet learned). Each difference is learned from
+    the looks that saw both, so a few looks do not make one up.
     """
 
-    def __init__(self, samples, axis=None, board=None):
+    def __init__(self, samples, axis=None, board=None, landings=True):
         self.samples, self.board = list(samples), board    # board: the record the move is planned on
+        self.landings = landings                           # False: the wrist camera's looks alone
         self.axis = np.asarray(pan_axis() if axis is None else axis, float)[:2]
 
     @classmethod
-    def from_trials(cls, folder=None, axis=None, board=None):
-        return cls(aim_samples(folder), axis, board)
+    def from_trials(cls, folder=None, axis=None, board=None, landings=True):
+        return cls(aim_samples(folder), axis, board, landings)
 
     def _polar(self, at):
         v = np.asarray(at, float)[:2] - self.axis
@@ -2747,45 +2814,73 @@ class Aim:
         out = v / r if r > 1e-9 else np.array([1.0, 0.0])
         return r, math.atan2(out[1], out[0]), out, np.array([-out[1], out[0]])
 
-    def _gather(self, which, at, field, fallback=None):
+    def _near(self, which, at):
+        """[(weight, sample, turn)]: each look of `which`, newest first; turn: base x, y -> along its reach, across."""
         r, theta, _, _ = self._polar(at)
-        total, weight, near = np.zeros(2), 0.0, 0
-        for rank, s in enumerate([s for s in self.samples if s['which'] == which][::-1]):   # newest first
-            value, w = s.get(field), 1.0
-            if value is None and fallback:
-                value, w = s.get(fallback), 0.5
-            if value is None:
-                continue
+        near = []
+        for rank, s in enumerate([s for s in self.samples if s['which'] == which][::-1]):
             ri, ti, out, across = self._polar(s['at'])
             arc = 0.5 * (r + ri) * math.remainder(ti - theta, 2 * math.pi)
-            w *= math.exp(-0.5 * (((ri - r) / AIM_SIGMA_R) ** 2 + (arc / AIM_SIGMA_ARC) ** 2))
-            w *= 0.5 ** (rank / AIM_HALF)
+            w = math.exp(-0.5 * (((ri - r) / AIM_SIGMA_R) ** 2 + (arc / AIM_SIGMA_ARC) ** 2)) * 0.5 ** (rank / AIM_HALF)
             if self.board is not None and s.get('board') != self.board:
                 w *= AIM_OTHER
-            total, weight, near = total + w * np.array([value @ out, value @ across]), weight + w, near + (w > 0.1)
-        return total, weight, near
+            near.append((w, s, np.array([out, across])))
+        return near
+
+    @staticmethod
+    def _mean(near, value, prior=AIM_PRIOR):
+        """
+        Over the looks with a value (value(sample, turn): along, across; or that and its share of
+        the look's weight; or None): (the weighted mean, "nothing" weighing `prior`; the weight;
+        how many counted).
+        """
+        total, weight, count = np.zeros(2), 0.0, 0
+        for w, s, turn in near:
+            got = value(s, turn)
+            if got is None:
+                continue
+            v, share = got if isinstance(got, tuple) else (got, 1.0)
+            total, weight, count = total + w * share * v, weight + w * share, count + (w * share > 0.1)
+        return total / (weight + prior), weight, count
 
     def guess(self, which, at):
         """
         For `which` ('pick' or 'place') at `at` (base x, y, m): {'shift' (3,): the grip moved by
-        it, 'expect' (3,): the pinch's shift less the hover's, 'looks': how many looks near
-        went into it}, or None with no look near.
+        it; 'expect' (3,): where it goes down less what the hover sees; 'down_expect' (3,) or None:
+        where the pieces landed centred less what the camera sees down there; 'looks', 'landings':
+        how many went into it}, or None with nothing near.
         """
-        total, weight, near = self._gather(which, at, 'pinch', fallback='hover')
+        near = self._near(which, at)
+
+        def apart(a, b, turn):
+            return None if a is None or b is None else turn @ (a - b)
+        landings = self.landings and which == 'place'
+        sag, _, _ = self._mean(near, lambda s, t: apart(s['pinch'], s['hover'], t))
+        gap, gap_weight, _ = (self._mean(near, lambda s, t: apart(s.get('landed'), s['pinch'], t), LANDED_PRIOR)
+                              if landings else (np.zeros(2), 0.0, 0))
+
+        def needed(s, t):
+            if landings and s.get('landed') is not None:
+                return t @ s['landed']
+            if s['pinch'] is not None:
+                return t @ s['pinch'] + gap
+            if s['hover'] is not None:
+                return t @ s['hover'] + sag + gap, 0.5
+            return None
+        target, weight, looks = self._mean(near, needed)
         if weight < 0.05:
             return None
-        pinch = total / (weight + AIM_PRIOR)
-        h_total, h_weight, _ = self._gather(which, at, 'hover')
-        hover = (h_total + AIM_PRIOR * pinch) / (h_weight + AIM_PRIOR)
+        landed = self._mean(near, lambda s, t: None if s.get('landed') is None else t @ s['landed'])[2] if landings else 0
         _, _, out, across = self._polar(at)
 
         def base(v):
             return np.append(v[0] * out + v[1] * across, 0.0)
-        shift = base(pinch)
+        shift = base(target)
         size = float(np.linalg.norm(shift))
         if size > AIM_MAX:
             shift = shift * (AIM_MAX / size)
-        return {'shift': shift, 'expect': base(pinch - hover), 'looks': int(near)}
+        return {'shift': shift, 'expect': base(sag + gap), 'down_expect': base(gap) if gap_weight >= 0.05 else None,
+                'looks': int(looks), 'landings': int(landed)}
 
 
 def aim_record(aim):
@@ -2805,8 +2900,9 @@ class NearLooks:
     board's corners close by, and moves the grip onto the square.
     """
 
-    def __init__(self, eye, pieces, folder, aim=None):
+    def __init__(self, eye, pieces, folder, aim=None, looking=True):
         self.eye, self.pieces, self.folder, self.learned = eye, pieces, folder, aim
+        self.looking = looking and eye is not None     # False: aimed (if learned), not looked at
 
     def aim(self, arm, plan, k, p):
         """
@@ -2825,6 +2921,8 @@ class NearLooks:
             if guess is None:
                 continue
             entry.update(looks=guess['looks'], expect=guess['expect'])
+            if guess['down_expect'] is not None:
+                entry.update(landings=guess['landings'], down_expect=guess['down_expect'])
             shift = guess['shift']
             if np.linalg.norm(shift) < AIM_MIN:
                 continue
@@ -2845,8 +2943,9 @@ class NearLooks:
             p = plan['steps'][k] = new
             entry.update(shift=shift.copy(), aimed=shift.copy())
             h, r = float(shift @ board.file_axis) * 1000, float(shift @ board.rank_axis) * 1000
+            landed = f' ({guess["landings"]} with where the piece landed)' if guess['landings'] else ''
             say(f'  {which} at {square} aimed {np.linalg.norm(shift) * 1000:.1f} mm aside ({h:+.1f} toward h, '
-                f'{r:+.1f} toward 8), as {guess["looks"]} looks there before found the arm needs it'
+                f'{r:+.1f} toward 8), as {guess["looks"]} looks there before{landed} found the arm needs it'
                 + (': down to it a little sideways' if new[which]['slant'] else ''))
         return p
 
@@ -2949,7 +3048,7 @@ class NearLooks:
         At step k's hover: (the step, planned again if the jaw was off; what was seen). For a
         piece with a round top, picked, the piece itself; the board if its top is not found.
         """
-        if which == 'place' and p['to'] == cb.CAPTURED:
+        if (which == 'place' and p['to'] == cb.CAPTURED) or not self.looking:
             return p, None
         piece = None
         if which == 'pick' and p['piece'].lower() in ROUND_TOPS:
@@ -3020,7 +3119,7 @@ class NearLooks:
         what was seen). Picking a piece with a round top, the piece itself (piece); otherwise,
         and if its top is not found, the board (board_down).
         """
-        if which == 'place' and p['to'] == cb.CAPTURED:
+        if (which == 'place' and p['to'] == cb.CAPTURED) or not self.looking:
             return p, None
         piece = None
         if which == 'pick' and p['piece'].lower() in ROUND_TOPS:
@@ -3052,13 +3151,22 @@ class NearLooks:
             jaw = board.centre_of(square) + arm.pinch_at(arm.positions()) - arm.pinch_at(p[which]['pinch'])
             h, r = seen.offset_mm(square, jaw)
             off = math.hypot(h, r)
+            shift = -(h * seen.file_axis + r * seen.rank_axis) / 1000
             aim = (p.get('aim') or {}).get(which)
+            landed = None if aim is None else aim.get('down_expect')
             if aim is not None:
-                aim.setdefault('pinch', aim['shift'] - (h * seen.file_axis + r * seen.rank_axis) / 1000)
+                aim.setdefault('pinch', aim['shift'] + shift)
             tries.append({'how': found['how'], 'jaw_off_mm': [round(h, 1), round(r, 1)],
                           'picture': plain_path(path)})
             say(f'    down at {square}, the camera sees the jaw {off:.1f} mm off the square '
                 f'({h:+.1f} toward h, {r:+.1f} toward 8; {found["how"]})')
+            if landed is not None:
+                # Where the pieces put down here before landed centred, not where this camera
+                # sees the square's middle: the jaw lets go that much aside of it.
+                shift = shift + landed
+                off = float(np.linalg.norm(shift)) * 1000
+                tries[-1]['aim_off_mm'] = round(off, 1)
+                say(f'      {off:.1f} mm from where the pieces put down here before landed centred')
             if off < DOWN_KEEP * 1000 or attempt == moves:
                 break
             if off > DOWN_MAX * 1000:
@@ -3066,7 +3174,6 @@ class NearLooks:
                 say(f'    more than {DOWN_MAX * 1000:.0f} mm: not moved by a look this close; as it is')
                 break
             occupied = occupied_at(plan['position'], plan['steps'], k)
-            shift = -(h * seen.file_axis + r * seen.rank_axis) / 1000
             new = dict(p)
             try:
                 new[which] = aside(arm, p, which, shift)
@@ -3076,7 +3183,7 @@ class NearLooks:
                 tries[-1]['not_planned'] = str(exc)
                 say(f'    not planned again there ({exc}): as it is')
                 break
-            new[f'board_{which}'] = board = seen
+            new[f'board_{which}'] = board = seen if landed is None else translated(seen, landed)
             # What the nudges sent the joints on by, kept: the sag is the same 4 mm along.
             lack = {n: arm.goal[n] - p[which]['pinch'][n] for n in arm.arm_joints}
             p = plan['steps'][k] = new
@@ -3177,12 +3284,16 @@ def run_move(arm, plan, args, seen, look=None, near=None):
         step(f'Go over the {name} on {p["from"]}')
         arm.move(p['pick']['hover'], label=f'over {p["from"]}')
         if near is not None:
-            p, done['near_pick'] = near.over(arm, plan, k, p, 'pick')
+            p, got = near.over(arm, plan, k, p, 'pick')
+            if got is not None:
+                done['near_pick'] = got
         step('Down to it')
         arm.move(p['pick']['pinch'], speed=bus.SPEED / 2, label='down', careful=True)
         done['nudge_pick_mm'] = nudge(arm, p['pick']['pinch'])
         if near is not None:
-            p, done['down_pick'] = near.down(arm, plan, k, p, 'pick')
+            p, got = near.down(arm, plan, k, p, 'pick')
+            if got is not None:
+                done['down_pick'] = got
         done['reached_pick'] = pp.rounded(arm.positions())      # where the jaw closes
         step('Close the jaw')
         jaw = arm.gripper_to(arm.closed_rad, 'close')
@@ -3221,12 +3332,16 @@ def run_move(arm, plan, args, seen, look=None, near=None):
             arm.move(plan['tuck'], label='up by the tuck', clip=False)
         arm.move(p['place']['hover'], label=f'over {to}')
         if near is not None:
-            p, done['near_place'] = near.over(arm, plan, k, p, 'place')
+            p, got = near.over(arm, plan, k, p, 'place')
+            if got is not None:
+                done['near_place'] = got
         step('Put it down')
         arm.move(p['place']['pinch'], speed=bus.SPEED / 2, label='down', careful=True)
         done['nudge_place_mm'] = nudge(arm, p['place']['pinch'])
         if near is not None:
-            p, done['down_place'] = near.down(arm, plan, k, p, 'place')
+            p, got = near.down(arm, plan, k, p, 'place')
+            if got is not None:
+                done['down_place'] = got
         done['reached_place'] = pp.rounded(arm.positions())      # where the jaw opens
         arm.move({arm.gripper: p['place']['jaw']}, label='let go')
         arm.move(p['place']['hover'], speed=bus.SPEED / 2, label='up')
@@ -3302,14 +3417,24 @@ def cmd_move(args):
         plan['position'] = position
         folder = OUT / f'look-move-{stamp()}'
         eye = None if args.no_look else WristCamera(camera)
+        # Each extra has its own switch, and the move goes on without it (no second camera,
+        # no wrist camera): ARGS=--no-look, --no-close-looks, --no-aim, --no-landings, --no-side-camera.
+        looking = not args.no_look and getattr(args, 'close_looks', True)
+        then = 'the camera close by corrects it' if looking else 'as planned'
+        if not args.no_look and not looking:
+            say('  no close looks over and down at each square (--no-close-looks)')
         learned = None
-        if not args.no_look and getattr(args, 'aim', True):
-            learned = Aim.from_trials(board=board_path.name)
+        if getattr(args, 'aim', True):
+            learned = Aim.from_trials(board=board_path.name, landings=getattr(args, 'landings', True))
             here = sum(s.get('board') == board_path.name for s in learned.samples)
-            say(f'  the arm\'s aim learned from {len(learned.samples)} picks and places the camera watched before, '
-                f'{here} on this board measure' if learned.samples else
-                '  no picks or places watched before to learn the arm\'s aim from: the camera corrects it')
-        near = None if args.no_look else NearLooks(eye, pieces, folder, learned)
+            landed = sum(s.get('landed') is not None for s in learned.samples) if learned.landings else 0
+            say(f'  the arm\'s aim learned from {len(learned.samples)} picks and places watched before, {here} on '
+                f'this board measure' + (f', {landed} with where the piece landed' if landed else '')
+                + ('' if learned.landings else ' (not from where pieces landed: --no-landings)')
+                if learned.samples else f'  no picks or places watched before to learn the arm\'s aim from: {then}')
+        else:
+            say(f'  not aimed by what the moves before learned (--no-aim): {then}')
+        near = NearLooks(eye, pieces, folder, learned, looking) if looking or learned is not None else None
         if eye and eye.fingers:
             record['camera_by_fingers'] = {'record': eye.fingers[0],
                                            'shift_mm': [round(float(v) * 1000, 1) for v in eye.fingers[1]]}
@@ -3354,7 +3479,11 @@ def cmd_move(args):
             pp.wait('The arm turns itself aside first, still folded, its jaw low over the table: '
                     'is the table clear beside it on that side?')
         import side_camera  # noqa: PLC0415  (the laptop camera beside the board, if placed: a picture now)
-        side = side_camera.Watch.start(folder, camera, say, records_in=board_path.parent)
+        if getattr(args, 'side_camera', True):
+            side = side_camera.Watch.start(folder, camera, say, records_in=board_path.parent)
+        else:
+            side = None
+            say('  the laptop camera not used (--no-side-camera): where the piece lands is not measured')
         if side:
             record['side_camera'] = side.record()
         say('\n  Hand on the power switch. ' + (
@@ -3638,10 +3767,19 @@ def main(argv=None):
             s.add_argument('--step', action=argparse.BooleanOptionalAction, default=True,
                            help='ask before each phase (default on)')
             s.add_argument('--no-look', action='store_true',
-                           help='do not look for the board first: plan on it where it was last seen')
+                           help='no wrist camera: plan on the board where it was last seen, no close looks')
+            s.add_argument('--close-looks', action=argparse.BooleanOptionalAction, default=True,
+                           help='look close by over and down at each square, and move the grip onto it '
+                                '(default on; --no-close-looks: the first look only)')
             s.add_argument('--aim', action=argparse.BooleanOptionalAction, default=True,
-                           help='aim where the looks before found the arm needs its grip (default on; '
-                                'make chess-move ARGS=--no-aim to leave it to the camera)')
+                           help='aim where the moves before found the arm needs its grip (default on; '
+                                '--no-aim: as planned, the camera corrects it)')
+            s.add_argument('--landings', action=argparse.BooleanOptionalAction, default=True,
+                           help='the aim learns from where pieces landed too (default on; --no-landings: '
+                                'from the wrist camera\'s looks alone)')
+            s.add_argument('--side-camera', action=argparse.BooleanOptionalAction, default=True,
+                           help='the laptop camera beside the board, if placed: pictures before and after, '
+                                'where the piece landed (default on; --no-side-camera: not used)')
         if name == 'look':
             s.add_argument('square')
             s.add_argument('--piece', choices=list(cb.NAMES.values()))

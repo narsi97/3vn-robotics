@@ -580,6 +580,12 @@ arm-test: camera-host
 #   make chess-move MOVE=e2e4        the arm makes the move (FEN=... for the position); it
 #                                    looks for the board first, in case it was moved
 #   make chess-move MOVE=e2e4 ARGS=--plan-only   plan and check, nothing moves
+#                                    Each extra goes off on its own, and the move goes on without
+#                                    it (no laptop camera, no wrist camera): ARGS='--no-side-camera'
+#                                    (no laptop camera pictures or landing), --no-landings (the aim
+#                                    learns from the wrist camera's looks alone), --no-aim (as
+#                                    planned), --no-close-looks (the first look only), --no-look
+#                                    (no wrist camera at all)
 #   make chess-look SQUARE=e4        where the piece landed, from the wrist camera
 #   make chess-rest                  let the arm down from its upright rest, into a hand
 #   make chess-test                  offline tests: no arm, no camera
