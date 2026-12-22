@@ -1448,6 +1448,141 @@ def board_from_shots(wc, arm, camera, shots, k, d, white, pan_axis_xy):
     return board, mean, corners, report
 
 
+#: The corner finder may take the light strip along the board's edge for a row of corners in
+#: every shot, not only in some: 2026-12-21 20:01, 20:26 and 20:35, the board close under the
+#: camera and its near row half behind the fingers. Its 7 x 7 corners are then the board's
+#: lines 0..6, not 1..7: every square named one off, which turns its shades a quarter (the
+#: squares then put white left or right where it sat far) and puts the middle a square out.
+#: A right grid has a row of squares just past each of its four sides; a grid a square off
+#: has the frame just past one side, and squares two deep past the other.
+EDGE_ROW_FLAT = 0.4     # of the board's own contrast: a row past the grid this flat is the frame
+EDGE_ROW_SEEN = 5       # of its 8 would-be squares seen, for a row to be called flat
+EDGE_ROW_SQUARES = 0.5  # of the board's contrast, the right way round: a row this checkered is squares
+                        # (real: 0.58 to 1.4, the fingers not kept out; frame and table 0.33 at most)
+GRID_SAMPLE_AT = 0.3    # squares from a square's middle toward its corners, where it is read
+ROW_ACROSS = 0.15       # squares from a row's middle line, across it: 0.35 and 0.65 past the grid's
+                        # outer line, clear of the light strip along the board's edge (5 mm, 0.2)
+
+
+def _nanmedian(v):
+    v = np.asarray(v, float)
+    v = v[~np.isnan(v)]
+    return float(np.median(v)) if len(v) else math.nan
+
+
+def grid_named_right(image, corners, k, d, keep_out=None):
+    """
+    The finder's 49 corners as the board's own inner ones: (corners (49, 2) pixels, (di, dj)
+    the squares they were moved along a row of corners and across the rows, and how checkered
+    the row just past each side is, a share of the board's own contrast). The corners that
+    were the board's edge are dropped; the row it lacked is put where the rest of the grid
+    says (a plane seen through the lens: a homography of the undistorted corners).
+    `keep_out`: a mask of pixels not read (the gripper's fingers; all False: none in view).
+    """
+    import cv2  # noqa: PLC0415
+    grey = (image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)).astype(np.float32)
+    h, w = grey.shape
+    c = np.asarray(corners, float).reshape(-1, 2)
+    grid = np.array([(i, j) for j in range(7) for i in range(7)], float)
+    flat = cv2.undistortPoints(c.reshape(-1, 1, 2), k, d).reshape(-1, 2)
+    edge = cv2.undistortPoints(np.array([[[0, 0]], [[w - 1, 0]], [[0, h - 1]], [[w - 1, h - 1]]], float), k, d)
+    reach = float(np.max(np.linalg.norm(edge.reshape(-1, 2), axis=1)))   # past it the lens model folds back
+
+    def pixels(ij, hom):
+        q = np.c_[np.asarray(ij, float).reshape(-1, 2), np.ones(len(ij))] @ hom.T
+        ok = q[:, 2] * np.sign(hom[2] @ np.array([3.0, 3.0, 1.0])) > 0
+        xy = q[:, :2] / q[:, 2:]
+        ok &= np.linalg.norm(xy, axis=1) < reach
+        px, _ = cv2.projectPoints(np.c_[xy, np.ones(len(xy))], np.zeros(3), np.zeros(3), k, d)
+        return px.reshape(-1, 2), ok
+
+    hom, _ = cv2.findHomography(grid, flat)
+
+    def shades(squares, along=(GRID_SAMPLE_AT, GRID_SAMPLE_AT)):
+        pts = [(a + x * along[0], b + y * along[1]) for a, b in squares for x in (-1, 1) for y in (-1, 1)]
+        px, ok = pixels(pts, hom)
+        ok &= (px[:, 0] >= 0) & (px[:, 0] <= w - 1) & (px[:, 1] >= 0) & (px[:, 1] <= h - 1)
+        v = np.full(len(px), np.nan)
+        u, vv = px[ok, 0].round().astype(int), px[ok, 1].round().astype(int)
+        v[ok] = np.where(keep_out[vv, u], np.nan, grey[vv, u]) if keep_out is not None else grey[vv, u]
+        v = v.reshape(-1, 4)
+        out = np.full(len(squares), np.nan)
+        seen = np.sum(~np.isnan(v), axis=1) >= 2
+        out[seen] = [float(np.nanmean(row)) for row in v[seen]]
+        return out
+
+    def parity(squares):
+        return np.array([(math.floor(a) + math.floor(b)) % 2 for a, b in squares])
+
+    inner = [(a + 0.5, b + 0.5) for b in range(6) for a in range(6)]
+    s_in, p_in = shades(inner), parity(inner)
+    m0, m1 = _nanmedian(s_in[p_in == 0]), _nanmedian(s_in[p_in == 1])
+    if math.isnan(m0) or math.isnan(m1) or abs(m1 - m0) < 1:
+        return c, (0, 0), {}
+    dark_parity, contrast = (0 if m0 < m1 else 1), abs(m1 - m0)
+
+    def checkered(squares, along):
+        v, p = shades(squares, along), parity(squares)
+        dark, light = v[p == dark_parity], v[p != dark_parity]
+        if np.sum(~np.isnan(dark)) < 2 or np.sum(~np.isnan(light)) < 2:
+            return math.nan, 0
+        return (_nanmedian(light) - _nanmedian(dark)) / contrast, int(np.sum(~np.isnan(v)))
+
+    rows, seen = {}, {}
+    for name, at in (('before', -0.5), ('before2', -1.5), ('after', 6.5), ('after2', 7.5)):
+        rows['j_' + name], seen['j_' + name] = checkered([(a + 0.5, at) for a in range(-1, 7)],
+                                                         (GRID_SAMPLE_AT, ROW_ACROSS))
+        rows['i_' + name], seen['i_' + name] = checkered([(at, b + 0.5) for b in range(-1, 7)],
+                                                         (ROW_ACROSS, GRID_SAMPLE_AT))
+
+    def frame(row):
+        return abs(rows[row]) < EDGE_ROW_FLAT and seen[row] >= EDGE_ROW_SEEN
+
+    def squares(row):
+        return rows[row] >= EDGE_ROW_SQUARES
+
+    def move(axis):
+        # A right grid has one row of squares past each side, then the frame. The frame just
+        # past one side, or squares two deep past the other, and its first (last) row of
+        # corners is the board's edge; any row seen that says otherwise, and it is left.
+        # Where the fingers are not known, both are asked for: a finger over a row can make it
+        # look checkered, or flat.
+        b, b2, a, a2 = (f'{axis}_{n}' for n in ('before', 'before2', 'after', 'after2'))
+        enough = all if keep_out is None else any
+        if enough((frame(b), squares(a2))) and not (squares(b) or frame(a) or frame(a2) or squares(b2)):
+            return 1
+        if enough((frame(a), squares(b2))) and not (squares(a) or frame(b) or frame(b2) or squares(a2)):
+            return -1
+        return 0
+
+    shift = (move('i'), move('j'))
+    rows = {n: round(float(v), 2) for n, v in rows.items() if not math.isnan(v)}
+    if shift == (0, 0):
+        return c, shift, rows
+    moved = grid - np.array(shift, float)            # each found corner's place in the board's own grid
+    real = np.all((moved >= 0) & (moved <= 6), axis=1)
+    hom, _ = cv2.findHomography(moved[real], flat[real])
+    new, _ = pixels(grid, hom)
+    index = {(int(a), int(b)): n for n, (a, b) in enumerate(moved) if real[n]}
+    for n, (a, b) in enumerate(grid):
+        if (int(a), int(b)) in index:
+            new[n] = c[index[(int(a), int(b))]]      # the finder's own, where it found one
+    return new, shift, rows
+
+
+def grid_keep_out(warm, q):
+    """The gripper's fingers in the wrist camera's picture at joints `q`, grown a little; None if not known."""
+    import cv2  # noqa: PLC0415
+    try:
+        masks = finger_masks(warm, q.get('gripper', 0.0))
+    except Exception:   # noqa: BLE001 -- the fingers' record missing: every pixel is read
+        return None
+    out = np.zeros_like(next(iter(masks.values())), np.uint8)
+    for m in masks.values():
+        out |= m.astype(np.uint8)
+    return cv2.dilate(out, np.ones((15, 15), np.uint8)).astype(bool)
+
+
 def shifted_shots(wc, arm, camera, shots, images, k, d, white, pan_axis_xy):
     """
     The shots whose grid of corners is a square off, by their own squares' shades: the
@@ -1617,11 +1752,12 @@ def said_seen(seen):
 
 
 def last_board() -> dict:
-    """The latest board record, {} if there is none."""
+    """The latest board record, {} if there is none or it is marked not to be used."""
     try:
-        return yaml.safe_load((cb.RECORDS / cb.BOARD_LATEST.read_text().strip()).read_text()) or {}
+        record = yaml.safe_load((cb.RECORDS / cb.BOARD_LATEST.read_text().strip()).read_text()) or {}
     except (OSError, yaml.YAMLError):
         return {}
+    return {} if record.get('not_used') else record
 
 
 def last_board_camera():
@@ -1936,6 +2072,20 @@ def cmd_board(args):
         say('  no shot taken')
         return 1
     images = [cv2.imread(str(folder / s['image'])) for s in shots]
+    keep_out = grid_keep_out(warm, shots[0]['q'])
+    for shot, image in zip(shots, images):
+        if shot.get('corners') is None or image is None:
+            continue
+        if keep_out is not None and keep_out.shape != image.shape[:2]:
+            keep_out = None
+        corners, moved, _ = grid_named_right(image, shot['corners'], k, d, keep_out)
+        if moved != (0, 0):
+            shot['corners'] = corners.tolist()
+            shot['grid_moved'] = list(moved)
+    moved = [s['image'] for s in shots if s.get('grid_moved')]
+    if moved:
+        say(f'  the finder took the board\'s edge for a row of corners in {len(moved)} of {len(shots)} shots '
+            f'({", ".join(moved)}): their squares named one over, as the frame past that edge says')
     # White's side: given, else its pair from the squares' shades now, which of the two from the
     # pieces after the board is measured.
     pair = (args.white,) if args.white else side_pair(wc, warm, cam, shots, images, k, d, pan_axis())
@@ -1992,7 +2142,8 @@ def cmd_board(args):
             'mean_known_to_mm': round(mean_spread_mm(report['apart_mm']), 1),
             'squares_mm': board.squares_mm(),
             'shots': [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
-                       'q': {n: round(v, 5) for n, v in s['q'].items()}, 'counts': s['counts']} for s in shots],
+                       'q': {n: round(v, 5) for n, v in s['q'].items()}, 'counts': s['counts'],
+                       **({'grid_moved': s['grid_moved']} if s.get('grid_moved') else {})} for s in shots],
         }
         if dropped:
             record['shots_a_square_off'] = [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
@@ -2125,6 +2276,9 @@ def load_board(path=None, pieces=None, plan=True):
         path = cb.RECORDS / cb.BOARD_LATEST.read_text().strip()
     path = pathlib.Path(path)
     record = yaml.safe_load(path.read_text())
+    if record.get('not_used'):
+        raise ValueError(f'{path.name} is not to be used ({"; ".join(map(str, record["not_used"]))}): '
+                         'make chess-board again')
     board = cb.Board.from_record(record)
     doubts = board_doubts(board, (record.get('fit') or {}).get('apart_mm'))
     if doubts:
