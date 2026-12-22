@@ -938,6 +938,22 @@ class WhichCameraWhichSide(unittest.TestCase):
             with mock.patch.object(pp, 'ask', lambda _prompt: 'q'):
                 with self.assertRaisesRegex(RuntimeError, 'WRIST_CAMERA='):
                     cm.wrist_camera_number(servos, warm, model)
+            # The jaw left wide open (21:32, 95 deg): the white finger is out of view, so it asks
+            # for the jaw closed, not blaming the cameras.
+            cameras[2] = wrist
+            jaw = {'gripper': math.radians(95)}
+            servos = types.SimpleNamespace(positions=lambda: dict(jaw))
+            asked = []
+
+            def close(prompt):
+                asked.append(prompt)
+                jaw['gripper'] = 0.05
+                return ''
+            with mock.patch.object(pp, 'ask', close):
+                number, _ = cm.wrist_camera_number(servos, warm, model)
+            self.assertEqual(number, 2)
+            self.assertEqual(len(asked), 1)
+            self.assertIn('The jaw is open 95 deg', asked[0])
 
 
 class BoardShotsCamera(unittest.TestCase):

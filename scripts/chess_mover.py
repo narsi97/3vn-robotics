@@ -1694,14 +1694,14 @@ def probe_camera(number, model):
     return frame
 
 
-def find_wrist_camera(warm, model, jaw, first=None, numbers=range(CAMERAS_TRIED)):
+def find_wrist_camera(warm, model, jaw, first=None, numbers=range(CAMERAS_TRIED), cores=None):
     """
     The wrist camera's number: each camera is tried in turn (`first`, the one the board was
     last measured with, before the others) until one shows the gripper's fingers where they
     should be. Camera numbers change when cameras are plugged in or out. Returns (number or
     None, {number: what it showed}).
     """
-    cores = finger_cores(finger_masks(warm, jaw))
+    cores = cores if cores is not None else finger_cores(finger_masks(warm, jaw))
     order = [int(first)] if first is not None and str(first).isdigit() else []
     order += [n for n in numbers if n not in order]
     seen = {}
@@ -1726,7 +1726,18 @@ def wrist_camera_number(servos, warm, model):
     say('  looking for the wrist camera: the one that shows the gripper\'s fingers (a number '
         'with no camera behind it may print a warning; that is all right)')
     while True:
-        number, seen = find_wrist_camera(warm, model, servos.positions()['gripper'], first=last_board_camera())
+        # Opened past about 45 deg the white finger swings out of the camera's view (2026-12-21
+        # 21:32: the jaw left 95 deg open, every camera "showed too little").
+        jaw = servos.positions()['gripper']
+        cores = finger_cores(finger_masks(warm, jaw))
+        if min(int(c.sum()) for c in cores.values()) < FINGER_CORE_PX:
+            if pp.ask(f'The jaw is open {math.degrees(jaw):.0f} deg: its white finger is out of the wrist '
+                      'camera\'s view. Close it by hand until nearly shut, then Enter (q stops)') == 'q':
+                raise RuntimeError('the jaw was left open, so no camera could show both fingers: close it '
+                                   'nearly shut and run again, or say the camera: make chess-board '
+                                   'WRIST_CAMERA=<0, 1, ...>')
+            continue
+        number, seen = find_wrist_camera(warm, model, jaw, first=last_board_camera(), cores=cores)
         for line in said_seen(seen):
             say(f'    {line}')
         if number is not None:
