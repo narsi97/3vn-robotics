@@ -1,0 +1,194 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move b7b5)
+date: '2026-12-21'
+started: '2026-12-21T18:54:34'
+provenance: measured
+board: chess-board-2026-12-21_153951.yaml
+move: b7b5
+position_before: 8/1p6/8/8/8/8/8/8
+outcome: done
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+plan:
+- piece: pawn
+  from: b7
+  to: b5
+  pick_tilt_deg: 10
+  place_tilt_deg: 10
+  line: diagonal toward a8
+  clear_mm: .inf
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.227
+      shoulder_lift: -0.2319
+      elbow_flex: 0.2404
+      wrist_flex: 1.3878
+      wrist_roll: 1.0371
+    pick:
+      shoulder_pan: 0.2272
+      shoulder_lift: -0.2105
+      elbow_flex: 0.4415
+      wrist_flex: 1.1652
+      wrist_roll: 1.0289
+    over_to:
+      shoulder_pan: 0.1997
+      shoulder_lift: 0.2345
+      elbow_flex: -0.3376
+      wrist_flex: 1.4993
+      wrist_roll: -1.4083
+    place:
+      shoulder_pan: 0.1996
+      shoulder_lift: 0.2283
+      elbow_flex: -0.1068
+      wrist_flex: 1.2748
+      wrist_roll: -1.3819
+board_seen:
+  how: 32 corners the pieces left in view
+  first_look: false
+  corners: 32
+  rms_mm: 0.78
+  moved_mm: 1.6
+  since_measured_mm: 31.7
+  picture: datasets/chess/look-move-2026-12-21_185436/seen.png
+plan_after_look:
+- piece: pawn
+  from: b7
+  to: b5
+  pick_tilt_deg: 10
+  place_tilt_deg: 10
+  line: diagonal toward a8
+  clear_mm: .inf
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.2255
+      shoulder_lift: -0.2401
+      elbow_flex: 0.2456
+      wrist_flex: 1.3907
+      wrist_roll: 1.0356
+    pick:
+      shoulder_pan: 0.2256
+      shoulder_lift: -0.2194
+      elbow_flex: 0.4476
+      wrist_flex: 1.168
+      wrist_roll: 1.0289
+    over_to:
+      shoulder_pan: 0.1983
+      shoulder_lift: 0.2217
+      elbow_flex: -0.3197
+      wrist_flex: 1.4943
+      wrist_roll: -1.4072
+    place:
+      shoulder_pan: 0.1982
+      shoulder_lift: 0.2169
+      elbow_flex: -0.091
+      wrist_flex: 1.2704
+      wrist_roll: -1.3818
+position_after: 8/8/8/1p6/8/8/8/8
+cycle_s: 87.4
+steps:
+- piece: pawn
+  from: b7
+  to: b5
+  near_pick:
+    piece:
+      found: true
+      picture: datasets/chess/look-move-2026-12-21_185436/0-pick-b7-piece-over.png
+      jaw_off_mm:
+      - 8.9
+      - 2.7
+      circle_px:
+      - 358.5
+      - 240.5
+      - 28.8
+      r_px_expected: 27.5
+      moved_mm: 9.3
+  nudge_pick_mm:
+  - 4.9
+  - 4.9
+  - 3.4
+  - 3.4
+  - 3.4
+  down_pick:
+    piece:
+      found: true
+      picture: datasets/chess/look-move-2026-12-21_185436/0-pick-b7-piece-down.png
+      jaw_off_mm:
+      - -0.4
+      - 3.0
+      circle_px:
+      - 325.5
+      - 382.5
+      - 32.9
+      r_px_expected: 30.6
+      nudge_mm:
+      - 1.8
+      - 1.8
+      - 1.2
+      - 1.2
+      - 1.7
+      moved_mm: 3.0
+  reached_pick:
+    shoulder_pan: 0.2562
+    shoulder_lift: -0.158
+    elbow_flex: 0.3774
+    wrist_flex: 1.175
+    wrist_roll: 1.0293
+    gripper: 0.2746
+  jaw_closed_deg: 6.2
+  jaw_expected_deg: 7.8
+  jaw_hold:
+    squeeze_deg: 4.0
+    load: 0.2
+  near_place:
+    tries:
+    - not_found: 'the board has moved 18 mm, -1.0 deg: measure it again (make chess-board)'
+      picture: datasets/chess/look-move-2026-12-21_185436/0-place-b5-0.png
+  nudge_place_mm:
+  - 2.1
+  - 2.1
+  - 2.0
+  - 1.8
+  - 1.3
+  down_place:
+    tries:
+    - not_found: 'the board has moved 18 mm, -3.6 deg: measure it again (make chess-board)'
+      picture: datasets/chess/look-move-2026-12-21_185436/0-place-b5-down.png
+  reached_place:
+    shoulder_pan: 0.1963
+    shoulder_lift: 0.2178
+    elbow_flex: -0.0844
+    wrist_flex: 1.2655
+    wrist_roll: -1.376
+    gripper: 0.1074
+  placed: true
+ended: '2026-12-21T18:56:08'
+landed:
+- square: b5
+  piece_height_mm: 25
+  camera_from: the arm's joints (the corners were not all in view)
+  picture: datasets/chess/look-2026-12-21_185737/marked.png
+  clicked_px:
+  - 293
+  - 134
+  offset_mm:
+    files: 2.1
+    ranks: 68.9
+  off_centre_mm: 69.0
+  not_a_landing: 'the pawn in the picture stands on b7 (two squares from the b5 drawn), and the arm''s joints put it down 45 mm from where it picked it, at b5 (+0.5, +0.4 mm): it was on b7 again by the look, not where this run left it'
+- square: b5
+  piece_height_mm: 25
+  camera_from: the arm's joints (the corners were not all in view)
+  picture: datasets/chess/look-2026-12-21_185850/marked.png
+  clicked_px:
+  - 350
+  - 247
+  offset_mm:
+    files: -8.0
+    ranks: 56.3
+  off_centre_mm: 56.9
+  not_a_landing: 'the pawn in the picture stands on b7 (two squares from the b5 drawn), and the arm''s joints put it down 45 mm from where it picked it, at b5 (+0.5, +0.4 mm): it was on b7 again by the look, not where this run left it'
