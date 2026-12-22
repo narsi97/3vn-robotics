@@ -1617,6 +1617,32 @@ class LookFirst(unittest.TestCase):
             really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
             self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[target])) * 1000, 1.5, which)
 
+    def test_a_second_move_is_aimed_where_the_first_one_s_looks_found_and_the_looks_over_it_move_nothing(self):
+        # The arm 7 mm shorter and 4 mm to one side, as above. The first move's looks find it
+        # and its trial keeps it; the second is aimed by them: over each square the camera
+        # sees what it expected, and the grip goes down where the first had to be moved to.
+        self.error = np.eye(4)
+        self.error[:3, 3] = (-0.007, 0.004, 0.0)
+        first = self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1')
+        second = self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1')
+        self.assertEqual(second['outcome'], 'done')
+        done, planned = second['steps'][0], second['plan'][0]['targets']
+        sizes = pieces()['pieces']['pawn']
+        arm = self.rig.arm
+        for which, held in (('pick', False), ('place', True)):
+            kept = first['steps'][0]['aim'][which]
+            self.assertAlmostEqual(math.hypot(*kept['hover_mm']), 8.1, delta=1.5, msg=kept)
+            self.assertAlmostEqual(math.hypot(*kept['pinch_mm']), 8.1, delta=1.5, msg=kept)
+            aimed = done['aim'][which]
+            self.assertIn('aimed_mm', aimed, (aimed, [s for s in self.rig.said if 'aim' in s]))
+            self.assertGreater(math.hypot(*aimed['aimed_mm']), 5.5, aimed)     # 87% of one look's 8 mm
+            tries = done[f'near_{which}']['tries']
+            self.assertEqual(len(tries), 1, tries)                               # looked, not moved
+            self.assertLess(tries[0]['aim_off_mm'], cm.NEAR_KEEP * 1000)
+            arm.use_grip(cm.grip_offset(sizes, held))
+            really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
+            self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[which])) * 1000, 1.5, which)
+
     def test_down_where_it_lets_go_the_camera_puts_the_piece_on_the_square_where_the_look_over_it_could_not(self):
         # 2026-12-21: the close look over the square left the jaw 1.6-3.6 mm off; down there
         # the camera saw 2.9-3.3. Here the arm is 3 mm and 3 mm from where its joints say as

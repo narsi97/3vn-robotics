@@ -2818,9 +2818,9 @@ class NearLooks:
                 continue
             new = dict(p)
             try:
+                # Straight over the aimed grip out of reach: down to it a little sideways, as the
+                # look over it would have it (aside: 'slant'; the legs' check allows 10 mm).
                 new[which] = aside(arm, p, which, shift)
-                if new[which]['slant']:
-                    raise PlanError('straight over where it would aim is out of reach')
                 moved = translated(board, shift)
                 here = arm.positions() if which == 'pick' else (
                     new['pick']['hover'] if p['carry'] == 'straight' else plan['tuck'])
@@ -2834,7 +2834,8 @@ class NearLooks:
             entry.update(shift=shift.copy(), aimed=shift.copy())
             h, r = float(shift @ board.file_axis) * 1000, float(shift @ board.rank_axis) * 1000
             say(f'  {which} at {square} aimed {np.linalg.norm(shift) * 1000:.1f} mm aside ({h:+.1f} toward h, '
-                f'{r:+.1f} toward 8), as {guess["looks"]} looks there before found the arm needs it')
+                f'{r:+.1f} toward 8), as {guess["looks"]} looks there before found the arm needs it'
+                + (': down to it a little sideways' if new[which]['slant'] else ''))
         return p
 
     def piece(self, arm, plan, k, p, where):
