@@ -1912,7 +1912,8 @@ def capture_shots(wc, args, count, prompt, folder=None, prefix='shot'):
                 shots.append({'image': name, 'q': {n: float(v) for n, v in q.items()},
                               'counts': servos.counts(),
                               'corners': None if corners is None else corners.reshape(-1, 2).tolist()})
-                say(f'  took {name}' + ('' if corners is not None else ' (the board\'s corners not found)'))
+                say(f'  took {name}' + ('' if corners is not None else ' (the board\'s corners not found)')
+                    + '; joints, deg: ' + ', '.join(f'{n} {math.degrees(v):+.0f}' for n, v in q.items()))
                 still_since = now + 1.0     # the next one wants another still moment, a little later
     finally:
         camera.release()
