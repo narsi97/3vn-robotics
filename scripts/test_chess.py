@@ -849,6 +849,33 @@ class CarryTurn(unittest.TestCase):
             self.assertLessEqual(p['place']['turn'], cm.CARRY_TURN, move)
 
 
+class TallPieces(unittest.TestCase):
+    """The king and the queen stand far over where they are gripped: the open jaws clear their tops."""
+
+    def setUp(self):
+        self.said = quiet(self)
+        self.arm = planner()
+        self.pieces = cm.load_pieces()
+
+    def test_kd8_of_2026_12_22_lets_go_of_the_king_and_lifts_clear_of_its_top(self):
+        # Stockfish's Kd8 at 11:49 (the chess app's trial 114926), on the board measured 12-21
+        # 21:36: refused, the way back to the upright rest starting 0.5 mm over the king's top.
+        path = cb.RECORDS / 'chess-board-2026-12-21_213657.yaml'
+        if not path.exists():
+            self.skipTest(f'{path.name} is not here')
+        board, _, _ = cm.load_board(path, self.pieces)
+        position = cb.parse_fen('4k3/pp2pppp/2pp4/8/2PPP3/8/PP3PPP/4K3')
+        (p,) = cm.plan_move(self.arm, board, self.pieces, position, 'e8d8', rest())['steps']
+        self.assertGreater(p['rise_mm'], round(cm.MIN_RISE * 1000))
+        for which, square in (('pick', 'e8'), ('place', 'd8')):
+            gaps = self.arm.clearance(p[which]['hover'], p[which]['jaw'], (board.centre, board.up),
+                                      cm.obstacles(board, self.pieces, {square: 'k'}))
+            self.assertGreaterEqual(min(g for g, w in gaps if w != 'the board'), cm.CLEAR_MIN, which)
+        # A pawn stands 5 mm over where it is gripped: lifted the least, as before.
+        (pawn,) = cm.plan_move(self.arm, board, self.pieces, position, 'a7a6', rest())['steps']
+        self.assertEqual(pawn['rise_mm'], round(cm.MIN_RISE * 1000))
+
+
 # ------------------------------------------------------------ a move on the simulated bus
 
 class FakeRig:
