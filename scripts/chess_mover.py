@@ -1647,6 +1647,12 @@ def side_pair(wc, arm, camera, shots, images, k, d, pan_axis_xy):
     return ('near', 'far') if votes >= 0 else ('left', 'right')
 
 
+#: Seen from the arm, where the dark corner squares are with white on each side: a1 is dark, at
+#: white's left hand, and so is h8 across from it.
+DARK_CORNERS = {'near': 'far-right and near-left', 'far': 'far-right and near-left',
+                'left': 'far-left and near-right', 'right': 'far-left and near-right'}
+
+
 def half_turned(board):
     """The same board, its squares named from the other end: white sitting across from where it was."""
     return cb.Board(board.centre, -board.file_axis, -board.rank_axis, board.up, board.square)
@@ -1818,6 +1824,22 @@ def find_white(wc, args, warm, cam, k, d, board, pair, folder):
     return side, {**record, 'how': f'the board found in the picture: {found["how"]}', 'sides': scores}
 
 
+#: On a Mac a closed OpenCV window stays on screen, frozen, until it gets a few event cycles
+#: (2026-12-21 20:05: it hid the question asked in Terminal behind it).
+WINDOW_CLOSE_CYCLES = 5
+
+
+def close_windows(title=None):
+    """Close the camera window (`title`; all of them if None) so that it is gone from the screen."""
+    import cv2  # noqa: PLC0415
+    if title is None:
+        cv2.destroyAllWindows()
+    else:
+        cv2.destroyWindow(title)
+    for _ in range(WINDOW_CLOSE_CYCLES):
+        cv2.waitKey(1)
+
+
 def capture_shots(wc, args, count, prompt, folder=None, prefix='shot'):
     """
     Shots of the board from the limp arm, held still by hand: each the
@@ -1894,7 +1916,7 @@ def capture_shots(wc, args, count, prompt, folder=None, prefix='shot'):
                 still_since = now + 1.0     # the next one wants another still moment, a little later
     finally:
         camera.release()
-        cv2.destroyAllWindows()
+        close_windows()
         servos.link.close()
     return shots, model, k, d, warm, camera_on_link(warm), folder
 
@@ -1941,18 +1963,67 @@ def cmd_board(args):
         if not ok:
             say('  WARN  either white is not on the side given, or the board is turned a quarter: '
                 'from white\'s side the corner square on the right is light. Check, then run again.')
+    def record_for(board, white, white_by, white_seen):
+        record = {
+            'what': 'the chess board in the SO-101\'s base frame, from the wrist camera',
+            'date': datetime.date.today().isoformat(),
+            'provenance': 'measured',
+            'method': 'scripts/chess_mover.py board: the limp arm held still by hand, the wrist camera '
+                      'on the empty board; per shot base -> gripper (joints, URDF) -> camera (the '
+                      'profile\'s camera block) -> board (solvePnP on the 7 x 7 inner corners, the '
+                      'measured lens); the mean of the shots',
+            'white_sits': white,
+            'white_by': white_by,
+            **({'white_seen': white_seen} if white_seen else {}),
+            'camera': str(args.camera),
+            'camera_by': 'its fingers' if getattr(args, 'cameras_tried', None) else 'given',
+            **({'cameras_tried': {n: s for n, s in args.cameras_tried.items()}}
+               if getattr(args, 'cameras_tried', None) else {}),
+            'calibration': warm.profile['calibration']['record'],
+            'zeros': {n: warm.profile['joints'][n]['zero_count'] for n in shots[0]['counts']},
+            'camera_block': warm.part['camera'],
+            'lens': str(wc.LENS.relative_to(ROOT)),
+            'board': board.as_record(),
+            'corner0_in_base': [[round(float(v), 6) for v in row] for row in mean],
+            'fit': {**report, 'colours': None if dark is None else {
+                'dark_squares': round(dark, 1), 'light_squares': round(light, 1), 'a1_dark': bool(dark < light)}},
+            'tilt_deg': round(board.tilt_deg(), 2),
+            'mean_known_to_mm': round(mean_spread_mm(report['apart_mm']), 1),
+            'squares_mm': board.squares_mm(),
+            'shots': [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
+                       'q': {n: round(v, 5) for n, v in s['q'].items()}, 'counts': s['counts']} for s in shots],
+        }
+        if dropped:
+            record['shots_a_square_off'] = [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
+                                             'q': {n: round(v, 5) for n, v in s['q'].items()}} for s in dropped]
+        if args.surface:
+            record['surface_mm'] = args.surface if args.surface == 'measured' else float(args.surface)
+        if doubts:
+            record['not_used'] = doubts
+        return record
+
+    path = cb.RECORDS / f'chess-board-{folder.name.removeprefix("board-")}.yaml'
     white, white_by, white_seen = pair[0], 'given' if args.white else None, None
     if not args.white and doubts:
         white_by = 'not looked for: the board is not used'
     elif not args.white:
-        say(f'\n  the squares\' shades put white {pair[0]} or {pair[1]}; the pieces say which')
+        # The shots kept now: a run stopped before white's side is known keeps them.
+        early = record_for(board, None, 'not known yet', None)
+        early['not_used'] = ['white\'s side not known']
+        path.write_text(yaml.safe_dump(early, sort_keys=False))
+        last = last_board().get('white_sits')
+        say(f'\n  the squares\' shades put white {pair[0]} or {pair[1]}: seen from the arm, the dark corner '
+            f'squares are {DARK_CORNERS[pair[0]]}')
+        if last and last not in pair:
+            say(f'  NOTE  the last board had white {last}, its dark corners {DARK_CORNERS[last]}: this board is '
+                f'turned a quarter from that. If white still sits {last}, turn the board a quarter, then run '
+                'again (Q in the camera window, then q).')
         side, white_seen = find_white(wc, args, warm, cam, k, d, board, pair, folder)
         for s, seen in (white_seen.get('sides') or {}).items():
             say(f'  white {s}: ' + (f'the pieces white would have there {seen["lighter_by"]:+.2f} lighter than '
                                     'black\'s (as a share of the light squares\' brightness)'
                                     if seen['lighter_by'] is not None else 'too few pieces of each army seen')
                 + f' ({seen["white_pieces"]} white and {seen["black_pieces"]} black pieces seen)')
-        last = last_board().get('white_sits')
         if side:
             white, white_by = side, 'the pieces: the lighter army is white'
             if last and last != side:
@@ -1962,13 +2033,19 @@ def cmd_board(args):
             white, white_by = last, 'the last board (the pieces did not say)'
             say(f'  the pieces did not say clearly ({white_seen["how"]}): white sits {last}, as for the last board')
         else:
-            typed = None
-            while typed not in pair:
-                typed = pp.ask(f'The pieces did not say. Where does white sit, seen from the arm: {pair[0]} or '
-                               f'{pair[1]}? (q stops)')
+            while True:
+                typed = pp.ask(f'The pieces did not say. Type here where white sits, seen from the arm: '
+                               f'{pair[0]} or {pair[1]} (q stops)')
+                if typed in pair:
+                    break
                 if typed == 'q':
-                    say('  stopped: no board written')
+                    say(f'  stopped: the shots kept in {path.relative_to(ROOT)}, not used (white\'s side not known)')
                     return 1
+                if typed in cb.SIDES:
+                    say(f'  with white {typed} the dark corners would be {DARK_CORNERS[typed]}: this board is turned '
+                        'a quarter for that. Turn it a quarter and run again (q now)')
+                else:
+                    say(f'  type {pair[0]} or {pair[1]}, or q')
             white, white_by = typed, 'typed'
         say(f'  white sits {white} ({white_by})')
         if white != pair[0]:
@@ -1976,43 +2053,7 @@ def cmd_board(args):
     for sq in ('a1', 'h1', 'a8', 'h8'):
         p = board.centre_of(sq) * 1000
         say(f'  {sq} at x {p[0]:+.0f}  y {p[1]:+.0f}  z {p[2]:.1f} mm')
-    record = {
-        'what': 'the chess board in the SO-101\'s base frame, from the wrist camera',
-        'date': datetime.date.today().isoformat(),
-        'provenance': 'measured',
-        'method': 'scripts/chess_mover.py board: the limp arm held still by hand, the wrist camera '
-                  'on the empty board; per shot base -> gripper (joints, URDF) -> camera (the '
-                  'profile\'s camera block) -> board (solvePnP on the 7 x 7 inner corners, the '
-                  'measured lens); the mean of the shots',
-        'white_sits': white,
-        'white_by': white_by,
-        **({'white_seen': white_seen} if white_seen else {}),
-        'camera': str(args.camera),
-        'camera_by': 'its fingers' if getattr(args, 'cameras_tried', None) else 'given',
-        **({'cameras_tried': {n: s for n, s in args.cameras_tried.items()}}
-           if getattr(args, 'cameras_tried', None) else {}),
-        'calibration': warm.profile['calibration']['record'],
-        'zeros': {n: warm.profile['joints'][n]['zero_count'] for n in shots[0]['counts']},
-        'camera_block': warm.part['camera'],
-        'lens': str(wc.LENS.relative_to(ROOT)),
-        'board': board.as_record(),
-        'corner0_in_base': [[round(float(v), 6) for v in row] for row in mean],
-        'fit': {**report, 'colours': None if dark is None else {
-            'dark_squares': round(dark, 1), 'light_squares': round(light, 1), 'a1_dark': bool(dark < light)}},
-        'tilt_deg': round(board.tilt_deg(), 2),
-        'mean_known_to_mm': round(mean_spread_mm(report['apart_mm']), 1),
-        'squares_mm': board.squares_mm(),
-        'shots': [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
-                   'q': {n: round(v, 5) for n, v in s['q'].items()}, 'counts': s['counts']} for s in shots],
-    }
-    if dropped:
-        record['shots_a_square_off'] = [{'image': f'{folder.relative_to(ROOT)}/{s["image"]}',
-                                         'q': {n: round(v, 5) for n, v in s['q'].items()}} for s in dropped]
-    if args.surface:
-        record['surface_mm'] = args.surface if args.surface == 'measured' else float(args.surface)
-    if doubts:
-        record['not_used'] = doubts
-    path = cb.RECORDS / f'chess-board-{folder.name.removeprefix("board-")}.yaml'
+    record = record_for(board, white, white_by, white_seen)
     path.write_text(yaml.safe_dump(record, sort_keys=False))
     if doubts:
         wrong_camera = len(doubts) > 1 or 'apart' not in doubts[0]
@@ -2963,10 +3004,10 @@ def click_point(image, title):
         cv2.imshow(title, view)
         key = cv2.waitKey(30) & 0xFF
         if key in (13, 10, ord(' ')) and clicked:
-            cv2.destroyWindow(title)
+            close_windows(title)
             return clicked[0]
         if key in (ord('q'), 27):
-            cv2.destroyWindow(title)
+            close_windows(title)
             return None
 
 
