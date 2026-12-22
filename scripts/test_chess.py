@@ -735,6 +735,53 @@ class FakeRig:
         return ''
 
 
+class WristFingers(unittest.TestCase):
+    """The camera placed by the fingers in its own pictures (scripts/wrist_fingers.py)."""
+
+    JAW = 0.27
+
+    def test_the_fingers_shift_is_found_from_pictures_with_them_on_other_pixels(self):
+        import wrist_fingers as wf
+        fingers = wf.Fingers(self.JAW)
+        shift = np.array([0.005, -0.002, 0.0])
+        fixed, moving = fingers.render('fixed', shift), fingers.render('moving', shift)
+        rng = np.random.default_rng(7)
+        pictures = []
+        for _ in range(8):
+            p = cv2.GaussianBlur(rng.integers(0, 255, (480, 640, 3)).astype(np.uint8), (5, 5), 0)
+            p[fixed > 0] = (30, 30, 30)
+            p[moving > 0] = (230, 230, 230)
+            pictures.append(p)
+        found = wf.measure(pictures, self.JAW)
+        self.assertLess(abs(found['shift_mm'][0] - 5.0), 0.6, found)
+        self.assertLess(abs(found['shift_mm'][1] + 2.0), 0.6, found)
+        self.assertGreater(found['overlap']['shifted'], 0.9)
+        self.assertLess(found['overlap']['as_recorded'], found['overlap']['shifted'])
+        self.assertLess(abs(found['moving_finger']['shift_mm'][0] - 5.0), 0.6, found)
+
+    def test_the_mover_sees_the_gripper_moved_by_the_newest_record_for_its_camera(self):
+        import wrist_camera as wc
+        warm = wc.Arm(wc.load_profile())
+        camera = {k: warm.part['camera'][k] for k in ('at_mm', 'look', 'up')}
+        q = dict(cm.PARK, shoulder_pan=0.3, gripper=0.2)
+        tip = warm.link_pose(q) @ np.array([0.0, -0.09, 0.0, 1.0])     # a point riding on the gripper
+        as_recorded = np.linalg.inv(warm.link_pose(q) @ warm.camera_on_link(warm.part['camera'])) @ tip
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            old = dict(camera, at_mm=[0.0, 60.0, 10.0])
+            (folder / 'wrist-fingers-2026-12-20_100000.yaml').write_text(
+                yaml.safe_dump({'camera': old, 'shift_mm': [1.0, 1.0, 0.0]}))
+            said = quiet(self)
+            self.assertTrue(np.allclose(cm.camera_on_link(warm, folder),
+                                        warm.camera_on_link(warm.part['camera'])),
+                            'a record for another camera placement is not used')
+            self.assertTrue(any('another wrist camera record' in s for s in said))
+            (folder / 'wrist-fingers-2026-12-21_100000.yaml').write_text(
+                yaml.safe_dump({'camera': camera, 'shift_mm': [7.6, -3.4, 0.0]}))
+            seen = np.linalg.inv(warm.link_pose(q) @ cm.camera_on_link(warm, folder)) @ tip
+        self.assertTrue(np.allclose((seen - as_recorded)[:3] * 1000, [7.6, -3.4, 0.0], atol=1e-6))
+
+
 class CameraOpen(unittest.TestCase):
 
     def test_a_camera_that_gives_no_first_picture_is_opened_again(self):
@@ -936,7 +983,7 @@ class FakeCamera:
         self.error = error
         self.warm = wc.Arm(wc.load_profile())
         self.model, self.k, self.d = wc.load_lens()
-        self.cam = self.warm.camera_on_link(self.warm.part['camera'])
+        self.cam = cm.camera_on_link(self.warm)      # the camera where the mover has it
 
     def error_at(self, q):
         if self.error is None:

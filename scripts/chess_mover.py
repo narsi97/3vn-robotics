@@ -58,6 +58,10 @@ Every leg is checked before torque goes on, the fingers against the
 pieces standing beside the square, and a square the reach map refused
 is refused. Each move goes to datasets/trials/chess-<time>.yaml.
 
+Where the jaw is in the camera's pictures comes from the profile's camera
+record, moved by the newest datasets/calibration/wrist-fingers-<time>.yaml
+(scripts/wrist_fingers.py: the fingers' own pixels in the saved looks).
+
 `rest`: the arm takes hold where it is and lets go when you say, into
 your hand: fold it down to its folded rest, turned away from the board.
 
@@ -102,6 +106,7 @@ LOG_PATH = OUT / 'session.log'
 SEEN = OUT / 'board-seen.yaml'                 # where the looks found the board
 POSITION = OUT / 'position.txt'
 TRIALS = ROOT / 'datasets/trials'
+CALIBRATION = cb.RECORDS                       # the board, its reach, the wrist camera by its fingers
 
 #: The arm folded at its rest, limp, with the wrist camera mount on, as read
 #: on 2026-12-17 (datasets/calibration/rest-2026-12-17.yaml, kept with that
@@ -1226,6 +1231,39 @@ def open_look_camera(camera, model):
             time.sleep(CAMERA_PAUSE_S)
 
 
+def finger_shift(warm, folder=None):
+    """
+    (record name, shift m) from the newest wrist-fingers record (scripts/wrist_fingers.py): how far
+    the gripper is, as the camera sees it, from where the camera's record puts it. None if there
+    is none, or it was measured against another camera record than the profile has now.
+    """
+    files = sorted((folder or CALIBRATION).glob('wrist-fingers-*.yaml'))
+    if not files:
+        return None
+    record = yaml.safe_load(files[-1].read_text())
+    camera = warm.part['camera']
+    if any(not np.allclose(record['camera'][k], camera[k], atol=1e-4) for k in record['camera']):
+        say(f'  {files[-1].name} was measured against another wrist camera record than the profile '
+            'has now: not used. Measure it again: python3 scripts/wrist_fingers.py')
+        return None
+    return files[-1].name, np.asarray(record['shift_mm'], float) / 1000
+
+
+def camera_on_link(warm, folder=None):
+    """
+    link -> camera, from the profile's camera record, then moved by the fingers' shift: the
+    gripper, as this camera sees it, where the pictures show its fingers (2026-12-21: 7.7 mm
+    from where the 2026-12-16 record put it, the jaw aimed that far beside a pawn it missed).
+    """
+    on = warm.camera_on_link(warm.part['camera'])
+    found = finger_shift(warm, folder)
+    if found is None:
+        return on
+    fix = np.eye(4)
+    fix[:3, 3] = -found[1]
+    return on @ fix
+
+
 class WristCamera:
     """The wrist camera through the arm's joints: opened at its first picture, open until close()."""
 
@@ -1234,7 +1272,12 @@ class WristCamera:
         self.number, self.cam = number, None
         self.warm = wc.Arm(wc.load_profile())
         self.model, self.k, self.d = wc.load_lens()
-        self.on_link = self.warm.camera_on_link(self.warm.part['camera'])
+        self.fingers = finger_shift(self.warm)
+        self.on_link = camera_on_link(self.warm)
+        if self.fingers:
+            x, y, _ = self.fingers[1] * 1000
+            say(f'  the wrist camera placed by its fingers ({self.fingers[0]}): the gripper '
+                f'{x:+.1f} mm across, {y:+.1f} mm down its picture from the camera record')
 
     def camera_in_base(self, q):
         return self.warm.link_pose(q) @ self.on_link
@@ -1503,7 +1546,7 @@ def capture_shots(wc, args, count, prompt):
         camera.release()
         cv2.destroyAllWindows()
         servos.link.close()
-    return shots, model, k, d, warm, warm.camera_on_link(warm.part['camera']), folder
+    return shots, model, k, d, warm, camera_on_link(warm), folder
 
 
 def cmd_board(args):
@@ -2396,6 +2439,9 @@ def cmd_move(args):
         folder = OUT / f'look-move-{stamp()}'
         eye = None if args.no_look else WristCamera(camera)
         near = None if args.no_look else NearLooks(eye, pieces, folder)
+        if eye and eye.fingers:
+            record['camera_by_fingers'] = {'record': eye.fingers[0],
+                                           'shift_mm': [round(float(v) * 1000, 1) for v in eye.fingers[1]]}
 
         def look(arm_, plan_):
             nonlocal state
