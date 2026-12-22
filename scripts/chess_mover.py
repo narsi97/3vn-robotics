@@ -2422,7 +2422,7 @@ def cmd_move(args):
               'provenance': 'measured', 'board': board_path.name, 'move': args.move,
               'position_before': cb.to_fen(position), 'outcome': None}
     path = TRIALS / f'chess-{stamp()}.yaml'
-    seen, eye = {}, None
+    seen, eye, side = {}, None, None
     try:
         q0 = check_start(arm)
         look_q = None if args.no_look else look_pose(measured, q0)
@@ -2481,6 +2481,10 @@ def cmd_move(args):
         if plan['turned']:
             pp.wait('The arm turns itself aside first, still folded, its jaw low over the table: '
                     'is the table clear beside it on that side?')
+        import side_camera  # noqa: PLC0415  (the laptop camera beside the board, if placed: a picture now)
+        side = side_camera.Watch.start(folder, camera, say, records_in=board_path.parent)
+        if side:
+            record['side_camera'] = side.record()
         say('\n  Hand on the power switch. ' + (
             'From the upright rest the arm unfolds over the board.' if plan['parked'] else
             'The arm comes up out of its fold first, then goes over the board.'))
@@ -2490,8 +2494,10 @@ def cmd_move(args):
         OUT.mkdir(parents=True, exist_ok=True)
         POSITION.write_text(cb.to_fen(plan['after']) + '\n')
         say(f'\n  {args.move} done. The position is now {cb.to_fen(plan["after"])}')
+        if side:
+            record['landed'] = side.landed(position, plan['after'], pieces)
         last = plan['steps'][-1]['to']
-        if last != cb.CAPTURED:
+        if last != cb.CAPTURED and not any('offset_mm' in r for r in record.get('landed', [])):
             say(f'  How far did it land? make chess-look SQUARE={last}')
     except KeyboardInterrupt:
         arm.hold()
@@ -2504,6 +2510,8 @@ def cmd_move(args):
     finally:
         if eye is not None:
             eye.close()
+        if side is not None:
+            side.close()
         if 'moving_since' in seen:
             end = seen.get('back_at_rest', time.monotonic())
             record['cycle_s' if 'back_at_rest' in seen else 'stopped_after_s'] = round(

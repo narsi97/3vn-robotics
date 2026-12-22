@@ -625,6 +625,62 @@ chess-rest: camera-host
 chess-test: camera-host
 	$(HOST_PY) -I scripts/test_chess.py
 
+# The laptop's own camera, set fixed beside the chess board (scripts/side_camera.py):
+# where a piece landed after a move, with no one holding the arm. Its steps run in
+# Terminal.app (camera permission, as above). SIDE_CAMERA is its number (make
+# camera-list): on this Mac the FaceTime HD camera is 1, the wrist camera 0.
+#   make side-cam-lens-capture   its lens: hold the EMPTY board in front of it, still, at many
+#                                places and tilts, into every part of the picture (it saves
+#                                by itself when the board is held still at a new view)
+#   make side-cam-lens           -> src/threevn_robot_description/config/mac_side_camera.yaml
+#   make side-place WHITE=left   where it stands against the EMPTY board, set where it stays
+#                                (WHITE: near|far|left|right, as the laptop camera sees it);
+#                                again after the camera or the board is moved
+#   make side-check              is the board still where it was placed (a picture, no arm)
+#   make side-look SQUARE=b5     where the piece on b5 landed, into the newest chess trial
+#   make side-test               offline tests: no camera, no arm
+# Once it is placed, make chess-move takes a picture with it before the arm moves and one
+# after, and measures by itself where each piece it put down landed.
+.PHONY: side-cam-lens-capture side-cam-lens side-place side-check side-look side-test
+SIDE_SHOTS  := datasets/camera-calibration/side
+SIDE_LENS   := src/threevn_robot_description/config/mac_side_camera.yaml
+SIDE_WIDTH  ?= 1280
+SIDE_HEIGHT ?= 720
+side-cam-lens-capture: camera-host
+	@f=$${TMPDIR:-/tmp}/3vn-side-lens-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/camera_host.py capture --auto --camera %s --shots %s --cols 7 --rows 7 --width %s --height %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(or $(SIDE_CAMERA),1)" "$(SIDE_SHOTS)" "$(SIDE_WIDTH)" "$(SIDE_HEIGHT)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+side-cam-lens: camera-host
+	$(HOST_PY) -I scripts/camera_host.py calibrate --square-mm 25.4 --cols 7 --rows 7 \
+	  --width $(SIDE_WIDTH) --height $(SIDE_HEIGHT) --shots $(SIDE_SHOTS) --out $(SIDE_LENS) \
+	  --name mac_side --title 'laptop camera (FaceTime HD), beside the chess board' \
+	  --hfov-deg 65 --free-board $(ARGS)
+
+side-place: camera-host
+	@test -n "$(WHITE)" || { echo "  WHITE=near|far|left|right: where white sits, as the laptop camera sees it"; exit 1; }
+	@f=$${TMPDIR:-/tmp}/3vn-side-place-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py place --white %s --camera %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(WHITE)" "$(or $(SIDE_CAMERA),1)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+side-check: camera-host
+	@f=$${TMPDIR:-/tmp}/3vn-side-check-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py check %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(if $(SIDE_CAMERA),--camera $(SIDE_CAMERA))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+side-look: camera-host
+	@test -n "$(SQUARE)" || { echo "  SQUARE=b5: the square the piece was put on"; exit 1; }
+	@f=$${TMPDIR:-/tmp}/3vn-side-look-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(if $(SIDE_CAMERA),--camera $(SIDE_CAMERA))" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+side-test: camera-host
+	$(HOST_PY) -I scripts/test_side_camera.py
+
 # Where each joint of the real arm really stops: a slow, low-torque sweep of
 # each joint, planned through the kinematics first. Prompts for go, so Terminal.
 arm-range:
