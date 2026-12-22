@@ -989,7 +989,7 @@ class BoardWithoutWhite(unittest.TestCase):
         raw = yaml.safe_load(yaml.safe_dump(PIECES))
         self.pieces_path = tmp / 'pieces.yaml'
         self.pieces_path.write_text(yaml.safe_dump(raw))
-        self.tmp, self.poses, self.pieces_shot = tmp, [], True
+        self.tmp, self.poses, self.pieces_shot, self.grid_off = tmp, [], True, None
         self.cam = np.eye(4)
         self.cam[:3, 3] = (0.01, -0.06, 0.02)
         self.corner0 = corner0_at(self.CENTRE, 7)
@@ -1020,6 +1020,8 @@ class BoardWithoutWhite(unittest.TestCase):
             self.poses.append(camera @ np.linalg.inv(self.cam))
             cv2.imwrite(str(folder / f'{prefix}-{n}.png'), image)
             corners = camera_host.find_corners(image, cb.PATTERN)
+            if prefix == 'shot' and self.grid_off:
+                corners = GridNamedRight.grid_px(self.corner0, camera, *self.grid_off)
             shots.append({'image': f'{prefix}-{n}.png', 'q': {'shot': float(len(self.poses) - 1), 'gripper': 0.05},
                           'counts': {}, 'corners': None if corners is None else corners.reshape(-1, 2).tolist()})
         return shots, None, K, D, self.arm, self.cam, folder
@@ -1082,6 +1084,90 @@ class BoardWithoutWhite(unittest.TestCase):
         self.assertEqual((kept['white_sits'], kept['not_used']), (None, ['white\'s side not known']))
         self.assertEqual(len(kept['shots']), 3)
 
+
+    def test_every_shot_a_square_off_still_gives_the_board_and_white_s_side(self):
+        # 2026-12-21 20:26 and 20:35: the finder took the board's edge for a row of corners in all
+        # five shots: the squares then put white left or right, the middle a square out.
+        self.grid_off = (0, -1)
+        code, record = self.run_board()
+        self.assertEqual(code, 0, self.said[-5:])
+        self.assertEqual(record['white_sits'], 'far')
+        self.assertEqual([s.get('grid_moved') for s in record['shots']], [[0, 1]] * 3)
+        self.assertLess(self.a1_off_mm(record), 1.5)
+
+
+class GridNamedRight(unittest.TestCase):
+    """The finder's grid of corners a square off, the board's edge taken for a row of them, named right again."""
+
+    CENTRE = np.array((0.25, -0.012, 0.02))
+    EYE = (0.17, 0.0, 0.30)
+    WIDE = np.array([-0.32, 0.12, 0.0, 0.0, -0.02])      # a wide lens's barrel, as the wrist camera's
+
+    @staticmethod
+    def grid_px(corner0, camera, di, dj, k=K, d=D):
+        """The 7 x 7 corners' pixels, the grid's lines moved (di, dj) squares: (0, -1) puts its first row on the board's edge."""
+        s = cb.SQUARE
+        pts = np.array([corner0[:3, :3] @ np.array([(i + di) * s, (j + dj) * s, 0.0]) + corner0[:3, 3]
+                        for j in range(7) for i in range(7)])
+        into = np.linalg.inv(camera)
+        px, _ = cv2.projectPoints(pts @ into[:3, :3].T + into[:3, 3], np.zeros(3), np.zeros(3), k, d)
+        return px.reshape(-1, 2)
+
+    def picture(self, d=D, fingers=False):
+        corner0 = corner0_at(self.CENTRE, 4)
+        truth = cb.orient(corner0, 'far', cm.pan_axis()[:2])
+        camera = look_at(np.array(self.EYE), self.CENTRE)
+        image = draw_board(camera, corner0, truth, k=K, d=d)
+        keep_out = np.zeros(image.shape[:2], bool)
+        if fingers:
+            # the gripper's two fingers up from the picture's bottom: a white one and a black one
+            keep_out = np.zeros(image.shape[:2], bool)
+            for x0, x1, shade in ((170, 330, 225), (390, 530, 15)):
+                image[360:, x0:x1] = shade
+                keep_out[345:, x0 - 8:x1 + 8] = True
+        return corner0, camera, image, keep_out
+
+    def test_where_the_fingers_are_not_known_both_signs_are_asked_for(self):
+        corner0, camera, image, _ = self.picture()
+        found = self.grid_px(corner0, camera, -1, 0)          # the frame past it out of the picture
+        _, moved, rows = cm.grid_named_right(image, found, K, D, None)
+        self.assertEqual(moved, (0, 0), rows)
+        found = self.grid_px(corner0, camera, 0, -1)          # both signs seen
+        _, moved, rows = cm.grid_named_right(image, found, K, D, None)
+        self.assertEqual(moved, (0, 1), rows)
+
+    def check(self, d=D, fingers=False):
+        corner0, camera, image, keep_out = self.picture(d, fingers)
+        right = self.grid_px(corner0, camera, 0, 0, d=d)
+        for off in ((0, 0), (0, -1), (0, 1), (-1, 0), (1, 0), (1, -1)):
+            with self.subTest(off=off, distorted=bool(np.any(d)), fingers=fingers):
+                found = self.grid_px(corner0, camera, *off, d=d)
+                corners, moved, rows = cm.grid_named_right(image, found, K, d, keep_out)
+                self.assertEqual(moved, (-off[0], -off[1]), rows)
+                self.assertLess(float(np.max(np.linalg.norm(corners - right, axis=1))), 0.5)
+
+    def test_a_grid_a_square_off_any_way_is_named_right_and_a_right_one_kept(self):
+        self.check()
+
+    def test_through_a_wide_lens(self):
+        self.check(d=self.WIDE)
+
+    def test_with_the_fingers_over_the_near_row(self):
+        self.check(fingers=True)
+
+    def test_the_real_shots_of_20_35_are_moved_and_those_of_15_39_kept(self):
+        import wrist_camera as wc  # noqa: PLC0415
+        import camera_host  # noqa: PLC0415
+        shots = {'board-2026-12-21_203553': (0, 1), 'board-2026-12-21_153951': (0, 0)}
+        here = [f for f in shots if (cm.OUT / f / 'shot-0.png').exists()]
+        if not here:
+            self.skipTest('the real shots are not in this checkout')
+        _, k, d = wc.load_lens()
+        for folder in here:
+            image = cv2.imread(str(cm.OUT / folder / 'shot-0.png'))
+            found = camera_host.find_corners(image, cb.PATTERN).reshape(-1, 2)
+            _, moved, rows = cm.grid_named_right(image, found, k, d)
+            self.assertEqual(moved, shots[folder], (folder, rows))
 
 class BallTops(unittest.TestCase):
 
