@@ -5,7 +5,7 @@
 Move a chess piece on the real board with the SO-101: no trained model,
 the board is a fixed grid and every move is planned from its geometry.
 
-    make chess-board WHITE=near     where the board is: one wrist-camera look at it (Terminal)
+    make chess-board                where the board is, and which side white sits on (Terminal)
     make chess-reach                which squares the arm can reach, offline
     make chess-move MOVE=e2e4       the arm makes the move
     make chess-look SQUARE=e4       how far the piece landed from the square's centre (Terminal)
@@ -20,9 +20,17 @@ in the arm's base frame: base -> gripper (the joints through the URDF)
 -> camera (the profile's measured camera block) -> board (the corners
 through the measured lens). Their mean is kept, their spread says how
 far to trust it. Which side white sits on, as seen from the arm, says
-which edge is rank 1; the colours check it (a1 is dark). A shot whose
-corners come out a square off (the light strip along the board's edge
-taken for a row of them: 2 of 5 shots, 2026-12-21) is left out.
+which edge is rank 1. The squares' shades say it is one of two sides
+across from each other (a1 is dark, and so is h8); then you set the
+pieces up and hold the arm over the board once more, and the lighter
+army is white, whatever the set's two shades (each piece read on its
+body against the light squares near it). WHITE= names the side instead.
+A shot whose corners come out a square off (the light strip along the
+board's edge taken for a row of them: 2 of 5 shots, 2026-12-21) is left
+out. The wrist camera is found first, unless WRIST_CAMERA= names it:
+the camera whose picture shows the gripper's fingers where they ride,
+the black one dark and the white one light (camera numbers change as
+cameras come and go).
 -> datasets/calibration/chess-board-<time>.yaml
 
 `reach`: for every square, a pinch planned with the jaws straight down
@@ -1482,11 +1490,340 @@ def colour_check(wc, image, camera_in_base, board, k, d):
     return float(np.mean(shade[True])), float(np.mean(shade[False]))
 
 
-def capture_shots(wc, args, count, prompt):
+# ------------------------------------------------------------ which camera, which side
+
+#: The wrist camera told from any other by the gripper's own fingers, at the bottom of its
+#: picture where the camera record and the jaw's angle put them: the fixed finger black, the
+#: moving one white. 2026-12-21, 33 pictures: the wrist camera's white finger 67 to 125
+#: brighter than its black one (that one 7 to 22 of 255); the Mac's own camera, looking at the
+#: room, 6 to 10 (the table under both).
+FINGERS_APART = 35          # the white finger's middle at least this much brighter, of 255
+FINGER_DARK_MAX = 60        # the black finger's middle at most this bright
+FINGER_CORE_PX = 300        # each finger's middle at least this many pixels in the picture
+CAMERAS_TRIED = 4           # camera numbers 0 .. 3
+CAMERA_WARMUP = 10          # pictures let go before the one judged: the exposure settles
+
+
+def finger_masks(warm, jaw):
+    """The gripper's two fingers in the wrist camera's picture, at jaw angle `jaw`: {'fixed', 'moving'} masks."""
+    import wrist_fingers as wf  # noqa: PLC0415
+    found = finger_shift(warm)
+    fingers = wf.Fingers(jaw)
+    return {w: fingers.render(w, np.zeros(3) if found is None else found[1]).astype(bool)
+            for w in ('fixed', 'moving')}
+
+
+def finger_cores(masks):
+    """The middles of the fingers' masks: their edges, where the model may be a little off, left out."""
+    import cv2  # noqa: PLC0415
+    return {w: cv2.erode(m.astype(np.uint8), np.ones((11, 11), np.uint8)).astype(bool) for w, m in masks.items()}
+
+
+def fingers_seen(image, cores):
+    """
+    The fingers' middles in a picture: {'white', 'black': mean brightness of 255, 'wrist':
+    they look like the gripper's own}. None if too little of them is in the picture.
+    """
+    import cv2  # noqa: PLC0415
+    grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    if grey.shape != cores['fixed'].shape:
+        return None
+    white, black = grey[cores['moving']], grey[cores['fixed']]
+    if min(white.size, black.size) < FINGER_CORE_PX:
+        return None
+    w, b = float(white.mean()), float(black.mean())
+    return {'white': round(w, 1), 'black': round(b, 1),
+            'wrist': bool(w - b >= FINGERS_APART and b <= FINGER_DARK_MAX)}
+
+
+def probe_camera(number, model):
+    """One picture from camera `number` once its exposure settles, at the lens's size; else why not."""
+    import cv2  # noqa: PLC0415
+    capture = cv2.VideoCapture(number)
+    frame = None
+    try:
+        if not capture.isOpened():
+            return 'does not open'
+        capture.set(cv2.CAP_PROP_FRAME_WIDTH, model.width)
+        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, model.height)
+        for _ in range(CAMERA_WARMUP):
+            ok, picture = capture.read()
+            if ok:
+                frame = picture
+    finally:
+        capture.release()
+    if frame is None:
+        return 'gives no picture'
+    if frame.shape[:2] != (model.height, model.width):
+        return f'gives {frame.shape[1]} x {frame.shape[0]}, not the wrist camera\'s {model.width} x {model.height}'
+    return frame
+
+
+def find_wrist_camera(warm, model, jaw, first=None, numbers=range(CAMERAS_TRIED)):
+    """
+    The wrist camera's number: each camera is tried in turn (`first`, the one the board was
+    last measured with, before the others) until one shows the gripper's fingers where they
+    should be. Camera numbers change when cameras are plugged in or out. Returns (number or
+    None, {number: what it showed}).
+    """
+    cores = finger_cores(finger_masks(warm, jaw))
+    order = [int(first)] if first is not None and str(first).isdigit() else []
+    order += [n for n in numbers if n not in order]
+    seen = {}
+    for number in order:
+        frame = probe_camera(number, model)
+        if isinstance(frame, str):
+            seen[number] = frame
+            continue
+        test = fingers_seen(frame, cores)
+        seen[number] = test or 'shows too little where the fingers should be'
+        if test and test['wrist']:
+            break
+    found = [n for n, s in seen.items() if isinstance(s, dict) and s['wrist']]
+    return (found[0] if found else None), seen
+
+
+def wrist_camera_number(servos, warm, model):
+    """
+    The wrist camera found by its fingers (find_wrist_camera), the arm asked to be lifted into the
+    light until one shows them. Returns (number, {number: what it showed}).
+    """
+    say('  looking for the wrist camera: the one that shows the gripper\'s fingers (a number '
+        'with no camera behind it may print a warning; that is all right)')
+    while True:
+        number, seen = find_wrist_camera(warm, model, servos.positions()['gripper'], first=last_board_camera())
+        for line in said_seen(seen):
+            say(f'    {line}')
+        if number is not None:
+            say(f'  the wrist camera is camera {number}')
+            return number, seen
+        if pp.ask('No camera showed the gripper\'s fingers at the bottom of its picture. Lift the arm so '
+                  'the fingers are in the light, the jaw nearly closed, then Enter to look again (q stops)') == 'q':
+            raise RuntimeError('no camera showed the gripper\'s fingers. Is the wrist camera plugged in? '
+                               'Or name it: make chess-board WRIST_CAMERA=<0, 1, ...>')
+
+
+def said_seen(seen):
+    """What each camera tried showed, a line each."""
+    out = []
+    for number, what in seen.items():
+        if isinstance(what, str):
+            out.append(f'camera {number} {what}')
+        else:
+            out.append(f'camera {number}: where the fingers should be, {what["white"]:.0f} (white one) and '
+                       f'{what["black"]:.0f} (black one) of 255: '
+                       + ('the gripper\'s fingers' if what['wrist'] else 'not the gripper\'s fingers'))
+    return out
+
+
+def last_board() -> dict:
+    """The latest board record, {} if there is none."""
+    try:
+        return yaml.safe_load((cb.RECORDS / cb.BOARD_LATEST.read_text().strip()).read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+
+
+def last_board_camera():
+    """The camera number the latest board was measured with, if it says."""
+    camera = str(last_board().get('camera') or '')
+    return camera if camera.isdigit() else None
+
+
+def side_pair(wc, arm, camera, shots, images, k, d, pan_axis_xy):
+    """
+    The two sides white may sit on, from the empty board's shots: a1 is dark, so the squares'
+    shades tell the board's quarter turns apart, but not its half turn (a1 and h8 are both
+    dark). Each shot says; most win. Returns ('near', 'far') or ('left', 'right').
+    """
+    points = wc.board_points(cb.PATTERN, cb.SQUARE * 1000)
+    poses, _ = board_poses(wc, arm, camera, shots, k, d, points)
+    votes = 0
+    for shot, pose, image in zip(shots, poses, images):
+        dark, light = colour_check(wc, image, arm.link_pose(shot['q']) @ camera,
+                                   cb.orient(pose, 'near', pan_axis_xy), k, d)
+        if dark is not None:
+            votes += 1 if dark < light else -1
+    return ('near', 'far') if votes >= 0 else ('left', 'right')
+
+
+def half_turned(board):
+    """The same board, its squares named from the other end: white sitting across from where it was."""
+    return cb.Board(board.centre, -board.file_axis, -board.rank_axis, board.up, board.square)
+
+
+#: White's side told by its pieces: the lighter army is white, whatever the set's two shades.
+#: Each piece's brightness is read on its axis, at PIECE_LOOK_HEIGHTS of its height, as a share
+#: of the light squares' where it stands (a slope fitted across the empty ones): a lamp brighter
+#: at one end of the board, or the lens darker at its edges, then counts for little (brightness,
+#: not Lab's lightness, which a lamp twice as bright does not double). A reading counts only where it is not
+#: what the empty board would show there, the square behind that point on the camera's line
+#: of sight, light or dark: so a square with no piece on it says nothing (2026-12-21: read
+#: without that, the real empty board's far end, the wood border and the table behind it,
+#: came out 0.2 to 0.3 darker than its near end). The two armies' middles must differ by
+#: WHITE_MARGIN.
+WHITE_MARGIN = 0.15
+PIECES_SEEN_MIN = 4                     # pieces of each colour seen
+PIECE_LOOK_HEIGHTS = (0.45, 0.6, 0.75)  # where on a piece its shade is read: shares of its height
+LIGHT_NEAR = 2.5                        # squares: with too few light squares for a slope, those this near
+NOT_THE_BOARD = 0.25                    # a reading this far from the square behind it is a piece's
+EDGE_CLEAR = 0.004                      # m: a line of sight meeting the board nearer a square's edge says nothing
+
+
+def piece_shades(image, camera_in_base, board, position, pieces, k, d, keep_out=None):
+    """
+    Each piece's brightness in a picture of the board, as a share of the light squares' where it
+    stands, from the readings on its body that are not what the empty board would show
+    there. `keep_out`: pixels not to read (the gripper's fingers). Returns {square: share}
+    for the pieces seen.
+    """
+    import cv2  # noqa: PLC0415
+    lightness = (image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)).astype(float)
+    h, w = lightness.shape
+    into = np.linalg.inv(camera_in_base)
+    eye = camera_in_base[:3, 3]
+    fx = float(np.asarray(k)[0, 0])
+
+    def read(point, radius_m):
+        p = into[:3, :3] @ point + into[:3, 3]
+        if p[2] < 0.02:
+            return None
+        px = cv2.projectPoints(p.reshape(1, 3), np.zeros(3), np.zeros(3), k, d)[0].reshape(2)
+        r = max(1, int(round(fx * radius_m / p[2])))
+        u, v = int(round(px[0])), int(round(px[1]))
+        if not (r <= u < w - r and r <= v < h - r):
+            return None
+        dy, dx = np.mgrid[-r:r + 1, -r:r + 1]
+        use = dx * dx + dy * dy <= r * r
+        if keep_out is not None:
+            use &= ~keep_out[v - r:v + r + 1, u - r:u + r + 1]
+        values = lightness[v - r:v + r + 1, u - r:u + r + 1][use]
+        return float(np.median(values)) if values.size >= 5 else None
+
+    def behind(point):
+        """The square the camera's line of sight through `point` meets the board's top on, if clear of its edges."""
+        ray = point - eye
+        t = ((board.centre - eye) @ board.up) / (ray @ board.up)
+        rel = eye + t * ray - board.centre
+        f, r = rel @ board.file_axis / board.square + 4, rel @ board.rank_axis / board.square + 4
+        if not (0 <= f < 8 and 0 <= r < 8):
+            return None
+        edge = min(f % 1, 1 - f % 1, r % 1, 1 - r % 1) * board.square
+        return cb.square_name(int(f), int(r)) if edge >= EDGE_CLEAR else None
+
+    def file_rank(name):
+        return np.array((ord(name[0]) - ord('a'), int(name[1]) - 1))
+
+    light, dark = {}, []
+    for name in cb.all_squares():
+        if name not in position:
+            value = read(board.centre_of(name), 0.3 * board.square)
+            if value is not None:
+                if cb.dark(name):
+                    dark.append(value)
+                else:
+                    light[name] = value
+    if not light or not dark:
+        return {}
+    middle = max(1.0, float(np.median(list(light.values()))))
+    dark_share = float(np.median(dark)) / middle
+    # The light squares' brightness as a slope across the board, read at each piece's own square:
+    # under a lamp at one end the light squares a rank or two away are lit differently.
+    at = np.array([file_rank(n) for n in light], float)
+    slope = None
+    if len(light) >= 6 and np.ptp(at[:, 0]) >= 2 and np.ptp(at[:, 1]) >= 2:
+        slope = np.linalg.lstsq(np.c_[np.ones(len(at)), at], np.array(list(light.values())), rcond=None)[0]
+    out = {}
+    for name, letter in position.items():
+        sizes = cb.piece_sizes(pieces, letter)
+        if slope is not None:
+            ref = float(np.clip(slope @ np.r_[1.0, file_rank(name)], 0.7 * middle, 1.3 * middle))
+        else:
+            near = [v for n, v in light.items() if np.linalg.norm(file_rank(n) - file_rank(name)) <= LIGHT_NEAR]
+            ref = max(1.0, float(np.median(near or list(light.values()))))
+        kept = []
+        for share in PIECE_LOOK_HEIGHTS:
+            point = board.centre_of(name, share * sizes['height_mm'] / 1000)
+            value, square = read(point, 0.3 * sizes['body_mm'] / 2000), behind(point)
+            if value is None or square is None:
+                continue
+            empty = dark_share if cb.dark(square) else 1.0
+            if abs(value / ref - empty) >= NOT_THE_BOARD:
+                kept.append(value / ref)
+        if kept:
+            out[name] = float(np.median(kept))
+    return out
+
+
+def white_by_pieces(image, camera_in_base, boards, position, pieces, k, d, keep_out=None):
+    """
+    Which side white sits on, of two, by the pieces in a picture of the board: the lighter army
+    is white. `boards`: {side: the board as named with white there}. Returns (side, or None when
+    the pieces do not say clearly; {side: {'lighter_by', 'white_pieces', 'black_pieces'}}):
+    lighter_by is how much lighter the pieces white has there are than black's.
+    """
+    out = {}
+    for side, board in boards.items():
+        shades = piece_shades(image, camera_in_base, board, position, pieces, k, d, keep_out)
+        whites = [v for n, v in shades.items() if position[n].isupper()]
+        blacks = [v for n, v in shades.items() if position[n].islower()]
+        enough = min(len(whites), len(blacks)) >= PIECES_SEEN_MIN
+        out[side] = {'lighter_by': round(float(np.median(whites) - np.median(blacks)), 3) if enough else None,
+                     'white_pieces': len(whites), 'black_pieces': len(blacks)}
+    scored = sorted((s for s in out if out[s]['lighter_by'] is not None), key=lambda s: -out[s]['lighter_by'])
+    if not scored:
+        return None, out
+    best = out[scored[0]]['lighter_by']
+    if best < WHITE_MARGIN or (len(scored) > 1 and best - out[scored[1]]['lighter_by'] < WHITE_MARGIN):
+        return None, out
+    return scored[0], out
+
+
+def find_white(wc, args, warm, cam, k, d, board, pair, folder):
+    """
+    White's side, of `pair`, from one more shot, the pieces set up on the measured `board`
+    (named with white on pair[0]). Returns (side or None, what was seen, for the record).
+    """
+    import cv2  # noqa: PLC0415
+    import board_find as bf  # noqa: PLC0415
+    position = cb.parse_fen(args.fen or cb.START)
+    args.any_view = True
+    try:
+        shots = capture_shots(
+            wc, args, 1,
+            '\n  WHITE\'S SIDE. Now set the pieces up on the board, ' + (
+                'as FEN says' if args.fen else 'as a game starts') + ', and hold the arm again so the wrist '
+            'camera sees the whole board, still. SPACE takes the shot. The lighter army is taken for '
+            'white, whatever its shade. Q skips: white then sits where it did for the last board.',
+            folder=folder, prefix='pieces')[0]
+    finally:
+        args.any_view = False
+    if not shots:
+        return None, {'how': 'no shot of the pieces taken'}
+    shot = shots[0]
+    image = cv2.imread(str(folder / shot['image']))
+    cib = warm.link_pose(shot['q']) @ cam
+    record = {'image': f'{folder.relative_to(ROOT)}/{shot["image"]}', 'fen': cb.to_fen(position)}
+    try:
+        # Through the joints the grid comes out a few mm warped: the first look's fit allowed.
+        found = bf.find(image, board.laid_flat(float(board.centre[2])), cib, k, d, rms_max=LOOK_FIRST_RMS,
+                        wide=LOOK_WIDE)
+    except (bf.NotFound, ValueError) as exc:
+        # Through the joints alone the squares may be read 10 mm off: what is behind a piece unknown.
+        return None, {**record, 'how': f'the board not found in the picture ({exc})'}
+    masks = finger_masks(warm, shot['q']['gripper'])
+    keep_out = cv2.dilate((masks['fixed'] | masks['moving']).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+    side, scores = white_by_pieces(image, cib, {pair[0]: found['board'], pair[1]: half_turned(found['board'])},
+                                   position, cb.load_pieces(args.pieces or cb.PIECES), k, d, keep_out)
+    return side, {**record, 'how': f'the board found in the picture: {found["how"]}', 'sides': scores}
+
+
+def capture_shots(wc, args, count, prompt, folder=None, prefix='shot'):
     """
     Shots of the board from the limp arm, held still by hand: each the
-    joints and the picture at one moment. Returns (shots, model, k, d,
-    wrist arm, link -> camera, folder).
+    joints and the picture at one moment. With no args.camera, the wrist
+    camera is found first, by its fingers (find_wrist_camera). Returns
+    (shots, model, k, d, wrist arm, link -> camera, folder).
     """
     import cv2  # noqa: PLC0415
     import camera_host  # noqa: PLC0415
@@ -1498,9 +1835,16 @@ def capture_shots(wc, args, count, prompt):
     if on:
         raise RuntimeError(f'torque is on for {", ".join(on)}. This never moves the arm: release '
                            'it first (make pick-place-terminal CMD=release).')
+    if args.camera is None:
+        try:
+            number, args.cameras_tried = wrist_camera_number(servos, warm, model)
+        except RuntimeError:
+            servos.link.close()
+            raise
+        args.camera = str(number)
     camera = camera_host.open_camera(camera_host.camera_source(args.camera), model.width,
                                      model.height, autofocus=False)
-    folder = OUT / f'{args.what}-{stamp()}'
+    folder = folder or OUT / f'{args.what}-{stamp()}'
     folder.mkdir(parents=True, exist_ok=True)
     shots, last_q, still_since = [], None, time.monotonic()
     say(prompt)
@@ -1535,7 +1879,7 @@ def capture_shots(wc, args, count, prompt):
                 q2 = servos.positions()
                 if max(abs(q2[n] - q[n]) for n in q) > wc.STILL_RAD:
                     continue
-                name = f'shot-{len(shots)}.png'
+                name = f'{prefix}-{len(shots)}.png'
                 cv2.imwrite(str(folder / name), frame)
                 shots.append({'image': name, 'q': {n: float(v) for n, v in q.items()},
                               'counts': servos.counts(),
@@ -1563,13 +1907,16 @@ def cmd_board(args):
         say('  no shot taken')
         return 1
     images = [cv2.imread(str(folder / s['image'])) for s in shots]
-    off = shifted_shots(wc, warm, cam, shots, images, k, d, args.white, pan_axis())
+    # White's side: given, else its pair from the squares' shades now, which of the two from the
+    # pieces after the board is measured.
+    pair = (args.white,) if args.white else side_pair(wc, warm, cam, shots, images, k, d, pan_axis())
+    off = shifted_shots(wc, warm, cam, shots, images, k, d, pair[0], pan_axis())
     for n in off:
         say(f'  {shots[n]["image"]} not used: its grid of corners is a square off (the light strip along '
             'the board\'s edge taken for a row of corners)')
     dropped = [shots[n] for n in off]
     shots = [s for n, s in enumerate(shots) if n not in off]
-    board, mean, _, report = board_from_shots(wc, warm, cam, shots, k, d, args.white, pan_axis())
+    board, mean, _, report = board_from_shots(wc, warm, cam, shots, k, d, pair[0], pan_axis())
     image = cv2.imread(str(folder / shots[0]['image']))
     dark, light = colour_check(wc, image, warm.link_pose(shots[0]['q']) @ cam, board, k, d)
     say(f'\n  {report["shots"]} shots; each puts the board {", ".join(map(str, report["apart_mm"]))} mm '
@@ -1577,9 +1924,6 @@ def cmd_board(args):
     c = board.centre * 1000
     say(f'  the board\'s middle at x {c[0]:.0f}  y {c[1]:.0f}  z {c[2]:.1f} mm from the arm\'s base; '
         f'tilted {board.tilt_deg():.1f} deg from the base\'s level')
-    for sq in ('a1', 'h1', 'a8', 'h8'):
-        p = board.centre_of(sq) * 1000
-        say(f'  {sq} at x {p[0]:+.0f}  y {p[1]:+.0f}  z {p[2]:.1f} mm')
     doubts = board_doubts(board, report['apart_mm'])
     if max(report['apart_mm']) > BOARD_APART_WARN:
         say(f'  the shots disagree: the board is known to about {mean_spread_mm(report["apart_mm"]):.0f} mm. '
@@ -1591,6 +1935,41 @@ def cmd_board(args):
         if not ok:
             say('  WARN  either white is not on the side given, or the board is turned a quarter: '
                 'from white\'s side the corner square on the right is light. Check, then run again.')
+    white, white_by, white_seen = pair[0], 'given' if args.white else None, None
+    if not args.white and doubts:
+        white_by = 'not looked for: the board is not used'
+    elif not args.white:
+        say(f'\n  the squares\' shades put white {pair[0]} or {pair[1]}; the pieces say which')
+        side, white_seen = find_white(wc, args, warm, cam, k, d, board, pair, folder)
+        for s, seen in (white_seen.get('sides') or {}).items():
+            say(f'  white {s}: ' + (f'the pieces white would have there {seen["lighter_by"]:+.2f} lighter than '
+                                    'black\'s (as a share of the light squares\' brightness)'
+                                    if seen['lighter_by'] is not None else 'too few pieces of each army seen')
+                + f' ({seen["white_pieces"]} white and {seen["black_pieces"]} black pieces seen)')
+        last = last_board().get('white_sits')
+        if side:
+            white, white_by = side, 'the pieces: the lighter army is white'
+            if last and last != side:
+                say(f'  NOTE  the last board had white {last}. Turned round since? If not, say it: '
+                    f'make chess-board WHITE={last}')
+        elif last in pair:
+            white, white_by = last, 'the last board (the pieces did not say)'
+            say(f'  the pieces did not say clearly ({white_seen["how"]}): white sits {last}, as for the last board')
+        else:
+            typed = None
+            while typed not in pair:
+                typed = pp.ask(f'The pieces did not say. Where does white sit, seen from the arm: {pair[0]} or '
+                               f'{pair[1]}? (q stops)')
+                if typed == 'q':
+                    say('  stopped: no board written')
+                    return 1
+            white, white_by = typed, 'typed'
+        say(f'  white sits {white} ({white_by})')
+        if white != pair[0]:
+            board = half_turned(board)
+    for sq in ('a1', 'h1', 'a8', 'h8'):
+        p = board.centre_of(sq) * 1000
+        say(f'  {sq} at x {p[0]:+.0f}  y {p[1]:+.0f}  z {p[2]:.1f} mm')
     record = {
         'what': 'the chess board in the SO-101\'s base frame, from the wrist camera',
         'date': datetime.date.today().isoformat(),
@@ -1599,8 +1978,13 @@ def cmd_board(args):
                   'on the empty board; per shot base -> gripper (joints, URDF) -> camera (the '
                   'profile\'s camera block) -> board (solvePnP on the 7 x 7 inner corners, the '
                   'measured lens); the mean of the shots',
-        'white_sits': args.white,
+        'white_sits': white,
+        'white_by': white_by,
+        **({'white_seen': white_seen} if white_seen else {}),
         'camera': str(args.camera),
+        'camera_by': 'its fingers' if getattr(args, 'cameras_tried', None) else 'given',
+        **({'cameras_tried': {n: s for n, s in args.cameras_tried.items()}}
+           if getattr(args, 'cameras_tried', None) else {}),
         'calibration': warm.profile['calibration']['record'],
         'zeros': {n: warm.profile['joints'][n]['zero_count'] for n in shots[0]['counts']},
         'camera_block': warm.part['camera'],
@@ -1628,7 +2012,7 @@ def cmd_board(args):
         wrong_camera = len(doubts) > 1 or 'apart' not in doubts[0]
         say(f'\n  wrote {path.relative_to(ROOT)}, NOT to be used: {"; ".join(doubts)}. ' + (
             'That is not the wrist camera looking at a board lying flat: the window showed the room? '
-            'Then the wrist camera has another number: make chess-board WHITE=... WRIST_CAMERA=<0, 1, ...>'
+            'Then the wrist camera has another number: make chess-board WRIST_CAMERA=<0, 1, ...>'
             if wrong_camera else
             'Hold the arm still a moment longer for each shot, and run again.'))
         return 1
@@ -1689,7 +2073,7 @@ def load_board(path=None, pieces=None, plan=True):
     """
     if path is None:
         if not cb.BOARD_LATEST.exists():
-            raise FileNotFoundError('no board yet: make chess-board WHITE=<side> first')
+            raise FileNotFoundError('no board yet: make chess-board first')
         path = cb.RECORDS / cb.BOARD_LATEST.read_text().strip()
     path = pathlib.Path(path)
     record = yaml.safe_load(path.read_text())
@@ -2691,11 +3075,15 @@ def main(argv=None):
         s.add_argument('--board', help='a chess-board-*.yaml (default: the latest)')
         s.add_argument('--pieces', help=f'the piece sizes (default {cb.PIECES.relative_to(ROOT)})')
         s.add_argument('--port', help='the servo board (default: the only one plugged in)')
-        s.add_argument('--camera', help='the wrist camera\'s number (camera-list; default: the one the '
-                                        'board was measured with, else 1)')
+        s.add_argument('--camera', help='the wrist camera\'s number (camera-list; default: board: the one '
+                                        'that shows the gripper\'s fingers; the others: the one the board '
+                                        'was measured with, else 1)')
         if name == 'board':
-            s.add_argument('--white', required=True, choices=cb.SIDES,
-                           help='where white sits, seen from the arm looking out over the board')
+            s.add_argument('--white', choices=cb.SIDES,
+                           help='where white sits, seen from the arm looking out over the board (default: '
+                                'from the pieces, set up after the empty board is measured: the lighter '
+                                'army is white)')
+            s.add_argument('--fen', help='the pieces on the board for that last shot (default: as a game starts)')
             s.add_argument('--shots', type=int, default=5)
             s.add_argument('--surface', help='the playing surface\'s height over the arm\'s base, mm '
                                              '(default: the pieces file\'s board thickness, the board '
@@ -2719,8 +3107,11 @@ def main(argv=None):
             s.add_argument('--piece', choices=list(cb.NAMES.values()))
             s.add_argument('--fen')
     args = p.parse_args(argv)
-    if args.command == 'board' and args.camera is None:
-        args.camera = '1'
+    if args.command == 'board' and args.fen:
+        try:
+            cb.parse_fen(args.fen)
+        except ValueError as exc:
+            p.error(str(exc))
     if args.command == 'move':
         try:
             cb.parse_move(args.move)
