@@ -1842,8 +1842,14 @@ def capture_shots(wc, args, count, prompt, folder=None, prefix='shot'):
             servos.link.close()
             raise
         args.camera = str(number)
-    camera = camera_host.open_camera(camera_host.camera_source(args.camera), model.width,
-                                     model.height, autofocus=False)
+        # Opened again at once after the search let it go, it gave no first picture (2026-12-21
+        # 19:55): a pause first, and opened again as the looks are if it still does not.
+        time.sleep(CAMERA_PAUSE_S)
+    try:
+        camera = open_look_camera(args.camera, model)
+    except RuntimeError:
+        servos.link.close()
+        raise
     folder = folder or OUT / f'{args.what}-{stamp()}'
     folder.mkdir(parents=True, exist_ok=True)
     shots, last_q, still_since = [], None, time.monotonic()

@@ -940,6 +940,32 @@ class WhichCameraWhichSide(unittest.TestCase):
                     cm.wrist_camera_number(servos, warm, model)
 
 
+class BoardShotsCamera(unittest.TestCase):
+
+    def test_the_board_s_shots_open_the_camera_found_after_a_pause_and_retry_a_missing_picture(self):
+        # 2026-12-21 19:55: camera 0 found by its fingers, then opened again at once: no first picture.
+        servos = types.SimpleNamespace(torque_state=lambda: {'gripper': False}, positions=lambda: {'gripper': 0.05},
+                                       counts=lambda: {}, link=types.SimpleNamespace(close=lambda: None))
+        opened, slept = [], []
+
+        def open_look(camera, model):
+            opened.append(camera)
+            return types.SimpleNamespace(release=lambda: None)
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_shots_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        quiet(self)
+        args = types.SimpleNamespace(port=None, camera=None, what='board')
+        with mock.patch.object(cm.bus, 'Bus', lambda _port: servos), \
+                mock.patch.object(cm.bus, 'find_port', lambda: 'the port'), \
+                mock.patch.object(cm, 'wrist_camera_number', lambda _s, _w, _m: (2, {2: 'the fingers'})), \
+                mock.patch.object(cm, 'open_look_camera', open_look), \
+                mock.patch.object(cm.time, 'sleep', slept.append), mock.patch.object(cm, 'OUT', tmp), \
+                mock.patch.object(cv2, 'destroyAllWindows', lambda: None):
+            shots = cm.capture_shots(wc, args, 0, 'no shots wanted')[0]
+        self.assertEqual((shots, opened, args.camera, slept), ([], ['2'], '2', [cm.CAMERA_PAUSE_S]))
+        self.assertEqual(args.cameras_tried, {2: 'the fingers'})
+
+
 class BoardWithoutWhite(unittest.TestCase):
     """cmd_board end to end, the shots drawn: white's side from the pieces, else the last board, else asked."""
 
