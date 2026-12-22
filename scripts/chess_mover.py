@@ -3152,6 +3152,17 @@ def cmd_rest(args):
 
 # ------------------------------------------------------------------ look
 
+def square_off_to(board, square, along_files, along_ranks):
+    """The square a point that far from `square`'s centre is on, when not `square` itself:
+    its name, or 'off the board'; None when it is on `square`."""
+    f0, r0 = cb.parse_square(square)
+    step = board.square * 1000
+    f, r = f0 + round(along_files / step), r0 + round(along_ranks / step)
+    if (f, r) == (f0, r0):
+        return None
+    return cb.square_name(f, r) if 0 <= f < 8 and 0 <= r < 8 else 'off the board'
+
+
 def click_point(image, title):
     """One click in a window: (u, v) or None (Q, or no window)."""
     import cv2  # noqa: PLC0415
@@ -3260,6 +3271,14 @@ def cmd_look(args):
             result.update(clicked_px=list(clicked), offset_mm={'files': round(along_files, 1),
                                                                'ranks': round(along_ranks, 1)},
                           off_centre_mm=round(math.hypot(along_files, along_ranks), 1))
+            other = square_off_to(board, args.square, along_files, along_ranks)
+            if other:
+                say(f'\n  the click is on {other}, not on {args.square} '
+                    f'({math.hypot(along_files, along_ranks):.0f} mm from its centre)')
+                answer = pp.ask(f'Is that the piece the move put on {args.square}? y keeps it as where '
+                                'it landed; Enter or anything else does not (a piece put back, or another one)')
+                if answer.strip().lower() not in ('y', 'yes'):
+                    result['not_the_landing'] = f'the piece clicked is on {other}, not on {args.square}'
     if 'offset_mm' not in result:
         answer = pp.ask('No click. Measured by hand? Type how far it is off toward h and toward 8, '
                         'mm, as two numbers (e.g. 3 -2), or Enter to skip:')
@@ -3276,7 +3295,9 @@ def cmd_look(args):
     last = sorted(TRIALS.glob('chess-*.yaml'))
     if last:
         trial = yaml.safe_load(last[-1].read_text())
-        if trial.get('outcome') == 'done':
+        if trial.get('outcome') == 'done' and result.get('not_the_landing'):
+            say(f'  not added to {last[-1].relative_to(ROOT)}: {result["not_the_landing"]}')
+        elif trial.get('outcome') == 'done':
             trial.setdefault('landed', []).append(result)
             last[-1].write_text(yaml.safe_dump(trial, sort_keys=False))
             say(f'  added to {last[-1].relative_to(ROOT)}')

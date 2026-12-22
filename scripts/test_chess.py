@@ -1380,6 +1380,20 @@ class FakeCamera:
         pass
 
 
+class LookClickSquare(unittest.TestCase):
+    """The landing look names the square a click is on when it is not the one looked at
+    (21:48: b5 empty in the picture, a pawn on b7 clicked: 54 mm, two squares toward 8)."""
+
+    def test_a_click_two_squares_off_is_on_that_square_and_one_near_the_centre_is_not(self):
+        board = cm.board_at(BOARD_AT)
+        self.assertEqual(cm.square_off_to(board, 'b5', 1.2, 54.1), 'b7')
+        self.assertIsNone(cm.square_off_to(board, 'b5', 3.0, -0.6))
+        self.assertIsNone(cm.square_off_to(board, 'b5', 12.0, 0.0))     # on the line's near side
+        self.assertEqual(cm.square_off_to(board, 'b5', 14.0, 0.0), 'c5')
+        self.assertEqual(cm.square_off_to(board, 'b5', 0.0, -26.0), 'b4')
+        self.assertEqual(cm.square_off_to(board, 'a1', -26.0, 0.0), 'off the board')
+
+
 class LookFirst(unittest.TestCase):
     """chess-move looks for the board before it moves (the fake arm, a drawn board)."""
 
