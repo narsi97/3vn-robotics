@@ -638,11 +638,11 @@ def pages(data, inline):
 
 STYLE = """
 .tablewrap { overflow-x: auto; }
-.holdbox { border: 2px solid #c98a1b; border-radius: 12px; padding: 12px 16px 4px; margin: 16px 0;
-           background: color-mix(in srgb, #c98a1b 10%, var(--panel)); }
+.holdbox { border: 2px solid var(--warn); border-radius: 12px; padding: 12px 16px 4px; margin: 16px 0;
+           background: var(--3vn-warning-bg); }
 .holdbox p { margin: 6px 0 10px; }
 .badge-hold { font: 600 10.5px/1 var(--mono); text-transform: uppercase; letter-spacing: .05em;
-              border: 1px solid #c98a1b; color: #c98a1b; border-radius: 999px; padding: 3px 7px; }
+              border: 1px solid var(--warn); color: var(--warn); border-radius: 999px; padding: 3px 7px; }
 ol.buildsteps { list-style: none; padding: 0; display: grid; gap: 8px; }
 ol.buildsteps li { margin: 0; }
 ol.buildsteps a { display: block; position: relative; padding: 10px 14px 10px 48px;

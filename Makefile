@@ -258,7 +258,7 @@ course-check:
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
 	   python3 scripts/build_site.py --root /src --check && \
 	   PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_assembly.py && \
-	   for t in scripts/test_show*.py scripts/test_topics.py scripts/test_flow.py scripts/test_servo_ids.py scripts/test_find_zero.py scripts/test_serial_relay.py scripts/test_fake_arm.py scripts/test_bonus.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
+	   for t in scripts/test_show*.py scripts/test_topics.py scripts/test_company.py scripts/test_flow.py scripts/test_servo_ids.py scripts/test_find_zero.py scripts/test_serial_relay.py scripts/test_fake_arm.py scripts/test_bonus.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
 
 # Recordings are dubbed and subtitled into other languages, and
 # recordings/terms.yaml says which words stay in English when they are.

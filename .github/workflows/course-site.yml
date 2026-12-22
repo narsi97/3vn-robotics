@@ -54,7 +54,14 @@ on:
       - 'VERSION'
       - 'docker/Dockerfile.site'
       - 'docker/Dockerfile.site.dockerignore'
+      - 'docker/nginx/**'
       - '.github/workflows/course-site.yml'
+      # The tokens every colour comes from, and the records the company
+      # pages count.
+      - 'scripts/vendor/**'
+      - 'scripts/test_topics.py'
+      - 'scripts/test_company.py'
+      - 'datasets/trials/**'
   pull_request:
     paths:
       - 'docs/**'
@@ -81,7 +88,14 @@ on:
       - 'VERSION'
       - 'docker/Dockerfile.site'
       - 'docker/Dockerfile.site.dockerignore'
+      - 'docker/nginx/**'
       - '.github/workflows/course-site.yml'
+      # The tokens every colour comes from, and the records the company
+      # pages count.
+      - 'scripts/vendor/**'
+      - 'scripts/test_topics.py'
+      - 'scripts/test_company.py'
+      - 'datasets/trials/**'
 
 permissions:
   contents: read

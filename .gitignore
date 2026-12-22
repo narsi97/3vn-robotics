@@ -58,6 +58,10 @@ cad/out/
 # Third-party robot descriptions, fetched by scripts/fetch_so101.sh.
 # Apache-2.0 upstream; not vendored because this repo carries no binary blobs.
 vendor/
+# Except the house tokens: one CSS file from 3vn-design, vendored on
+# purpose so the site builds from this repository alone (TOKENS_CSS in
+# scripts/build_site.py).
+!scripts/vendor/
 
 # Generated course site (make site). Built on deploy, never committed.
 site/

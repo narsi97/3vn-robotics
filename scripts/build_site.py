@@ -41,10 +41,19 @@ one passage that touches it. The topic page links straight to that
 passage with a URL text fragment, and validation fails if the quote is
 no longer in the lesson.
 
-ONE COURSE, ONE ROBOT. The site is 3VN Robotics: a front page that
-lists the courses, one for now, and each course in its own folder,
-site/<course id>/. The course and the robot it is taught on are
-course/course.yaml; every lesson is written for that robot.
+THE COMPANY, THREE DOORS (docs/company-site.md, 2026-12-22). The site
+is 3VN Robotics: a front page with three doors, each with its page a
+level down -- learn/ (the courses), apps/ (the robot apps, the chess
+player first) and solutions/ (a customer's task) -- and the lab. What
+each offers, and in what state, is OFFERS; the chess player's figures
+are counted from its records (chess_facts). Every page wears the same
+header and footer, styled by shell.css: 3vn-design's tokens for the
+robotics product, vendored in scripts/vendor/, then the shell.
+
+ONE COURSE, ONE ROBOT. Learn lists the courses, one for now, and each
+course is in its own folder, site/<course id>/. The course and the
+robot it is taught on are course/course.yaml; every lesson is written
+for that robot.
 
 A lesson whose steps are not written yet carries `planned:`, a sentence
 saying what it is waiting for. It still needs its objective and its
@@ -74,8 +83,8 @@ Three constraints come from where this is served -- behind the shared
     with no 'unsafe-inline', so an inline <script> is dead on arrival.
     Folding (self-check answers, the side map) is <details>; the phone
     Menu is a checkbox. Four same-origin files: nav.js (NAV_JS) makes the
-    Course and Reference tabs remember the page last read in each; with
-    it blocked they are plain links to each half's front page. theme.js
+    Learn door remember the page last read under it; with it blocked
+    every door is a plain link to its front page. theme.js
     (THEME_JS) runs the header's Auto / Light / Dark switch; with it
     blocked the switch is hidden and the system setting decides.
     account.js (ACCOUNT_JS) shows Sign in with Google, and keeps lab
@@ -90,8 +99,9 @@ Three constraints come from where this is served -- behind the shared
     beside the page, with three.js fetched at build time beside it, so
     the CSP holds; without JavaScript the lab page still lists the
     joints, their ranges and poses, and the lessons that have tasks.
-  * Only the front page, the course and its lab are LISTED, that is,
-    open to search engines (decided 2026-12-17, docs/homepage.md). Every
+  * Only the front page, Learn, Robot apps, Solutions, the course and
+    its lab are LISTED, that is, open to search engines (decided
+    2026-12-17, docs/homepage.md, and 2026-12-22). Every
     other page -- the reference, the page for businesses, privacy, the
     old addresses that redirect -- carries noindex, and so does nginx's
     X-Robots-Tag for it (docker/nginx/default.conf). robots.txt
@@ -102,6 +112,7 @@ Three constraints come from where this is served -- behind the shared
 
 import argparse
 import datetime
+import hashlib
 import html as htmllib
 import html.parser as htmlparser
 import os
@@ -244,66 +255,72 @@ RETIRED_PAGES = {
     'project-make-your-own-robot.html': 'index.html',
 }
 
-#: Blueprint, the dark theme's colours. Written out twice in STYLE: once
-#: for a reader whose system is dark and who has not picked Light, once
-#: for a reader who picked Dark.
-DARK = """
-    --bg: #0d1322; --panel: #131b2d; --sunken: #0a101c; --line: #26324b;
-    --ink: #e8ecf4; --dim: #9ba6bc; --accent: #8ab4ff; --violet: #b9a2ff;
-    --teal: #4fd1c1; --warn: #f2b84b; --good: #6fdcae; --bad: #ff8f85;
-    --grid: rgba(138, 180, 255, .075); --term: #080d18; --term-ink: #e4e8f1;
-    color-scheme: dark;
-"""
+#: The house design tokens for 3VN Robotics: 3vn-design's
+#: dist/robotics/tokens.css, vendored, with the commit it came from in its
+#: first line (that repo's README, "Distributing it"). Every colour on every
+#: page comes from it: Paper by day, Blueprint by night. To change one,
+#: change tokens/products/robotics.mjs there, where the contrast gate
+#: measures it, then `npm run vendor -- robotics <this file>`.
+TOKENS_CSS = SCRIPTS_DIR / 'vendor' / '3vn-design' / 'tokens.css'
 
-#: Each family's accent, per theme. A page with data-family on <body>
-#: takes it for both --accent (links, markers, the eyebrow) and --violet
-#: (numbers, terms, the lesson's left rule), so the page still reads as
-#: this site, in one more colour. A page with no family sets neither and
-#: keeps the variables above exactly. Warnings stay --warn/--bad: red is
-#: never a topic colour. scripts/test_topics.py parses these and fails a
-#: value below 4.5:1 on --bg, --panel or --sunken, so change them there.
-FAMILY_LIGHT = {'physical': '#8a5200', 'software': '#1d4ed8',
-                'ai': '#6d28d9', 'ops': '#166534'}
-FAMILY_DARK = {'physical': '#f0b24a', 'software': '#8ab4ff',
-               'ai': '#b9a2ff', 'ops': '#5fd08a'}
+#: The topic families (course/tags.yaml), each with its own colour in the
+#: tokens, `family<Name>`. A page with data-family on <body> takes it for
+#: both --accent (links, markers, the eyebrow) and --violet (numbers,
+#: terms, the lesson's left rule), so the page still reads as this site,
+#: in one more colour. A page with no family sets neither. Warnings stay
+#: --warn/--bad: red is never a topic colour. The gate in 3vn-design holds
+#: each at 4.5:1 on the page, a card and the sunken well, and so does
+#: scripts/test_topics.py, from the vendored file.
+FAMILIES = ('physical', 'software', 'ai', 'ops')
+
+
+def token_looks(text=None):
+    """
+    Each look's house variables, as the vendored tokens set them:
+    {'light': {'background': '#f6f2e8', 'family-ai': ..., ...}, 'dark': {...}},
+    named as in CSS without the --3vn- prefix. For what is not CSS: the
+    favicon, and the tests that measure the families.
+    """
+    text = TOKENS_CSS.read_text() if text is None else text
+    looks = {}
+    for look in ('light', 'dark'):
+        block = re.search(r'\[data-look="%s"\] \{(.*?)\n\}' % look, text, re.S)
+        if not block:
+            raise SystemExit(f'{TOKENS_CSS}: no [data-look="{look}"] block')
+        looks[look] = dict(re.findall(r'--3vn-([a-z0-9-]+):\s*([^;]+);', block.group(1)))
+    return looks
 
 
 def family_style():
-    """The family rules, written out for the light and both dark selectors."""
-    def rules(prefix, colours):
-        return ''.join(f'{prefix}body[data-family="{name}"] '
-                       f'{{ --accent: {c}; --violet: {c}; }}\n'
-                       for name, c in colours.items())
+    """The family rules. The tokens switch with the look, so one set does."""
     return ('/* Topic families: colour follows the topic. */\n'
-            + rules('', FAMILY_LIGHT)
-            + '@media (prefers-color-scheme: dark) {\n'
-            + rules(':root:not([data-theme="light"]) ', FAMILY_DARK)
-            + '}\n' + rules(':root[data-theme="dark"] ', FAMILY_DARK))
+            + ''.join(f'body[data-family="{name}"] {{ --accent: var(--3vn-family-{name}); '
+                      f'--violet: var(--3vn-family-{name}); }}\n' for name in FAMILIES))
 
 
 STYLE = """
-/* Two themes: paper by day, blueprint by night. The reader's system
-   setting chooses, unless they picked one with the header's switch
-   (theme.js sets data-theme on <html>; without it, the system decides).
-   The three accents are the strokes of the 3VN mark -- blue, violet, teal. */
-:root {
-  --bg: #f6f2e8; --panel: #fffcf5; --sunken: #eee8da; --line: #dcd4c1;
-  --ink: #1c2230; --dim: #5b6271; --accent: #1d4ed8; --violet: #6d28d9;
-  --teal: #0f766e; --warn: #9a4a0b; --good: #0f766e; --bad: #b42318;
-  --grid: rgba(29, 78, 216, .08); --term: #141a28; --term-ink: #e4e8f1;
-  --serif: "Iowan Old Style", Charter, "Bitstream Charter", "Sitka Text",
-           Cambria, Georgia, serif;
-  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --thread: linear-gradient(90deg, #2563eb, #7c3aed 50%, #14b8a6);
+/* The colours are the house tokens' (shell.css, from 3vn-design's
+   robotics product): Paper by day, Blueprint by night. The reader's
+   system setting chooses, unless they picked one with the header's
+   switch (theme.js sets data-look on <html>). The site's short names
+   read the tokens, on :root and on anything with a look of its own, so
+   nothing below names a colour; nor does the lab, which reads --bg and
+   --accent for its 3D scene. The three accents are the strokes of the
+   3VN mark: blue, violet, teal. */
+:root, [data-look] {
+  --bg: var(--3vn-background); --panel: var(--3vn-surface);
+  --sunken: var(--3vn-surface-alt); --line: var(--3vn-border);
+  --ink: var(--3vn-text); --dim: var(--3vn-subtitle); --accent: var(--3vn-link);
+  --violet: var(--3vn-kicker); --teal: var(--3vn-story);
+  --warn: var(--3vn-warning); --good: var(--3vn-success); --bad: var(--3vn-error);
+  --grid: color-mix(in srgb, var(--3vn-accent) 8%, transparent);
+  --term: var(--3vn-term); --term-ink: var(--3vn-term-text);
+  --serif: var(--3vn-font-serif); --sans: var(--3vn-font-sans); --mono: var(--3vn-font-mono);
   --gutter: 20px;
-  --control: 34px;  /* every control in the header is this tall, so it never moves */
-  color-scheme: light;
+  /* The 3VN mark's three strokes, the logo's own colours, so never
+     themed (DESIGN.md rule 13): the lab's loading bar and its progress. */
+  --thread: linear-gradient(90deg, #2563eb, #7c3aed 50%, #14b8a6);
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {@DARK@}
-}
-:root[data-theme="dark"] {@DARK@}
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
 body {
@@ -347,29 +364,7 @@ blockquote {
   color: var(--dim); font-family: var(--serif); font-size: 17.5px;
 }
 
-/* --- frame --- */
-header.site { border-bottom: 1px solid var(--line); margin-bottom: 40px;
-              background: var(--panel); }
-header.site::before { content: ""; display: block; height: 3px; background: var(--thread); }
-header.site .wrap { padding-top: 16px; padding-bottom: 14px; display: flex;
-                    flex-wrap: wrap; align-items: center; gap: 10px 18px; }
-.brand { display: flex; align-items: center; gap: 8px; }
-.brand a { display: flex; align-items: center; gap: 10px; color: var(--ink);
-           text-decoration: none; font: 600 19px/1.2 var(--serif); }
-.brand svg { width: 21px; height: 24px; flex: none; }
-.mark-dot { fill: var(--ink); }
-.badge {
-  display: inline-block; padding: 1px 9px; border: 1px solid var(--line);
-  border-radius: 999px; font: 500 11px/1.6 var(--mono); color: var(--dim);
-  text-transform: uppercase; letter-spacing: .08em;
-}
-footer.site {
-  border-top: 1px solid var(--line); margin-top: 64px; padding-top: 22px;
-  color: var(--dim); font-size: 13.5px; display: flex; gap: 12px;
-}
-footer.site svg { width: 16px; height: 18px; flex: none; margin-top: 3px; }
-footer.site p { margin: 0; color: var(--dim); }
-footer.site .meta { font: 12px/1.6 var(--mono); margin-top: 4px; }
+/* --- frame (the header and the footer are the shell's: SHELL_CSS) --- */
 .back { display: inline-block; margin-bottom: 20px; font-size: 14px; }
 .crumbs { font-size: 14px; margin-bottom: 22px; color: var(--dim); }
 .crumbs a { color: var(--dim); text-decoration: none; }
@@ -507,10 +502,12 @@ ul.teach li::marker { color: var(--teal); }
                                  border: 1px solid var(--line); background: var(--sunken); }
 .arm-shot figcaption { color: var(--dim); font-size: 13.5px; margin-top: 8px; }
 .status > p:first-child { margin-top: 0; }
-ul.arm-status { list-style: none; padding: 0; margin: 12px 0; border-top: 1px solid var(--line); }
+/* Dated lines, each on its own tint: no rules between them (DESIGN.md
+   rule 33). */
+ul.arm-status { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 4px; }
 ul.arm-status li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px;
-                   align-items: baseline; padding: 9px 2px; border-bottom: 1px solid var(--line);
-                   font-size: 15px; }
+                   align-items: baseline; padding: 9px 12px 9px 4px; border-radius: 10px;
+                   background: var(--panel); font-size: 15px; }
 ul.arm-status a { color: var(--ink); text-decoration: none; }
 ul.arm-status a:hover { color: var(--accent); text-decoration: underline; }
 ul.arm-status .mark { font-weight: 700; text-align: center; }
@@ -537,6 +534,96 @@ ol.seasons span, .tile span { color: var(--dim); font-size: 14.5px; }
   .real-arm.with-shot { grid-template-columns: 1fr; }
   ul.arm-status li { grid-template-columns: 20px minmax(0, 1fr); }
   ul.arm-status time { grid-column: 2; }
+}
+
+/* --- the company's pages: the front page and a page per door
+   (docs/company-site.md). Cards and tints, no rules between rows; one
+   accent button a screen; every state a chip (shell.css). --- */
+.robot .states { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+                 margin: 0 0 10px; }
+.robot .states .price { margin: 0; }
+.hero .state-chip { justify-self: start; margin: 0 0 6px; }
+.hero.company { grid-template-columns: minmax(0, 1fr) 250px; }
+.hero.company .art { grid-row: 1 / span 4; align-self: center; }
+.hero.company h1 { max-width: 12em; }
+.hero.company .lede { max-width: 30em; }
+.hero.company .hero-shot { margin: 0; }
+.hero.company .hero-shot img { display: block; width: 100%; height: auto; border-radius: 14px; }
+.doors { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px;
+         margin: 44px 0 8px; }
+@media (min-width: 1100px) {
+  .wrap:not(.wide) .doors { width: min(1120px, 100vw - 64px);
+                            margin-left: calc(50% - min(560px, 50vw - 32px)); }
+}
+.door { display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+        padding: 18px 20px 16px; border-radius: 14px; background: var(--panel);
+        border: 1px solid var(--line); }
+.door h2 { margin: 0; font-size: 25px; }
+.door .line { margin: 0; font-size: 15.5px; line-height: 1.55; }
+.door ul.facts { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px;
+                 font-size: 14.5px; line-height: 1.5; }
+.door ul.facts li { color: var(--dim); }
+.door ul.facts b { color: var(--violet); font-weight: 650; }
+.door .next { align-self: stretch; padding: 10px 12px; border-radius: 10px;
+              background: var(--sunken); }
+.door .next h3 { margin: 0 0 6px; font-size: 11px; }
+.door .next ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.door .next li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 8px;
+                 align-items: start; font-size: 13.5px; line-height: 1.45; color: var(--ink); }
+.door .next svg { width: 10px; height: 10px; margin-top: 5px; color: var(--3vn-planned); }
+.door .next time { font: 11.5px/1.7 var(--mono); color: var(--dim); white-space: nowrap; }
+.door .go { margin: auto 0 0; padding-top: 6px; font-weight: 600; }
+.door .go a { text-decoration: none; }
+.door .go a:hover { text-decoration: underline; }
+.loop-wrap, .proof, .contact { margin-top: 56px; }
+.loop-row { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
+            gap: 16px 32px; align-items: center; }
+svg.loop { display: block; width: 100%; height: auto; }
+svg.loop .node rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+svg.loop .node text { font: 600 16px var(--serif); fill: var(--ink); text-anchor: middle; }
+svg.loop .node text.sub { font: 400 11.5px var(--sans); fill: var(--dim); }
+svg.loop .arrow { fill: none; stroke: var(--dim); stroke-width: 1.6; stroke-linejoin: round; }
+svg.loop .head { fill: var(--dim); }
+svg.loop .say { font: 400 12.5px var(--sans); fill: var(--dim); text-anchor: middle; }
+svg.loop .say.end { text-anchor: end; }
+svg.loop .say.start { text-anchor: start; }
+ol.loop-says { margin: 0; padding: 0 0 0 22px; display: grid; gap: 8px; font-size: 15px; }
+ol.loop-says li::marker { color: var(--violet); font: 600 13px var(--mono); }
+.proof .open-links { color: var(--dim); font-size: 14.5px; }
+.contact { padding: 4px 26px 10px; border-radius: 16px; background: var(--panel);
+           border: 1px solid var(--line); }
+.contact ul { padding-left: 20px; }
+.contact li { margin: 4px 0; }
+.contact a[href^="mailto:"] { font-weight: 600; }
+ul.offers { list-style: none; padding: 0; margin: 14px 0; display: grid; gap: 6px; }
+ul.offers li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+               padding: 10px 14px; border-radius: 10px; background: var(--panel); }
+ul.offers li b { font-weight: 600; }
+ul.offers li > span:not(.state-chip) { flex-basis: 100%; color: var(--dim); font-size: 14.5px; }
+.app { margin-top: 34px; }
+.app h2 { margin: 0 0 8px; }
+.app .stats { margin: 18px 0 8px; }
+.stat b.day { font-size: 21px; line-height: 1.5; white-space: nowrap; }
+ol.phases { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 12px;
+           grid-template-columns: repeat(2, minmax(0, 1fr)); }
+ol.phases li { position: relative; padding: 16px 18px 4px 60px; border-radius: 12px;
+              background: var(--panel); border: 1px solid var(--line); }
+ol.phases .n { position: absolute; left: 16px; top: 15px; width: 30px; height: 30px;
+              border-radius: 50%; display: grid; place-items: center;
+              font: 600 14px var(--mono); color: var(--violet); background: var(--sunken); }
+ol.phases b { display: block; font: 600 20px/1.3 var(--serif); margin: 0 0 6px; }
+ol.phases p { margin: 10px 0; font-size: 15px; }
+@media (max-width: 899px) {
+  .doors { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .loop-row { grid-template-columns: 1fr; }
+  svg.loop { max-width: 420px; }
+  ol.phases { grid-template-columns: 1fr; }
+  .contact { padding: 2px 18px 8px; }
+  /* a name under its chip, every time: beside it only when it fits read
+     as two layouts in one list */
+  ul.offers li > b { flex-basis: 100%; }
 }
 
 /* --- anatomy of a lesson --- */
@@ -893,114 +980,18 @@ h2.stage-head a:hover { color: var(--accent); }
 h2.stage-head .n { color: var(--dim); font: 600 11.5px var(--mono); letter-spacing: .12em;
                    text-transform: uppercase; margin-right: 8px; }
 
-/* --- the robot picker --- */
-details.picker { margin: 0 0 0 auto; padding: 0 14px; border-radius: 999px;
-                 position: relative; max-width: 100%; }
-details.picker > summary { padding: 0 18px 0 0; font-weight: 500; font-size: 14px;
-                           line-height: calc(var(--control) - 2px); white-space: nowrap; }
-details.picker > summary::before { display: none; }
-details.picker > summary::after {
-  content: ""; position: absolute; right: 3px; top: 50%; width: 6px; height: 6px;
-  border-right: 2px solid var(--dim); border-bottom: 2px solid var(--dim);
-  transform: translateY(-70%) rotate(45deg); transition: transform .15s;
-}
-details.picker[open] > summary::after { transform: translateY(-30%) rotate(225deg); }
-details.picker > summary span { color: var(--dim); margin-left: 6px; font: 12px var(--mono); }
-details.picker > summary i { font-style: normal; }
-details.picker[open] > summary { border-bottom: 0; margin-bottom: 0; }
-details.picker ul {
-  list-style: none; margin: 0; padding: 6px 14px; position: absolute; right: 0;
-  top: calc(100% + 8px); z-index: 10; min-width: 270px; background: var(--panel);
-  border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
-}
-details.picker li + li { border-top: 1px solid var(--line); }
-details.picker li a { display: block; padding: 9px 0; text-decoration: none; font-weight: 550; }
-details.picker li span { display: block; color: var(--dim); font: 400 12px/1.5 var(--mono); }
 .soon { font: 500 10.5px/1.6 var(--mono); color: var(--warn); text-transform: uppercase;
         letter-spacing: .06em; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
         border-radius: 999px; padding: 0 7px; margin-left: 8px; white-space: nowrap; }
+button.danger { font: inherit; font-weight: 600; padding: 7px 14px; border-radius: 999px; cursor: pointer;
+                border: 1px solid var(--bad); background: transparent; color: var(--bad); }
 
 /* --- the frame: course map, page, outline ---
    Three columns on a wide screen, two on a laptop, one on a phone, where
-   the map folds behind a Menu button. The button is a checkbox's label,
-   because opening a panel without a script takes one. */
+   the map folds behind the header's Menu button (SHELL_CSS). The button
+   is a checkbox's label, because opening a panel without a script takes
+   one. */
 .wrap.wide { max-width: 1380px; }
-nav.tabs { display: flex; gap: 2px; }
-nav.tabs a { display: block; height: var(--control); line-height: var(--control);
-             padding: 0 12px; border-radius: 999px; color: var(--dim);
-             text-decoration: none; font-size: 14.5px; font-weight: 550; }
-nav.tabs a:hover { color: var(--ink); background: var(--sunken); }
-nav.tabs a[aria-current] { color: var(--ink); background: var(--sunken);
-                           box-shadow: inset 0 0 0 1px var(--line); }
-.vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
-      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.menu-btn { display: none; align-items: center; gap: 8px; cursor: pointer;
-            border: 1px solid var(--line); border-radius: 999px; padding: 0 13px;
-            height: var(--control);
-            font-size: 14px; font-weight: 550; background: var(--panel); user-select: none; }
-.menu-btn i, .menu-btn i::before, .menu-btn i::after {
-  display: block; width: 14px; height: 2px; background: currentColor; border-radius: 2px; }
-.menu-btn i { position: relative; }
-.menu-btn i::before, .menu-btn i::after { content: ""; position: absolute; left: 0; }
-.menu-btn i::before { top: -5px; }
-.menu-btn i::after { top: 5px; }
-.menu-btn .shut, #menu:checked ~ header .menu-btn .open { display: none; }
-#menu:checked ~ header .menu-btn .shut { display: inline; }
-#menu:focus-visible ~ header .menu-btn { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-/* --- the theme switch: Auto, Light, Dark ---
-   Three radios. Only theme.js can keep the choice from page to page, so
-   the switch shows only where it ran (it sets data-theme); without it the
-   system setting decides, as it always did. */
-.theme { display: none; margin: 0 0 0 auto; padding: 2px; border: 1px solid var(--line);
-         border-radius: 999px; height: var(--control); gap: 2px; background: var(--panel); }
-:root[data-theme] .theme { display: inline-flex; }
-details.picker ~ .theme { margin-left: 0; }  /* the picker already pushed right */
-.theme legend { position: absolute; width: 1px; height: 1px; overflow: hidden;
-                clip: rect(0 0 0 0); white-space: nowrap; }
-.theme label { display: grid; place-items: center; width: calc(var(--control) - 6px);
-               border-radius: 999px; color: var(--dim); cursor: pointer; }
-.theme label:hover { color: var(--ink); background: var(--sunken); }
-.theme svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8;
-             stroke-linecap: round; }
-.theme svg .fill { fill: currentColor; stroke: none; }
-.theme input:checked + label { color: var(--ink); background: var(--sunken);
-                               box-shadow: inset 0 0 0 1px var(--line); }
-.theme input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 1px; }
-
-/* --- the account: Sign in with Google, or the learner's menu ---
-   Shown only by account.js, and only where the learner service answers. */
-.account[hidden] { display: none; }
-.account { position: relative; margin-left: 8px; display: inline-flex; }
-.account .signin { display: inline-flex; align-items: center; height: var(--control); padding: 0 14px;
-                   border: 1px solid var(--line); border-radius: 999px; background: var(--panel);
-                   color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none;
-                   white-space: nowrap; }
-.account .signin:hover { border-color: var(--accent); }
-.account .signin .short { display: none; }
-.account details.acct { border: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
-.account details.acct > summary::before { content: none; }
-.account details.acct[open] > summary { border-bottom: 1px solid var(--line); margin: 0; }
-.account details.acct > div { padding-bottom: 12px; }
-.account details.acct > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center;
-                   gap: 8px; height: var(--control); padding: 0 12px 0 4px; border: 1px solid var(--line);
-                   border-radius: 999px; background: var(--panel); font-size: 14px; color: var(--ink); }
-.account details.acct > summary::-webkit-details-marker { display: none; }
-.account .avatar { display: grid; place-items: center; width: calc(var(--control) - 10px);
-                   height: calc(var(--control) - 10px); border-radius: 50%; background: var(--accent);
-                   color: var(--bg); font-weight: 700; font-size: 13px; }
-.account .acct-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: 260px;
-                      padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
-                      background: var(--panel); box-shadow: 0 10px 30px rgb(0 0 0 / .25); font-size: 14px; }
-.account .acct-menu p { margin: 0 0 6px; overflow-wrap: anywhere; }
-.account .acct-menu .sub { color: var(--dim); font-size: 13px; }
-.account .acct-menu button { font: inherit; font-weight: 600; margin: 6px 12px 0 0; padding: 5px 12px;
-                             border-radius: 999px; border: 1px solid var(--line); background: var(--sunken);
-                             color: var(--ink); cursor: pointer; }
-.account .acct-menu a { font-size: 13px; }
-button.danger { font: inherit; font-weight: 600; padding: 7px 14px; border-radius: 999px; cursor: pointer;
-                border: 1px solid #d1453b; background: transparent; color: #d1453b; }
 
 .frame { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 0 40px;
          align-items: start; }
@@ -1069,25 +1060,7 @@ h2[id] { scroll-margin-top: 16px; }
   .toc { display: block; }
 }
 @media (max-width: 899px) {
-  /* Two fixed rows on every page, whatever it has: the brand and Menu,
-     then the tabs and the robot. A page without Menu or a robot leaves
-     its cell empty rather than letting the rest move up. */
-  header.site .wrap { display: grid; gap: 10px 12px; align-items: center;
-                      grid-template-columns: auto minmax(0, 1fr) auto auto;
-                      grid-template-areas: "brand theme account menu" "tabs picker picker picker"; }
-  .account { grid-area: account; margin-left: 0; }
-  .account .signin .long, .account .who { display: none; }
-  .account .signin .short { display: inline; }
-  .account details.acct > summary { padding: 0 4px; }
-  .brand { grid-area: brand; min-height: var(--control); }
-  .theme { grid-area: theme; justify-self: end; }
-  nav.tabs { grid-area: tabs; }
-  details.picker { grid-area: picker; justify-self: end; min-width: 0; max-width: 100%;
-                   margin: 0; }
-  details.picker > summary { overflow: hidden; text-overflow: ellipsis; }
-  .menu-btn { grid-area: menu; justify-self: end; }
   .frame { display: block; }
-  .menu-btn { display: inline-flex; }
   .side { display: none; position: static; max-height: none; overflow: visible;
           border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
           padding: 14px 16px 6px; margin: -18px 0 30px; }
@@ -1108,29 +1081,8 @@ h2[id] { scroll-margin-top: 16px; }
   .stage ol { padding-left: 36px; }
   .pager { grid-template-columns: 1fr; }
   .pager .next { grid-column: 1; }
-  footer.site { flex-direction: column; }
-  details.picker > summary span, details.picker > summary i { display: none; }
 }
-@media (max-width: 460px) {
-  .badge { display: none; }  /* room in the top row for the theme switch */
-}
-@media (max-width: 360px) {
-  nav.tabs a { padding: 0 9px; }
-  details.picker { padding: 0 10px; }
-}
-@media (max-width: 400px) {
-  /* The brand, the theme switch and Menu share the top row: on the
-     narrowest phones Menu is its icon alone (the word is still read out). */
-  header.site .wrap { column-gap: 8px; }
-  .menu-btn { padding: 0 11px; }
-  .menu-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden;
-                   clip: rect(0 0 0 0); white-space: nowrap; }
-  .theme label { width: 26px; }
-}
-@media (max-width: 340px) {
-  .theme label { width: 22px; }
-}
-""".replace('@DARK@', DARK) + build_lab.CARD_STYLE + family_style()
+""" + build_lab.CARD_STYLE + family_style()
 
 # The 3VN mark: the logo's three strokes and its dot (brand/3vn-mark.svg
 # in the homepage repository), the dot recoloured to follow the theme.
@@ -1152,9 +1104,215 @@ def favicon_svg():
     head = '<svg viewBox="0 0 260 290" aria-hidden="true">'
     if not MARK.startswith(head):
         raise SystemExit('favicon_svg: MARK no longer starts with ' + head)
+    looks = token_looks()
     return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 0 276 276">'
-            '<style>.mark-dot { fill: #1c2230; } @media (prefers-color-scheme: dark) '
-            '{ .mark-dot { fill: #e8ecf4; } }</style>' + MARK[len(head):] + '\n')
+            f'<style>.mark-dot {{ fill: {looks["light"]["text"]}; }} '
+            '@media (prefers-color-scheme: dark) '
+            f'{{ .mark-dot {{ fill: {looks["dark"]["text"]}; }} }}</style>'
+            + MARK[len(head):] + '\n')
+
+
+#: The shell: what every 3VN Robotics page wears, written beside the pages
+#: as shell.css after the vendored tokens. The header (3VN Robotics, its
+#: three doors and the lab), the footer, and the status chips. It uses the
+#: house variables alone, and every rule is scoped to its own class: nothing
+#: here styles a bare element. So a page that is not this site's -- the
+#: chess app -- can load the same file beside its own stylesheet, with
+#: data-look on <html>, and wear the same header without a clash.
+SHELL_CSS = """
+/* --- the shell: the header, the footer and the status chips --- */
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.mark-dot { fill: var(--3vn-text); }
+
+/* The header: a band of the surface's tint, no rule under it (DESIGN.md
+   rule 33). The thread across its top is the 3VN mark's three strokes,
+   the logo's own colours, so it is never themed (rule 13). Every
+   control in it is --control tall, so it never moves. */
+header.site { --control: 34px; margin: 0 0 40px; background: var(--3vn-surface);
+              color: var(--3vn-text); font: 16px/1.5 var(--3vn-font-sans); }
+header.site::before { content: ""; display: block; height: 3px;
+                      background: linear-gradient(90deg, #2563eb, #7c3aed 50%, #14b8a6); }
+header.site .shell-row { max-width: 1380px; margin: 0 auto; padding: 14px var(--gutter, 20px) 12px;
+                         display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+header.site .brand { display: flex; align-items: center; min-height: var(--control); }
+header.site .brand a { display: flex; align-items: center; gap: 10px; color: var(--3vn-text);
+                       text-decoration: none; font: 600 19px/1.2 var(--3vn-font-serif); }
+header.site .brand svg { width: 21px; height: 24px; flex: none; }
+
+/* The doors. The one this page is under wears the accent's wash
+   (rule 9: the accent marks where you are). */
+header.site nav.tabs { display: flex; gap: 2px; }
+header.site nav.tabs a { display: block; height: var(--control); line-height: var(--control);
+                         padding: 0 12px; border-radius: 999px; color: var(--3vn-subtitle);
+                         text-decoration: none; font-size: 14.5px; font-weight: 600;
+                         white-space: nowrap; }
+header.site nav.tabs a:hover { color: var(--3vn-text); background: var(--3vn-surface-alt); }
+header.site nav.tabs a[aria-current] { color: var(--3vn-text); background: var(--3vn-accent-bg); }
+header.site a:focus-visible { outline: 2px solid var(--3vn-accent); outline-offset: 2px; }
+
+/* Menu: on a phone, opens the course map (a checkbox's label, because
+   opening a panel without a script takes one). */
+header.site .menu-btn { display: none; align-items: center; gap: 8px; cursor: pointer;
+                        height: var(--control); padding: 0 13px; border-radius: 999px;
+                        border: 1px solid var(--3vn-border); background: var(--3vn-surface);
+                        color: var(--3vn-text); font-size: 14px; font-weight: 600;
+                        user-select: none; }
+header.site .menu-btn i, header.site .menu-btn i::before, header.site .menu-btn i::after {
+  display: block; width: 14px; height: 2px; background: currentColor; border-radius: 2px; }
+header.site .menu-btn i { position: relative; }
+header.site .menu-btn i::before, header.site .menu-btn i::after { content: ""; position: absolute;
+                                                                  left: 0; }
+header.site .menu-btn i::before { top: -5px; }
+header.site .menu-btn i::after { top: 5px; }
+header.site .menu-btn .shut, #menu:checked ~ header.site .menu-btn .open { display: none; }
+#menu:checked ~ header.site .menu-btn .shut { display: inline; }
+#menu:focus-visible ~ header.site .menu-btn { outline: 2px solid var(--3vn-accent); outline-offset: 2px; }
+
+/* The theme switch: Auto, Light, Dark. Three radios. Only theme.js can
+   keep the choice from page to page, so the switch shows only where it
+   ran (it sets data-theme); without it the system setting decides. */
+header.site .theme { display: none; margin: 0 0 0 auto; padding: 2px; min-width: 0;
+                     border: 1px solid var(--3vn-border); border-radius: 999px;
+                     height: var(--control); gap: 2px; background: var(--3vn-surface); }
+:root[data-theme] header.site .theme { display: inline-flex; }
+header.site .theme legend { position: absolute; width: 1px; height: 1px; overflow: hidden;
+                            clip: rect(0 0 0 0); white-space: nowrap; }
+header.site .theme label { display: grid; place-items: center; width: calc(var(--control) - 6px);
+                           border-radius: 999px; color: var(--3vn-subtitle); cursor: pointer; }
+header.site .theme label:hover { color: var(--3vn-text); background: var(--3vn-surface-alt); }
+header.site .theme svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
+                         stroke-width: 1.8; stroke-linecap: round; }
+header.site .theme svg .fill { fill: currentColor; stroke: none; }
+header.site .theme input:checked + label { color: var(--3vn-text); background: var(--3vn-surface-alt);
+                                           box-shadow: inset 0 0 0 1px var(--3vn-border); }
+header.site .theme input:focus-visible + label { outline: 2px solid var(--3vn-accent);
+                                                 outline-offset: 1px; }
+
+/* The account: Sign in with Google, or the learner's menu. Shown only by
+   account.js, and only where the learner service answers. */
+header.site .account[hidden] { display: none; }
+header.site .account { position: relative; margin-left: 8px; display: inline-flex; }
+header.site .account .signin { display: inline-flex; align-items: center; height: var(--control);
+                               padding: 0 14px; border: 1px solid var(--3vn-border);
+                               border-radius: 999px; background: var(--3vn-surface);
+                               color: var(--3vn-text); font-size: 14px; font-weight: 600;
+                               text-decoration: none; white-space: nowrap; }
+header.site .account .signin:hover { border-color: var(--3vn-accent); }
+header.site .account .signin .short { display: none; }
+header.site .account details.acct { border: 0; padding: 0; margin: 0; background: none;
+                                    box-shadow: none; }
+header.site .account details.acct > summary::before { content: none; }
+header.site .account details.acct[open] > summary { margin: 0; }
+header.site .account details.acct > div { padding-bottom: 12px; }
+header.site .account details.acct > summary {
+  list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
+  height: var(--control); padding: 0 12px 0 4px; border: 1px solid var(--3vn-border);
+  border-radius: 999px; background: var(--3vn-surface); font-size: 14px; color: var(--3vn-text); }
+header.site .account details.acct > summary::-webkit-details-marker { display: none; }
+header.site .account .avatar { display: grid; place-items: center; width: calc(var(--control) - 10px);
+                               height: calc(var(--control) - 10px); border-radius: 50%;
+                               background: var(--3vn-accent); color: var(--3vn-accent-text);
+                               font-weight: 700; font-size: 13px; }
+header.site .account .acct-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
+                                  width: 260px; padding: 12px 14px; border-radius: 12px;
+                                  border: 1px solid var(--3vn-border); background: var(--3vn-surface);
+                                  box-shadow: var(--3vn-shadow-overlay); font-size: 14px; }
+header.site .account .acct-menu p { margin: 0 0 6px; overflow-wrap: anywhere; }
+header.site .account .acct-menu .sub { color: var(--3vn-subtitle); font-size: 13px; }
+header.site .account .acct-menu button { font: inherit; font-weight: 600; margin: 6px 12px 0 0;
+                                         padding: 5px 12px; border-radius: 999px; cursor: pointer;
+                                         border: 1px solid var(--3vn-border);
+                                         background: var(--3vn-surface-alt); color: var(--3vn-text); }
+header.site .account .acct-menu a { font-size: 13px; color: var(--3vn-link); }
+
+/* On a phone: two fixed rows, whatever the page has -- the brand, the
+   theme and Menu, then the doors. A page without Menu leaves its cell
+   empty rather than letting the rest move up. */
+@media (max-width: 899px) {
+  header.site .shell-row { display: grid; gap: 10px 12px; align-items: center;
+                           grid-template-columns: auto minmax(0, 1fr) auto auto;
+                           grid-template-areas: "brand theme account menu" "tabs tabs tabs tabs"; }
+  header.site .brand { grid-area: brand; }
+  header.site .theme { grid-area: theme; justify-self: end; }
+  header.site .account { grid-area: account; margin-left: 0; }
+  header.site .account .signin .long, header.site .account .who { display: none; }
+  header.site .account .signin .short { display: inline; }
+  header.site .account details.acct > summary { padding: 0 4px; }
+  header.site nav.tabs { grid-area: tabs; }
+  header.site .menu-btn { grid-area: menu; justify-self: end; display: inline-flex; }
+}
+@media (max-width: 400px) {
+  /* Menu is its icon alone (the word is still read out). */
+  header.site .shell-row { column-gap: 8px; }
+  header.site .menu-btn { padding: 0 11px; }
+  header.site .menu-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden;
+                               clip: rect(0 0 0 0); white-space: nowrap; }
+  header.site .theme label { width: 26px; }
+  header.site nav.tabs a { padding: 0 10px; }
+}
+@media (max-width: 360px) {
+  header.site nav.tabs a { padding: 0 8px; font-size: 14px; }
+  header.site .theme label { width: 22px; }
+}
+
+/* The footer: who makes it, that it is open, and how to reach us. Set
+   apart by its space, not a rule (rule 33). */
+footer.site { display: flex; gap: 12px; margin-top: 64px; padding-top: 22px;
+              color: var(--3vn-subtitle); font: 13.5px/1.6 var(--3vn-font-sans); }
+footer.site > svg { width: 16px; height: 18px; flex: none; margin-top: 3px; }
+footer.site p { margin: 0; color: var(--3vn-subtitle); }
+footer.site a { color: var(--3vn-link); }
+footer.site b { color: var(--3vn-text); font-weight: 600; }
+footer.site .meta { margin-top: 4px; font: 12px/1.6 var(--3vn-font-mono); }
+@media (max-width: 640px) { footer.site { flex-direction: column; } }
+
+/* A status chip: Live, In trials, Taking enquiries or Planned, and the
+   date it took that state. Always its word and its shape (rule 7); the
+   colour only reinforces them. */
+.state-chip { display: inline-flex; align-items: center; gap: 6px; padding: 1px 10px 1px 8px;
+              border-radius: 999px; font: 600 12.5px/1.7 var(--3vn-font-sans);
+              white-space: nowrap; vertical-align: middle; align-self: flex-start;
+              justify-self: start; }
+.state-chip svg { width: 10px; height: 10px; flex: none; }
+.state-chip time { font: 500 11.5px/1.7 var(--3vn-font-mono); color: var(--3vn-subtitle); }
+.state-chip[data-state="live"] { color: var(--3vn-live); background: var(--3vn-live-bg); }
+.state-chip[data-state="trials"] { color: var(--3vn-trials); background: var(--3vn-trials-bg); }
+.state-chip[data-state="enquiries"] { color: var(--3vn-enquiries); background: var(--3vn-enquiries-bg); }
+.state-chip[data-state="planned"] { color: var(--3vn-planned); background: var(--3vn-planned-bg); }
+"""
+
+
+def shell_css():
+    """shell.css: the vendored tokens, then the shell."""
+    return TOKENS_CSS.read_text() + SHELL_CSS
+
+
+#: The doors in every page's header, and the lab: (key, label, where from
+#: the site's root). The lab's is the course's, filled in by doors_html.
+DOORS = (('learn', 'Learn', 'learn/index.html'), ('apps', 'Robot apps', 'apps/index.html'),
+         ('solutions', 'Solutions', 'solutions/index.html'), ('lab', 'Lab', None))
+
+
+def doors_html(active, root, course_id):
+    """
+    The header's doors, the one this page is under marked. Learn carries
+    `data-tab`: NAV_JS, where it runs, points it back at the page last
+    read under Learn. With it blocked, every door goes to its front page.
+    """
+    out = []
+    for key, label, href in DOORS:
+        href = href or f'{course_id}/lab.html'
+        here = ' aria-current="true"' if key == active else ''
+        tab = ' data-tab="learn"' if key == 'learn' else ''
+        out.append(f'<a href="{root}{href}"{tab}{here}>{label}</a>')
+    return ''.join(out)
+
+
+#: Where to write to 3VN Robotics: one address, for a course, an app or a
+#: task (docs/company-site.md, decision 6). The site is static, and its
+#: CSP has form-action 'self', so there is no form.
+CONTACT = '3vnsystems@gmail.com'
 
 
 #: The icon an iPhone puts on its home screen (and Safari beside a
@@ -1232,26 +1390,28 @@ PAGE = """<!DOCTYPE html>
 <title>{title} — 3VN Robotics</title>{head_meta}
 <link rel="icon" href="{root}favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{root}apple-touch-icon.png">
+<link rel="stylesheet" href="{root}shell.css?v={shell_v}">
 <style>{style}</style>
-<script src="{theme_js}"></script>
-<script src="{script}" defer></script>
-<script src="{account_js}" defer></script>
+<script src="{root}theme.js"></script>
+<script src="{root}nav.js" defer></script>
+<script src="{root}account.js" defer></script>
 <script src="{root}bonus.js" defer></script>{module}{head_extra}
 </head>
 <body{body_class}>
-{toggle}<header class="site"><div class="wrap wide">
-  <div class="brand"><a href="{home}">{mark}3VN Robotics</a><span class="badge">preview</span></div>
-  <nav class="tabs" aria-label="Site">{tabs}</nav>
+{toggle}<header class="site"><div class="shell-row">
+  <div class="brand"><a href="{home}">{mark}3VN Robotics</a></div>
+  <nav class="tabs" aria-label="3VN Robotics">{doors}</nav>
   {theme}<div class="account" id="account" data-root="{root}" hidden></div>{menu}
 </div></header>
 <div class="wrap{wide}">
 {body}
 <footer class="site">
   {mark}
-  <div><p>Generated from the repository's own course and documentation, including
-  the parts that do not work yet. A <a href="https://3vnsystems.com/">3VN Systems</a> project.
-  <a href="{root}privacy.html">Privacy</a>.</p>
-  <p class="meta">{meta}</p></div>
+  <div><p><b>3VN Robotics</b> is part of <a href="https://3vnsystems.com/">3VN Systems</a>.
+  Open source: <a href="{repo}">the code</a>, Apache 2.0.
+  <a href="{root}privacy.html">Privacy</a> &middot; <a href="mailto:{contact}">Contact</a></p>
+  <p class="meta">Generated from the repository's own course, documentation and records,
+  including the parts that do not work yet. {meta}</p></div>
 </footer>
 </div>
 </body>
@@ -2327,40 +2487,24 @@ def crumbs(stage):
 
 # ------------------------------------------------------------- navigation
 #
-# The site is two things: a course you follow in order, and the project's
-# reference you look things up in. The header names the two; a map down
-# the side shows where this page sits in whichever one it belongs to;
-# and a long page lists its own sections on the right. All of it is
+# The site is 3VN Robotics: a front page and three doors -- Learn, Robot
+# apps, Solutions -- with the lab beside them (docs/company-site.md). The
+# header names them on every page (doors_html). Under Learn are a course
+# you follow in order and the project's reference you look things up in;
+# a map down the side shows where a page sits in whichever it belongs
+# to, and a long page lists its own sections on the right. All of it is
 # links and <details>, so it needs no script.
-
-def tabs_html(active, course, reference, lab=None):
-    """
-    The header's two halves of the site, the one this page is in marked,
-    and between them the lab: the course's robot, to drive in the page.
-
-    Each half links to its front page. NAV_JS, where it runs, points the
-    other one at the page last read there instead. The lab has no
-    `data-tab`, so NAV_JS leaves it alone: it is one page, not a half.
-    """
-    out = []
-    for key, label, href in (('course', 'Course', course), ('lab', 'Lab', lab),
-                             ('reference', 'Reference', reference)):
-        if href is None:
-            continue
-        here = ' aria-current="true"' if key == active else ''
-        tab = '' if key == 'lab' else f' data-tab="{key}"'
-        out.append(f'<a href="{href}"{tab}{here}>{label}</a>')
-    return ''.join(out)
-
 
 #: The tabs' script, written beside the pages as nav.js. The CSP
 #: allows a same-origin file (`script-src 'self'`), never an inline one.
-#: It only improves the tabs; with it blocked or storage off, every link
+#: It only improves the doors; with it blocked or storage off, every link
 #: still goes where its href says.
-NAV_JS = r"""// 3VN Robotics course site: the Course and Reference tabs remember the
-// page last read in each half, and how far down it, for this browser tab
-// (sessionStorage). Switching back lands where the reader left off.
-// Without this file the tabs go to each half's front page.
+NAV_JS = r"""// 3VN Robotics: the Learn door remembers the page last read under it (a
+// lesson, the course, the reference), and how far down it, for this
+// browser tab (sessionStorage). Coming back to Learn from anywhere else
+// lands where the reader left off; on a page under Learn it is the way to
+// Learn's own front page. Without this file every door goes to its front
+// page.
 (function () {
   'use strict';
   var tabs = document.querySelectorAll('nav.tabs a[data-tab]');
@@ -2382,7 +2526,6 @@ NAV_JS = r"""// 3VN Robotics course site: the Course and Reference tabs remember
   tabs.forEach(function (a) {
     if (a.hasAttribute('aria-current')) here = a.getAttribute('data-tab');
   });
-  if (!here) return;
   var path = location.pathname;
   // The header does not follow the page, so a reader scrolls back up to
   // reach the tabs: where the page is when it is left says nothing. What
@@ -2397,6 +2540,27 @@ NAV_JS = r"""// 3VN Robotics course site: the Course and Reference tabs remember
   function write(name, value) {
     try { store.setItem(key(name), JSON.stringify(value)); } catch (e) { /* full */ }
   }
+  // Going by a door to the page last read there: say so, so that page
+  // puts the reader back where they were.
+  function arrive(event) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
+        event.altKey) return;
+    var a = event.target.closest && event.target.closest('nav.tabs a[data-tab]');
+    if (a && a.getAttribute('data-tab') !== here) {
+      write('arrived', new URL(a.href).pathname);
+    }
+  }
+  if (!here) {
+    // A page under no remembering door (the front page, Robot apps,
+    // Solutions, the lab): nothing to keep, but Learn still leads back.
+    point();
+    document.addEventListener('click', arrive);
+    window.addEventListener('pageshow', function (event) {
+      if (event.persisted) point();
+    });
+    return;
+  }
+
   var last = read(here);
   var y = last && last.path === path && last.y > 0 ? last.y : 0;
   function remember() { write(here, { path: path, y: y }); }
@@ -2438,14 +2602,7 @@ NAV_JS = r"""// 3VN Robotics course site: the Course and Reference tabs remember
     }, STOPPED);
   }, { passive: true });
 
-  document.addEventListener('click', function (event) {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
-        event.altKey) return;
-    var a = event.target.closest && event.target.closest('nav.tabs a[data-tab]');
-    if (a && a.getAttribute('data-tab') !== here) {
-      write('arrived', new URL(a.href).pathname);
-    }
-  });
+  document.addEventListener('click', arrive);
   window.addEventListener('pagehide', remember);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden') remember();
@@ -2484,9 +2641,15 @@ THEME_SWITCH = (
 #: before the first paint; a deferred script would flash the other theme.
 #: localStorage, so the choice outlasts the browser tab. Without it the
 #: switch stays hidden and the system setting decides.
-THEME_JS = r"""// 3VN Robotics course site: the header's Auto / Light / Dark switch.
-// Sets data-theme on <html>, which the stylesheet follows, and keeps the
-// choice in localStorage. Without this file the system setting decides.
+#:
+#: The colours follow data-look, as the house tokens do (shell.css): light
+#: or dark when the reader picked one, none for Auto, so the system
+#: decides. data-theme is the switch's own: it shows the switch, and the
+#: lab watches it to redraw its 3D scene in the new colours.
+THEME_JS = r"""// 3VN Robotics: the header's Auto / Light / Dark switch. Sets data-look
+// on <html>, which the house tokens follow (none for Auto: the system
+// decides), and data-theme, which shows the switch. Keeps the choice in
+// localStorage. Without this file the system setting decides.
 (function () {
   'use strict';
   var root = document.documentElement;
@@ -2497,6 +2660,9 @@ THEME_JS = r"""// 3VN Robotics course site: the header's Auto / Light / Dark swi
     return value === 'light' || value === 'dark' ? value : 'auto';
   }
   function show(theme) {
+    // The look first: whatever watches data-theme then reads the new colours.
+    if (theme === 'auto') root.removeAttribute('data-look');
+    else root.setAttribute('data-look', theme);
     root.setAttribute('data-theme', theme);
     var input = document.getElementById('theme-' + theme);
     if (input) input.checked = true;
@@ -3758,7 +3924,7 @@ def reference_html(groups):
 
 
 def reference_page(groups):
-    """The reference's own index page, the Reference tab."""
+    """The reference's own index page, reached from the course map and Learn."""
     count = sum(len(items) for _, items in groups)
     return '\n'.join([
         '<div class="eyebrow">Look it up</div><h1>Reference</h1>',
@@ -3810,14 +3976,15 @@ def privacy_page():
     ])
 
 
-def course_card(meta, view, counts, base, go, sim=None, facts=True):
+def course_card(meta, view, counts, base, go, sim=None, facts=True, state=''):
     """
     One course in one look: a small drawing, the facts, and the way in.
     With `sim` (the course's own front page) the arm in the simulation sits
     under them, with a button per stage, and the card is #try. `base` is
     the course's folder as seen from the page ('' inside it); `go` is the
     (href, label) links at the foot, inside the folder, the first a button.
-    The facts are counted, not claimed.
+    The facts are counted, not claimed. `state`: the course's chip, shown
+    beside its price where the course is one offer among others (Learn).
     """
     robot = meta['robot']
     ready, total = counts
@@ -3844,58 +4011,66 @@ def course_card(meta, view, counts, base, go, sim=None, facts=True):
             f'<div class="eyebrow">On the {esc(robot["name"])} &middot; '
             f'{esc(robot["kind"])}</div>'
             f'<h2><a href="{course}">{esc(meta["title"])}</a></h2>'
-            f'<span class="price">{esc(price)}</span>{stated}</div></div>'
+            f'<div class="states"><span class="price">{esc(price)}</span>{state}</div>'
+            f'{stated}</div></div>'
             f'{lab}<p class="go">{links}</p></article>')
 
 
-def home_html(meta, view, counts):
+def learn_html(meta, view, counts):
     """
-    The site's front page: what 3VN Robotics is, for whom, and where to click.
-
-    For learners (docs/homepage.md). A hero, then a card per course -- one
-    today -- each leading to the course's own front page, where the arm,
-    the real arm's status and the stages are. Then the seasons the courses
-    grow in, and the code, the roadmap and the reference.
+    Learn, learn/index.html: the courses, the seasons they grow in, what
+    is planned, and the code, the roadmap and the reference
+    (docs/company-site.md, "Learn"). Until 2026-12-22 this was the site's
+    front page (docs/homepage.md). A card per course -- one today -- leads
+    to the course's own front page, where the arm, the real arm's status
+    and the stages are. Written as if at the site's root, and re-rooted
+    where it is written.
     """
     robot = meta['robot']
     base = f'{meta["id"]}/'
+    state, day = OFFERS['learn'][0][:2]
     parts = [
         '<section class="hero home">'
-        '<div class="eyebrow">3VN Robotics &middot; courses in robotics software '
-        'engineering</div>'
-        '<h1>The software that brings a robot to life</h1>'
+        '<div class="eyebrow">Learn &middot; courses in robotics software engineering</div>'
+        '<h1>Courses on open robots</h1>'
         '<p class="lede">For engineers who want to work on robots. Each course takes an '
         'open robot, its parts and 3D design already made by others, and builds '
         'everything that makes it act: its description, the drivers for its hardware, '
         'control, simulation, tests, perception and learning. It starts in a simulation '
         'in your browser, with no hardware, and is checked on a real robot, with what '
         'works and what does not written down.</p>'
-        f'<p class="cta"><a class="button" href="#courses">See the courses &rarr;</a>'
+        '<p class="cta"><a class="button" href="#courses">See the courses &rarr;</a>'
         '<a href="roadmap.html">The roadmap</a></p>'
         '</section>',
         '<h2 id="courses">Courses</h2>',
-        course_card(meta, view, counts, base,
+        course_card(meta, view, counts, base, state=chip(state, day),
                     go=[('index.html', 'Open the course &rarr;'),
                         ('index.html#try', 'Try the arm in your browser'),
                         ('index.html#real-arm', f'The real {esc(robot["name"])}, dated')]),
         seasons_html(),
+        '<h2>Planned</h2>' + offers_html('learn', 'planned', paged=False, course_id=meta['id'])
+        + '<p class="pick">Decided, and not started. Each gets its own page when it runs.</p>',
         in_the_open_html(),
     ]
     return '\n'.join(parts)
 
 
-#: The front page's pictures of the real arm, in course/media/home/ and
-#: served from media/home/. Each is optional: the page shows what is there
-#: and says nothing of what is not.
-HOME_MEDIA = {'photo': 'home/arm-bench.webp', 'clip': 'home/arm-moving.mp4'}
+#: The pictures of the real arm, in course/media/home/ and served from
+#: media/home/. Each is optional: a page shows what is there and says
+#: nothing of what is not (docs/company-site.md, "Pictures are
+#: optional"). photo: 4:3, at most 200 KB, the front page's picture and
+#: the clips' poster. clip: the course page's. chess: 10-20 s of a chess
+#: move, muted, at most 2 MB, on the front page and Robot apps.
+HOME_MEDIA = {'photo': 'home/arm-bench.webp', 'clip': 'home/arm-moving.mp4',
+              'chess': 'home/chess-move.mp4'}
 
 #: Where the site is served. Every link on it stays relative; this is
 #: only for what has to be a whole address: a link preview's og:url and
-#: og:image, and the front page's canonical address. Moving the site
+#: og:image, and the listed pages' canonical addresses. Moving the site
 #: means changing it here.
 SITE_URL = 'https://3vnsystems.com/robotics/'
 
-#: The picture a link to the front page shows when it is shared
+#: The picture a link to a listed page shows when it is shared
 #: (og:image), in course/media/home/ and served from media/home/. 1200 x
 #: 630, the shape the apps crop to. PNG or JPEG, not WebP: not every app
 #: that draws a link preview reads WebP. Until there is a photo of the
@@ -3904,27 +4079,57 @@ SITE_URL = 'https://3vnsystems.com/robotics/'
 LINK_PREVIEW = {
     'file': 'home/link-preview.png', 'width': 1200, 'height': 630,
     'alt': 'The 3VN mark beside the words 3VN Robotics: the software that brings a robot '
-           'to life.'}
+           'to life. Courses, robot apps and solutions, on open robots.'}
 
-#: What a search result or a shared link says of the front page.
-HOME_HEAD = (
-    '<meta name="description" content="Courses in robotics software engineering: take an '
-    'open robot and build everything that makes it act, from its description and drivers '
-    'to control, simulation, tests and learning. Starts in your browser with no hardware. '
-    'From 3VN Robotics.">\n'
-    f'<link rel="canonical" href="{SITE_URL}">\n'
-    '<meta property="og:title" content="3VN Robotics: the software that brings a robot '
-    'to life">\n'
-    '<meta property="og:description" content="Courses that start in your browser and are '
-    'checked on a real robot. First: Robotics Software Engineering, on the SO-101 '
-    'arm.">\n'
-    '<meta property="og:type" content="website">\n'
-    '<meta property="og:site_name" content="3VN Robotics">\n'
-    f'<meta property="og:url" content="{SITE_URL}">')
+#: What a search result or a shared link says of each company page:
+#: {page: (description, og:title, og:description)}. Figures stay out of
+#: them: they are counted on the page, and a preview is kept for days.
+HEADS = {
+    'index.html': (
+        'We teach the software that brings a robot to life, run it as robot apps, and put '
+        'it to work on your task: on open robots, in the open. Courses start in your '
+        'browser, with no hardware. From 3VN Robotics.',
+        '3VN Robotics: the software that brings a robot to life',
+        'Courses, robot apps and solutions, on open robots. What is live, in trials and '
+        'planned, each with its date.'),
+    'learn/index.html': (
+        'Courses in robotics software engineering: take an open robot and build everything '
+        'that makes it act, from its description and drivers to control, simulation, tests '
+        'and learning. Starts in your browser with no hardware. From 3VN Robotics.',
+        'Learn: courses on open robots, from 3VN Robotics',
+        'Courses that start in your browser and are checked on a real robot. First: '
+        'Robotics Software Engineering, on the SO-101 arm.'),
+    'apps/index.html': (
+        'Robot apps from 3VN Robotics: skills a real robot runs, built on what the course '
+        'builds. The chess player is in trials on the SO-101 arm, every try recorded.',
+        'Robot apps, from 3VN Robotics',
+        'The chess player is in trials on a real SO-101 arm. Every try is recorded and '
+        'counted.'),
+    'solutions/index.html': (
+        'Your task, done with an open robot arm: assess, simulate, trial, run. What a '
+        'low-cost open arm can and cannot do yet, and how to reach 3VN Robotics.',
+        'Solutions: your task, with an open arm',
+        'Assess, simulate, trial, run: what exists for each step today, and what does not.'),
+}
+
+
+def head_meta(name, preview):
+    """A listed company page's description, canonical address and link preview."""
+    description, title, summary = HEADS[name]
+    url = SITE_URL + name[:-len('index.html')]
+    return '\n'.join(filter(None, [
+        f'<meta name="description" content="{esc(description)}">',
+        f'<link rel="canonical" href="{url}">',
+        f'<meta property="og:title" content="{esc(title)}">',
+        f'<meta property="og:description" content="{esc(summary)}">',
+        '<meta property="og:type" content="website">',
+        '<meta property="og:site_name" content="3VN Robotics">',
+        f'<meta property="og:url" content="{url}">',
+        link_preview_head() if preview else '']))
 
 
 def link_preview_head():
-    """The front page's og:image, at its whole address, and the card to show it."""
+    """The og:image, at its whole address, and the card to show it."""
     return (f'<meta property="og:image" content="{SITE_URL}{MEDIA_URL}{LINK_PREVIEW["file"]}">\n'
             f'<meta property="og:image:width" content="{LINK_PREVIEW["width"]}">\n'
             f'<meta property="og:image:height" content="{LINK_PREVIEW["height"]}">\n'
@@ -3939,16 +4144,18 @@ def link_preview_head():
 #: disallowed: each says noindex itself, and a crawler must fetch a page
 #: to read that.
 ROBOTS_TXT = """\
-# 3VN Robotics. The front page, the course and its lab are open to search
-# engines. Every other page says noindex itself, so none is disallowed
-# here: a crawler has to fetch a page to read its noindex.
+# 3VN Robotics. The front page, Learn, Robot apps, Solutions, the course
+# and its lab are open to search engines. Every other page says noindex
+# itself, so none is disallowed here: a crawler has to fetch a page to
+# read its noindex.
 User-agent: *
 Disallow: /api/
 """
 
 #: Where the real arm stands, newest first: (date, done, what, page). The
-#: front page shows it as written, so each line is a fact with its date,
-#: and changing it is one line here. done: True works, False not yet.
+#: front page and the course page show it as written, so each line is a
+#: fact with its date, and changing it is one line here. done: True
+#: works, False not yet.
 ARM_STATUS = [
     ('2026-12-16', True, 'Wrist camera fitted, its lens and its place on the arm measured',
      'so101.html'),
@@ -3959,19 +4166,30 @@ ARM_STATUS = [
     ('2026-12-08', True, 'Calibrated, and driven from a laptop over USB', 'so101.html'),
 ]
 
-#: The course's seasons: (name, robot, line, state, page or None). When
-#: Season 2 opens, its state becomes 'now' and the front page shows it as
-#: Season 1 is shown today (docs/homepage.md).
+#: The course's seasons: (name, robot, line, state, page or None, chip
+#: or None). The chip is (state, day) as on every offer (OFFERS). When
+#: Season 2 opens, its state becomes 'now' and its chip Live, as Season
+#: 1's are today (docs/homepage.md).
 SEASONS = [
     ('Season 1', 'The SO-101 on a laptop',
      'One arm, five joints and a jaw. Everything from a dev container to a trained policy.',
-     'now', 'so101.html'),
+     'now', 'so101.html', ('live', '2026-11-15')),
     ('Season 2', 'The XLeRobot, part by part',
      'The same arm on a mobile base, grown one part at a time. A Jetson as a bonus.',
-     'planned', 'xlerobot.html'),
+     'planned', 'xlerobot.html', ('planned', '2026-12-07')),
     ('Season 3', 'More than one robot',
-     'A fleet, perhaps. Open until Season 2 says what it needs.', 'open', None),
+     'A fleet, perhaps. Open until Season 2 says what it needs.', 'open', None, None),
 ]
+
+
+def status_rows(rows):
+    """Dated lines, each marked works or not yet by a shape and a word, not colour alone."""
+    return ''.join(
+        f'<li class="{"ok" if done else "no"}"><span class="mark" aria-hidden="true">'
+        f'{"&#10003;" if done else "&#10007;"}</span><span class="vh">'
+        f'{"Works" if done else "Not yet"}: </span><a href="{page}">{esc(what)}</a>'
+        f'<time datetime="{day}">{day}</time></li>'
+        for day, done, what, page in rows)
 
 
 def real_arm_html(robot, media, prefix=''):
@@ -3994,17 +4212,11 @@ def real_arm_html(robot, media, prefix=''):
                 f'alt="The {name} arm on a workbench, clamped to the table, with a small '
                 'camera on its wrist" loading="lazy" width="800" height="600">'
                 f'<figcaption>The {name} on the bench.</figcaption></figure>')
-    rows = ''.join(
-        f'<li class="{"ok" if done else "no"}"><span class="mark" aria-hidden="true">'
-        f'{"&#10003;" if done else "&#10007;"}</span><span class="vh">'
-        f'{"Works" if done else "Not yet"}: </span><a href="{page}">{esc(what)}</a>'
-        f'<time datetime="{day}">{day}</time></li>'
-        for day, done, what, page in ARM_STATUS)
     return (f'<section class="real-arm{" with-shot" if shot else ""}" id="real-arm">'
             f'<h2>On a real arm, too</h2>{shot}'
             f'<div class="status"><p>The course is taught in simulation and checked on a '
             f'real {name}. What works on it, and what does not yet:</p>'
-            f'<ul class="arm-status">{rows}</ul>'
+            f'<ul class="arm-status">{status_rows(ARM_STATUS)}</ul>'
             '<p class="pick">Updated as it happens. The failures stay listed.</p></div>'
             '</section>')
 
@@ -4014,9 +4226,11 @@ def seasons_html():
     def title(robot, page):
         return f'<a href="{page}">{esc(robot)}</a>' if page else esc(robot)
     cards = ''.join(
-        f'<li class="{state}"><div class="eyebrow">{esc(season)} &middot; {state}</div>'
+        f'<li class="{state}"><div class="eyebrow">{esc(season)}'
+        f'{"" if state_chip else f" &middot; {state}"}</div>'
+        f'{chip(*state_chip) if state_chip else ""}'
         f'<b>{title(robot, page)}</b><span>{esc(line)}</span></li>'
-        for season, robot, line, state, page in SEASONS)
+        for season, robot, line, state, page, state_chip in SEASONS)
     return f'<h2>One course, grown in seasons</h2><ol class="seasons">{cards}</ol>'
 
 
@@ -4027,8 +4241,7 @@ REPO_URL = 'https://github.com/narsi97/3vn-robotics'
 def in_the_open_html():
     """
     The proof that is not a picture: the code, the plan, and the reasons,
-    each one click away. The front page is for learners; the page for
-    businesses is linked from the reference, not from here.
+    each one click away.
     """
     tiles = [
         (REPO_URL, 'The code', 'Apache 2.0',
@@ -4045,6 +4258,409 @@ def in_the_open_html():
         f'<b>{esc(name)}</b><span>{esc(line)}</span></a>'
         for href, name, tag, line in tiles)
     return f'<h2>Built in the open</h2><div class="tiles">{cards}</div>'
+
+
+# ---------------------------------------------------------------- company
+
+#: An offer's state (docs/company-site.md, decision 2): the chip's word,
+#: what a screen reader hears before its date, and its shape in a 10 x 10
+#: box, so colour is never all it says (DESIGN.md rule 7). The colours
+#: are the tokens' (shell.css, .state-chip).
+STATES = {
+    'live': ('Live', 'since',
+             '<circle cx="5" cy="5" r="4.2" fill="currentColor"/>'),
+    'trials': ('In trials', 'since',
+               '<circle cx="5" cy="5" r="3.7" fill="none" stroke="currentColor" '
+               'stroke-width="1.4"/><path d="M5 1.3a3.7 3.7 0 0 0 0 7.4z" fill="currentColor"/>'),
+    'enquiries': ('Taking enquiries', 'since',
+                  '<rect x="1" y="2.2" width="8" height="5.6" rx="1" fill="none" '
+                  'stroke="currentColor" stroke-width="1.3"/><path d="M1.4 2.8 5 5.6l3.6-2.8" '
+                  'fill="none" stroke="currentColor" stroke-width="1.3" '
+                  'stroke-linejoin="round"/>'),
+    'planned': ('Planned', 'decided',
+                '<circle cx="5" cy="5" r="3.7" fill="none" stroke="currentColor" '
+                'stroke-width="1.4"/>'),
+}
+
+
+def chip(state, day):
+    """A status chip: the state's shape and word, and the day it took that state."""
+    word, says, shape = STATES[state]
+    return (f'<span class="state-chip" data-state="{state}"><svg viewBox="0 0 10 10" '
+            f'aria-hidden="true">{shape}</svg>{word}<span class="vh"> {says}</span> '
+            f'<time datetime="{day}">{day}</time></span>')
+
+
+#: What each door offers, live or planned: (state, day, name, page, line).
+#: `page` is from the site's root ({course} is the course's folder), or
+#: None while there is none; `day` is the day it took that state
+#: (docs/company-site.md, "Every claim, and where it comes from"). The
+#: first offer's state is its door's. The front page and the doors' own
+#: pages read this, so a change of state is one line here.
+OFFERS = {
+    'learn': [
+        ('live', '2026-11-15', 'Robotics Software Engineering', '{course}/index.html',
+         'The first course, on the SO-101 arm.'),
+        ('live', '2026-12-01', 'The lab', '{course}/lab.html',
+         'The arm in your browser, with tasks for the lessons.'),
+        ('planned', '2026-12-07', 'Season 2: the XLeRobot', 'xlerobot.html',
+         'The same arm on a mobile base, grown part by part.'),
+        ('planned', '2026-12-22', 'Workshops', None, ''),
+        ('planned', '2026-12-22', 'Beginner robots, for children', None, ''),
+        ('planned', '2026-12-22', 'Courses on robots built here', None, ''),
+    ],
+    'apps': [
+        ('trials', '2026-12-21', 'The chess player', 'apps/index.html#chess',
+         'The SO-101 plays chess on a real board.'),
+        ('planned', '2026-12-22', 'Medical-kit packing', None, ''),
+        ('planned', '2026-12-22', 'Remote robot sessions', None,
+         'Connect to a real arm from your browser.'),
+        ('planned', '2026-12-22', "Open to other people's robots and apps", None, ''),
+    ],
+    'solutions': [
+        ('enquiries', '2026-12-22', 'Your task, with an open arm', 'solutions/index.html', ''),
+    ],
+}
+
+
+def offers_html(door, state, paged=True, course_id=''):
+    """
+    A door's offers in one state, a line each with its chip. paged=False
+    keeps only those with no page of their own yet (a planned season has
+    its card in the seasons instead).
+    """
+    items = []
+    for st, day, name, page, line in OFFERS[door]:
+        if st != state or (page and not paged):
+            continue
+        label = (f'<a href="{page.format(course=course_id)}">{esc(name)}</a>' if page
+                 else esc(name))
+        more = f' <span>{esc(line)}</span>' if line else ''
+        items.append(f'<li>{chip(st, day)}<b>{label}</b>{more}</li>')
+    return f'<ul class="offers">{"".join(items)}</ul>' if items else ''
+
+
+#: The chess player's trials as the user confirmed them on 2026-12-22,
+#: counted from its 35 records on branch chess/app (docs/company-site.md,
+#: decision 9). Shown until the records are in this checkout; from then
+#: on chess_facts() counts them at every build.
+CHESS_CONFIRMED = {'tried': 35, 'done': 13, 'first': '2026-12-21', 'last': '2026-12-22',
+                   'median_s': 89}
+
+
+def chess_facts(root):
+    """
+    The chess player's trials, counted from its records,
+    datasets/trials/chess-*.yaml (one per move it tried), when they are in
+    this checkout; else CHESS_CONFIRMED. tried: the records with an
+    outcome; done: those whose outcome is 'done'; median_s: the median
+    cycle time of the moves done, in whole seconds; first and last: the
+    days of the first and the latest record.
+    """
+    tried, cycles, days = 0, [], []
+    for path in sorted((root / 'datasets' / 'trials').glob('chess-*.yaml')):
+        record = yaml.safe_load(path.read_text()) or {}
+        if not isinstance(record, dict) or not record.get('outcome'):
+            continue
+        tried += 1
+        day = re.match(r'chess-(\d{4}-\d{2}-\d{2})', path.name)
+        days.append(str(record.get('date') or (day.group(1) if day else '')))
+        if record['outcome'] == 'done' and record.get('cycle_s') is not None:
+            cycles.append(float(record['cycle_s']))
+    if not tried:
+        return dict(CHESS_CONFIRMED)
+    cycles.sort()
+    middle = len(cycles) // 2
+    median = (cycles[middle] if len(cycles) % 2 else
+              (cycles[middle - 1] + cycles[middle]) / 2) if cycles else 0
+    days = sorted(d for d in days if d)
+    return {'tried': tried, 'done': len(cycles), 'first': days[0] if days else '',
+            'last': days[-1] if days else '', 'median_s': round(median)}
+
+
+def course_facts(view, counts):
+    """The course's counted facts, as the cards state them."""
+    ready, total = counts
+    path = [st for st in view if not is_track(st)]
+    lab = build_lab.lab_lessons(view)
+    return {'total': total, 'ready': ready, 'stages': len(path),
+            'hours': hours(sum(st['minutes'] for st in path)),
+            'free': all(st.get('price') == 'free' for st in path),
+            'lab_lessons': len(lab),
+            'lab_tasks': sum(len(le['lab'].get('tasks') or []) for le in lab)}
+
+
+def chess_clip(media, prefix=''):
+    """The chess clip, if there is one, with the photo as its poster."""
+    if 'chess' not in media:
+        return ''
+    url = prefix + MEDIA_URL
+    poster = f' poster="{url}{HOME_MEDIA["photo"]}"' if 'photo' in media else ''
+    return (f'<figure class="arm-shot"><video controls muted playsinline preload="none"'
+            f'{poster} src="{url}{HOME_MEDIA["chess"]}"></video>'
+            '<figcaption>The arm making a chess move on a real board.</figcaption></figure>')
+
+
+def doors_section(meta, view, counts, chess):
+    """
+    The three doors, a card each: its chip, one sentence, its counted
+    facts, what is planned, and the way in (docs/company-site.md).
+    """
+    robot = esc(meta['robot']['name'])
+    course = f'{meta["id"]}/'
+    f = course_facts(view, counts)
+    written = f', {f["ready"]} written' if f['ready'] < f['total'] else ''
+    learn = (f'<li><a href="{course}index.html">{esc(meta["title"])}</a>, on the {robot}: '
+             f'<b>{f["total"]}</b> lessons in <b>{f["stages"]}</b> stages, {f["hours"]}'
+             f'{written}.{" Free for now." if f["free"] else ""}</li>'
+             f'<li><a href="{course}lab.html">The lab</a>: <b>{f["lab_tasks"]}</b> tasks in '
+             f'<b>{f["lab_lessons"]}</b> lessons, in your browser.</li>')
+    apps = (f'<li><a href="apps/index.html#chess">The chess player</a>, on the real {robot}: '
+            f'<b>{chess["done"]}</b> of <b>{chess["tried"]}</b> moves done, {chess["first"]} '
+            f'to {chess["last"]}.</li>'
+            f'<li>A median of <b>{chess["median_s"]} s</b> for each move done. Every try is '
+            'recorded.</li>')
+    solutions = ('<li>Assess, simulate, trial, run: each step shows what already exists '
+                 'for it.</li>'
+                 '<li>A pilot, then a monthly fee that keeps the robot running and '
+                 'improving.</li>'
+                 '<li>No customer task has been run yet.</li>')
+
+    def planned(door):
+        items = ''.join(
+            f'<li><svg viewBox="0 0 10 10" aria-hidden="true">{STATES["planned"][2]}</svg>'
+            f'<span>{esc(name)}</span> <time datetime="{day}">{day}</time></li>'
+            for st, day, name, _, _ in OFFERS[door] if st == 'planned')
+        return f'<div class="next"><h3>Planned</h3><ul>{items}</ul></div>' if items else ''
+
+    cards = [
+        ('learn', 'Learn', 'Courses on open robots. They start in your browser, with no '
+         'hardware, and are checked on a real one.', learn),
+        ('apps', 'Robot apps', 'Skills a real robot runs, built on what the course builds.',
+         apps),
+        ('solutions', 'Solutions', 'Your task, done with an open arm, if it can be: we say '
+         'yes, not yet or no.', solutions),
+    ]
+    out = []
+    for door, title, line, facts in cards:
+        state, day = OFFERS[door][0][:2]
+        href = f'{door}/index.html'
+        out.append(f'<article class="door" id="door-{door}"><h2>{title}</h2>{chip(state, day)}'
+                   f'<p class="line">{line}</p><ul class="facts">{facts}</ul>{planned(door)}'
+                   f'<p class="go"><a href="{href}">{title} &rarr;</a></p></article>')
+    return f'<section class="doors" aria-label="Three ways in">{"".join(out)}</section>'
+
+
+def loop_html():
+    """
+    How the three feed each other: a small drawing, coloured by the
+    stylesheet, every arrow with its words as text; and the same
+    sentences as a list, for anyone who does not see it.
+    """
+    svg = (
+        '<svg class="loop" viewBox="0 0 420 300" role="img" aria-labelledby="loop-t">'
+        '<title id="loop-t">Learn, Robot apps and Solutions, in a loop</title>'
+        '<g class="node"><rect x="12" y="40" width="116" height="52" rx="12"/>'
+        '<text x="70" y="63">Learn</text>'
+        '<text class="sub" x="70" y="81">on open projects</text></g>'
+        '<g class="node"><rect x="292" y="40" width="116" height="52" rx="12"/>'
+        '<text x="350" y="63">Robot apps</text>'
+        '<text class="sub" x="350" y="81">skills robots run</text></g>'
+        '<g class="node"><rect x="152" y="234" width="116" height="52" rx="12"/>'
+        '<text x="210" y="257">Solutions</text>'
+        '<text class="sub" x="210" y="275">customers&#8217; tasks</text></g>'
+        '<path class="arrow" d="M132,66 H280"/><path class="head" d="M288,66 l-9,-5 v10 z"/>'
+        '<text class="say" x="210" y="40">apps reuse what</text>'
+        '<text class="say" x="210" y="55">the course builds</text>'
+        '<path class="arrow" d="M350,96 V260 H280"/><path class="head" d="M272,260 l9,-5 v10 z"/>'
+        '<text class="say end" x="340" y="164">Solutions take</text>'
+        '<text class="say end" x="340" y="179">them to customers</text>'
+        '<path class="arrow" d="M148,260 H70 V104"/><path class="head" d="M70,96 l-5,9 h10 z"/>'
+        '<text class="say start" x="82" y="149">their tasks come</text>'
+        '<text class="say start" x="82" y="164">back as new apps</text>'
+        '<text class="say start" x="82" y="179">and lessons</text>'
+        '</svg>')
+    says = ('<ol class="loop-says">'
+            '<li><b>Learn.</b> Students learn on the open projects: an open arm, and the '
+            'course&#8217;s own code, in public.</li>'
+            '<li><b>Robot apps</b> reuse what the course builds. The chess player runs on its '
+            'servo-bus code, kinematics, pick and place and wrist camera.</li>'
+            '<li><b>Solutions</b> take them to customers, a task at a time.</li>'
+            '<li><b>Customers&#8217; tasks</b> come back as new apps and lessons.</li></ol>')
+    return (f'<section class="loop-wrap"><h2>How the three feed each other</h2>'
+            f'<div class="loop-row">{svg}{says}</div></section>')
+
+
+def contact_html():
+    """How to reach 3VN Robotics: one address, and what helps to say (#contact)."""
+    return ('<section class="contact" id="contact"><h2>Tell us about your task</h2>'
+            f'<p>Write to <a href="mailto:{CONTACT}">{CONTACT}</a>. It helps to say:</p>'
+            '<ul><li>what the arm would pick up: size, weight, material, and how many '
+            'kinds;</li>'
+            '<li>where it would put them, and how exactly;</li>'
+            '<li>how many an hour or a day you need;</li>'
+            '<li>what a failure costs you: a part on the floor, a broken part, a stopped '
+            'line;</li>'
+            '<li>who works near where the arm would be.</li></ul>'
+            '<p>We reply by email. A first answer may well be &ldquo;not yet&rdquo; or '
+            '&ldquo;no&rdquo;, for the reasons in <a href="for-small-businesses.html">the '
+            'guide</a>. For a course or a workshop, write to the same address.</p>'
+            '</section>')
+
+
+def company_html(meta, view, counts, chess, media):
+    """
+    The front page of 3VN Robotics (docs/company-site.md): one line and
+    one picture, the three doors with their chips and counted facts, how
+    the three feed each other, the proof, dated, and how to reach us.
+    Without a photo the hero keeps the arm's line drawing; without a clip
+    the proof is the dated list alone.
+    """
+    robot = meta['robot']
+    name = esc(robot['name'])
+    course = f'{meta["id"]}/'
+    if 'photo' in media:
+        picture = (f'<figure class="art hero-shot"><img src="{MEDIA_URL}{HOME_MEDIA["photo"]}" '
+                   f'alt="The {name} arm on a workbench, clamped to the table, with a small '
+                   'camera on its wrist" width="800" height="600"></figure>')
+    else:
+        picture = robot_art(robot, f'{course}index.html')
+    hero = ('<section class="hero split company">'
+            '<div class="eyebrow">3VN Robotics</div>'
+            '<h1>The software that brings a robot to life</h1>'
+            f'{picture}'
+            '<p class="lede">We teach it, run it as robot apps, and put it to work on your '
+            'task: on open robots, and in the open.</p>'
+            f'<p class="cta"><a class="button" href="{course}index.html#try">Try the arm in '
+            'your browser &rarr;</a><a href="#contact">Tell us about your task</a></p>'
+            '</section>')
+    rows = [(chess['last'], True,
+             f'The chess player: {chess["done"]} of {chess["tried"]} moves done on the real '
+             f'arm since {chess["first"]}. The others were stopped by its own checks, or by '
+             'a person', 'apps/index.html#chess')] + ARM_STATUS
+    proof = ('<section class="proof" id="proof"><h2>What runs today, dated</h2>'
+             f'{chess_clip(media)}<ul class="arm-status">{status_rows(rows)}</ul>'
+             '<p class="pick">Updated as it happens. The failures stay listed.</p>'
+             '<p class="open-links">Built in the open: '
+             f'<a href="{REPO_URL}">the code</a> (Apache 2.0) &middot; '
+             '<a href="roadmap.html">the roadmap</a> &middot; '
+             '<a href="reference.html">the reference and its decisions</a></p></section>')
+    return '\n'.join([hero, doors_section(meta, view, counts, chess), loop_html(), proof,
+                      contact_html()])
+
+
+def apps_html(meta, chess, media, prefix):
+    """
+    Robot apps, apps/index.html: the chess player, counted from its
+    records, how an app is made, and what is planned. `prefix` leads from
+    the page to the site's root, for the clip; links are re-rooted where
+    the page is written.
+    """
+    robot = esc(meta['robot']['name'])
+    state, day = OFFERS['apps'][0][:2]
+    stopped = chess['tried'] - chess['done']
+    return '\n'.join([
+        '<section class="hero home">'
+        '<div class="eyebrow">Robot apps &middot; 3VN Robotics</div>'
+        '<h1>Skills a real robot runs</h1>'
+        '<p class="lede">An app is a skill a real robot runs: it looks, plans and moves, and '
+        'it writes down every try. Each is built on what the course builds. The first is in '
+        f'trials on the {robot}.</p>'
+        '</section>',
+        f'<section class="app" id="chess"><h2>The chess player</h2>{chip(state, day)}'
+        f'<p>The {robot} plays chess on a real board. It finds the board with its wrist '
+        'camera, plans each move and carries the piece, and it writes down every try.</p>'
+        f'{chess_clip(media, prefix)}'
+        '<div class="stats">'
+        f'<div class="stat"><b>{chess["done"]} of {chess["tried"]}</b>'
+        '<span>moves done on the real arm</span></div>'
+        f'<div class="stat"><b>{chess["median_s"]} s</b>'
+        '<span>the median time of a move done</span></div>'
+        f'<div class="stat"><b class="day">{chess["first"]}</b><span>its first try; the '
+        f'latest was {chess["last"]}</span></div></div>'
+        f'<p class="pick">Counted from its records, one for every move it tried. The other '
+        f'{stopped} were stopped by the arm&#8217;s own checks, such as an empty jaw or a '
+        'sagging supply, or by a person at the arm.</p>'
+        '<p>It runs on a laptop beside the arm. It is not online: there is no way to play '
+        'it from here yet.</p></section>',
+        '<h2>How an app is made</h2>'
+        f'<p>From what <a href="{meta["id"]}/index.html">the course</a> builds. The chess '
+        'player is built on the course&#8217;s own servo-bus code, kinematics, pick and '
+        'place and wrist camera. Every app keeps a record of each try, so what this page '
+        'says of it is counted, not claimed.</p>',
+        '<h2>Planned</h2>' + offers_html('apps', 'planned')
+        + '<p class="pick">Decided, and not started. Each gets its place here when it '
+        'runs.</p>',
+        '<h2>A task for a robot?</h2>'
+        '<p><a href="solutions/index.html">Solutions</a> says how a task is taken on, from '
+        'the first answer to a robot that runs it, and how to reach us.</p>',
+    ])
+
+
+def solutions_html(meta):
+    """
+    Solutions, solutions/index.html: a customer's task in four steps,
+    each with what already exists for it, then what the arm cannot do
+    yet, safety, and contact. It grows out of the guide for businesses
+    (docs/for-small-businesses.md), which it links for the detail.
+    """
+    robot = meta['robot']
+    name = esc(robot['name'])
+    state, day = OFFERS['solutions'][0][:2]
+    price = robot.get('price', '')
+    steps = [
+        ('Assess', ('live', '2026-12-21'),
+         'Yes, not yet or no, for your task, and why. The guide: <a '
+         'href="for-small-businesses.html">Is an open arm right for your task?</a>'),
+        ('Simulate', ('live', '2026-12-01'),
+         f'Your task on the arm in your browser first, in <a href="{meta["id"]}/lab.html">the '
+         'lab</a>. The lab is kinematic: it shows where the arm reaches and how it moves, '
+         'with no physics, so it cannot say whether a grip holds.'),
+        ('Trial', ('trials', '2026-12-21'),
+         'A measured run on your own parts, every try recorded, the way <a '
+         'href="apps/index.html#chess">the chess player</a> records its own.'),
+        ('Run', ('planned', '2026-12-22'),
+         'A pilot, then a monthly fee that keeps the robot running and improving: robots '
+         'as a service (RaaS). No price is set yet.'),
+    ]
+    items = ''.join(
+        f'<li><span class="n" aria-hidden="true">{n}</span><b>{step}</b>{chip(*st)}'
+        f'<p>{text}</p></li>'
+        for n, (step, st, text) in enumerate(steps, 1))
+    cost = (f', for {esc(price)} in parts, the price of the {name} the course runs on'
+            if price else '')
+    return '\n'.join([
+        '<section class="hero home">'
+        '<div class="eyebrow">Solutions &middot; 3VN Robotics</div>'
+        '<h1>Your task, done with an open arm</h1>'
+        f'{chip(state, day)}'
+        '<p class="lede">Some jobs are small, light and repeated: parts into bins, samples '
+        f'into racks, kits into trays. An open arm can take some of them on{cost}. We take '
+        'a task in four steps, and each shows what already exists for it. No customer task '
+        'has been run yet.</p>'
+        '<p class="cta"><a class="button" href="#contact">Tell us about your task '
+        '&rarr;</a><a href="for-small-businesses.html">Read the guide</a></p>'
+        '</section>',
+        f'<h2>Four steps</h2><ol class="phases">{items}</ol>',
+        '<h2>What the arm cannot do yet</h2>'
+        f'<ul><li>The {name} is a hobby-grade arm: 3D-printed plastic and six small hobby '
+        'servos. It is not an industrial arm.</li>'
+        '<li>Its payload, reach, repeatability and pick success rate are not measured yet. '
+        'The guide leaves them blank, marked planned, rather than guess.</li>'
+        '<li>Nothing has run unattended.</li>'
+        '<li>It is not for anything heavy, fast or needing sub-millimetre placement, for '
+        'food, medicine or anything regulated, or where a failure could hurt someone.</li>'
+        '</ul>'
+        '<p>The full answer, with what is measured and where each figure comes from, is in '
+        '<a href="for-small-businesses.html">the guide</a>.</p>',
+        '<h2>Safety</h2>'
+        '<p>Software limits are not a safety system. Nothing on the arm senses a hand in '
+        'its way, and it has no emergency stop until one is fitted. Whether a robot is '
+        'safe in your workplace is your decision; <a href="safety.html">the safety '
+        'page</a> and <a href="for-small-businesses.html#safety-and-responsibility">the '
+        'guide</a> say what the limits do, and what they do not.</p>',
+        contact_html(),
+    ])
 
 
 # ------------------------------------------------------------------ build
@@ -4112,15 +4728,20 @@ def build(root, out, stages, meta, tags):
               or os.environ.get('THREEVN_GIT_COMMIT', '')[:7])
     stamp = f'v{version} · {commit or "no commit"} · built {datetime.date.today().isoformat()}'
 
-    def page(title, body, home='index.html', tabs='', side='', label='', toc='',
+    # shell.css is the same file on every page; its address carries a hash
+    # of it, so a page never meets yesterday's copy from a cache.
+    shell_v = hashlib.sha256(shell_css().encode()).hexdigest()[:10]
+
+    def page(title, body, home='index.html', door=None, side='', label='', toc='',
              body_class='', extra_style='', module='', head_extra='', family='',
              listed=False, head_meta=''):
         # A page with a side map is framed: map, page, and -- when the page
         # is long enough to have one -- its outline. Without one (the front
-        # page) it is the page alone, at reading width. Only a `listed` page
-        # (the front page, the course, the lab) goes without noindex.
-        # `head_meta` goes right after the title, ahead of the style, for
-        # link-preview fetchers that read only the start of a page.
+        # pages) it is the page alone, at reading width. Only a `listed`
+        # page goes without noindex. `door` is the header's door it is
+        # under: learn, apps, solutions or lab. `head_meta` goes right
+        # after the title, ahead of the style, for link-preview fetchers
+        # that read only the start of a page.
         toggle = menu = wide = ''
         if side:
             body = (f'<div class="frame{" has-toc" if toc else ""}">'
@@ -4133,19 +4754,18 @@ def build(root, out, stages, meta, tags):
             wide = ' wide'
         else:
             body = f'<main>{body}</main>'
-        # nav.js and theme.js sit at the site root, beside the front page
-        # `home` names.
-        script = home[:-len('index.html')] + 'nav.js'
-        theme_js = home[:-len('index.html')] + 'theme.js'
+        # The shared files (shell.css, the scripts, the icons) sit at the
+        # site's root, beside the front page `home` names.
         root = home[:-len('index.html')]
-        return PAGE.format(root=root, account_js=root + 'account.js',
+        return PAGE.format(root=root, shell_v=shell_v,
                            robots='' if listed else
                            '\n<meta name="robots" content="noindex, nofollow">',
                            head_meta=f'\n{head_meta}' if head_meta else '',
                            title=esc(title), style=STYLE + extra_style, meta=stamp,
-                           body=body, home=home, mark=MARK, tabs=tabs,
-                           toggle=toggle, menu=menu, wide=wide, script=script,
-                           theme_js=theme_js, theme=THEME_SWITCH,
+                           body=body, home=home, mark=MARK,
+                           doors=doors_html(door, root, meta['id']),
+                           repo=REPO_URL, contact=CONTACT,
+                           toggle=toggle, menu=menu, wide=wide, theme=THEME_SWITCH,
                            body_class=(f' class="{body_class}"' if body_class else '')
                            + (f' data-family="{family}"' if family else ''),
                            module=(f'\n<script type="module" src="{module}"></script>'
@@ -4156,23 +4776,22 @@ def build(root, out, stages, meta, tags):
     groups = reference_groups(docs, written)
     order = [(name, label, heading) for heading, items in groups for name, label in items]
 
-    def shared(name, title, body, side=None, active='reference', label='Reference', **extra):
-        # The pages at the top level: the reference and the front page.
-        # side=None is a reference page, with the reference's map; side=''
-        # is no map at all (the front page), at reading width.
+    def shared(name, title, body, side=None, door='learn', label='Reference', **extra):
+        # The pages at the top level: the reference and its docs (under
+        # Learn), privacy, and the front page. side=None is a reference
+        # page, with the reference's map; side='' is no map at all, at
+        # reading width.
         body, toc = outline(body)
         if side is None:
             side = reference_nav(groups, meta, name)
-        (out / name).write_text(page(
-            title, body, tabs=tabs_html(active, meta['id'] + '/index.html',
-                                        'reference.html', meta['id'] + '/lab.html'),
-            side=side, label=label, toc=toc, **extra))
+        (out / name).write_text(page(title, body, door=door, side=side, label=label,
+                                     toc=toc, **extra))
 
     for position, (name, label, _) in enumerate(order):
         html = rewrite_links(render((docs / name).read_text()))
         shared(doc_page(name), label, doc_frame(order, position, html))
     shared('reference.html', 'Reference', reference_page(groups))
-    shared('privacy.html', 'Privacy', privacy_page(), side='', active='privacy')
+    shared('privacy.html', 'Privacy', privacy_page(), side='', door=None)
     doc_pages = {p.name for p in out.glob('*.html')}
 
     view = course_view(stages, meta)
@@ -4203,9 +4822,7 @@ def build(root, out, stages, meta, tags):
         body, toc = outline(body)
         html = page(f'{title} · {meta["title"]}',
                     rebase(relink_docs(body, doc_pages), prefix),
-                    home=prefix + '../index.html',
-                    tabs=rebase(tabs_html('course', 'index.html', '../reference.html',
-                                          'lab.html'), prefix),
+                    home=prefix + '../index.html', door='learn',
                     side=rebase(course_nav(meta, view, name, counts), prefix),
                     label='Course map', toc=toc, listed=True, **extra)
         path = folder / name
@@ -4217,8 +4834,7 @@ def build(root, out, stages, meta, tags):
     # text it writes into lab.json for the script to show. It is built
     # before the lessons, which carry its simulation inline when it is there.
     def lab_page(title, body, body_class='', extra_style='', module='', head_extra=''):
-        return page(title, relink_docs(body, doc_pages), home='../index.html',
-                    tabs=tabs_html('lab', 'index.html', '../reference.html', 'lab.html'),
+        return page(title, relink_docs(body, doc_pages), home='../index.html', door='lab',
                     body_class=body_class, extra_style=extra_style, module=module,
                     head_extra=head_extra, listed=True)
     lab_inline = lambda t: relink_docs(inline(t), doc_pages)  # noqa: E731
@@ -4329,20 +4945,35 @@ def build(root, out, stages, meta, tags):
         up = '../' * name.count('/')
         redirect(out / name, f'{up}{meta["id"]}/{target}')
 
-    # PAGE already appends " — 3VN Robotics" to every title.
+    # The company's pages: the front page at the site's root, and a page
+    # per door a level down (docs/company-site.md). PAGE already appends
+    # " — 3VN Robotics" to every title.
     preview = (root / MEDIA_DIR / LINK_PREVIEW['file']).is_file()
     for name in ([HOME_MEDIA[key] for key in sorted(home_media)]
                  + ([LINK_PREVIEW['file']] if preview else [])):
         target = out / MEDIA_URL / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / MEDIA_DIR / name, target)
-    shared('index.html', 'Courses in robotics software engineering', home_html(meta, view, counts),
-           side='', active='course', listed=True,
-           head_meta='\n'.join(filter(None, [HOME_HEAD, link_preview_head() if preview else ''])))
+    chess = chess_facts(root)
+    shared('index.html', 'The software that brings a robot to life',
+           company_html(meta, view, counts, chess, home_media), side='', door=None,
+           listed=True, head_meta=head_meta('index.html', preview))
+    for name, door, title, body in [
+            ('learn/index.html', 'learn', 'Learn: courses on open robots',
+             learn_html(meta, view, counts)),
+            ('apps/index.html', 'apps', 'Robot apps', apps_html(meta, chess, home_media, '../')),
+            ('solutions/index.html', 'solutions', 'Solutions: your task, with an open arm',
+             solutions_html(meta))]:
+        body, _ = outline(body)
+        (out / name).parent.mkdir(exist_ok=True)
+        (out / name).write_text(page(title, rebase(body, '../'), home='../index.html',
+                                     door=door, listed=True,
+                                     head_meta=head_meta(name, preview)))
     (out / 'robots.txt').write_text(ROBOTS_TXT)
     (out / 'favicon.svg').write_text(favicon_svg())
     if (root / TOUCH_ICON).is_file():
         shutil.copyfile(root / TOUCH_ICON, out / 'apple-touch-icon.png')
+    (out / 'shell.css').write_text(shell_css())
     (out / 'nav.js').write_text(NAV_JS)
     (out / 'theme.js').write_text(THEME_JS)
     (out / 'account.js').write_text(ACCOUNT_JS)
