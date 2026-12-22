@@ -1393,6 +1393,40 @@ class LookClickSquare(unittest.TestCase):
         self.assertEqual(cm.square_off_to(board, 'b5', 0.0, -26.0), 'b4')
         self.assertEqual(cm.square_off_to(board, 'a1', -26.0, 0.0), 'off the board')
 
+    def test_held_close_the_real_look_of_22_00_is_measured_against_the_corners_in_view(self):
+        """Not all of the grid in view: the joints alone said 7.1 mm, the 23 corners in view 2 mm."""
+        import wrist_camera as wc  # noqa: PLC0415
+        record = cm.ROOT / 'datasets/calibration/chess-board-2026-12-21_213657.yaml'
+        shot = cm.OUT / 'look-2026-12-21_220056' / 'shot-0.png'
+        if not (record.exists() and shot.exists()):
+            self.skipTest('the real look of 22:00 is not in this checkout')
+        # The joints as the log gave them, to the degree.
+        q = {n: math.radians(v) for n, v in (('shoulder_pan', 18), ('shoulder_lift', -7), ('elbow_flex', -23),
+                                             ('wrist_flex', 99), ('wrist_roll', 101), ('gripper', 0))}
+        warm = wc.Arm(wc.load_profile())
+        model, k, d = wc.load_lens()
+        folder = pathlib.Path(tempfile.mkdtemp(dir=cm.OUT))
+        trials = pathlib.Path(tempfile.mkdtemp(dir=cm.OUT))   # the look names it from the checkout's root
+        try:
+            shutil.copy(shot, folder / 'shot-0.png')
+            (trials / 'chess-2099-01-01_000000.yaml').write_text(yaml.safe_dump({'outcome': 'done'}))
+            shots = ([{'image': 'shot-0.png', 'q': q, 'corners': None}], model, k, d, warm,
+                     cm.camera_on_link(warm), folder)
+            args = types.SimpleNamespace(square='b5', piece='pawn', board=str(record), pieces=None,
+                                         fen='8/8/8/1p6/8/8/8/8 w - - 0 1', camera='0', port=None)
+            with mock.patch.object(cm, 'capture_shots', return_value=shots), \
+                    mock.patch.object(cm, 'click_point', return_value=(378, 268)), \
+                    mock.patch.object(cm, 'load_seen', return_value=None), \
+                    mock.patch.object(cm, 'TRIALS', trials), \
+                    mock.patch.object(cm, 'say', lambda *a, **k: None):
+                cm.cmd_look(args)
+            landed = yaml.safe_load((trials / 'chess-2099-01-01_000000.yaml').read_text())['landed'][-1]
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+            shutil.rmtree(trials, ignore_errors=True)
+        self.assertIn('the board from', landed['camera_from'])
+        self.assertLess(landed['off_centre_mm'], 4.0, landed)
+
 
 class LookFirst(unittest.TestCase):
     """chess-move looks for the board before it moves (the fake arm, a drawn board)."""

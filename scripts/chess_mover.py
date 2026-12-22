@@ -3201,6 +3201,7 @@ def pixel_on_plane(u, v, k, d, camera_in_frame, point, normal):
 
 def cmd_look(args):
     import cv2  # noqa: PLC0415
+    import board_find as bf  # noqa: PLC0415
     import wrist_camera as wc  # noqa: PLC0415
     pieces = load_pieces(args.pieces)
     board, record, board_path = load_board(args.board, pieces, plan=False)   # where it really is
@@ -3248,9 +3249,25 @@ def cmd_look(args):
         else:
             camera_in_base = warm.link_pose(shot['q']) @ cam
             board = as_seen(board, load_seen(board_path))
-            result['camera_from'] = 'the arm\'s joints (the corners were not all in view)'
-            say('  WARN  the board\'s corners were not all in view: the camera\'s place is from the '
-                'arm\'s joints, and their error is in the answer')
+            try:
+                # Held close, part of the grid: the board found from the corners in view, as the
+                # moves find it close by. Measured against those squares, the joints' error
+                # (8.7 mm at 22:00, against 2.2 mm from 23 corners) drops out.
+                found = bf.find(image, board, camera_in_base, k, d, rms_max=NEAR_RMS,
+                                corners_min=NEAR_CORNERS, slide_max=NEAR_SLIDE_MAX, turns=False)
+            except bf.NotFound as exc:
+                found = None
+                why = str(exc)
+            if found is not None:
+                board = found['board']
+                result['camera_from'] = f'the arm\'s joints, the board from {found["how"]}'
+                result['corners_rms_mm'] = round(float(found['rms_mm']), 1)
+                say(f'  the board found from {found["how"]} ({found["rms_mm"]:.1f} mm rms): the piece is '
+                    'measured against those squares')
+            else:
+                result['camera_from'] = 'the arm\'s joints (the corners were not all in view)'
+                say('  WARN  the board\'s corners were not all in view and too few showed for the board '
+                    f'({why}): the camera\'s place is from the arm\'s joints, and their error is in the answer')
         # Draw the square and its centre where the piece's top should be.
         into = np.linalg.inv(camera_in_base)
         f, r = cb.parse_square(args.square)
