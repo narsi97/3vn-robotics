@@ -1085,6 +1085,17 @@ class BoardWithoutWhite(unittest.TestCase):
         self.assertEqual(len(kept['shots']), 3)
 
 
+    def test_a_last_board_marked_not_used_is_not_gone_by(self):
+        # 2026-12-21 20:57: the 20:35 board (white typed left on squares named one off) was
+        # marked not to be used, yet its side was compared with: "turned a quarter" said wrongly.
+        (cb.RECORDS / 'chess-board-old.yaml').write_text(yaml.safe_dump(
+            {'white_sits': 'left', 'camera': '0', 'not_used': ['its squares named one off']}))
+        cb.BOARD_LATEST.write_text('chess-board-old.yaml\n')
+        code, record = self.run_board()
+        self.assertEqual(code, 0, self.said[-5:])
+        self.assertFalse(any('turned a quarter' in s or 'the last board had' in s for s in self.said), self.said[-8:])
+        self.assertEqual(record['white_sits'], 'far')
+
     def test_every_shot_a_square_off_still_gives_the_board_and_white_s_side(self):
         # 2026-12-21 20:26 and 20:35: the finder took the board's edge for a row of corners in all
         # five shots: the squares then put white left or right, the middle a square out.

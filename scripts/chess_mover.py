@@ -1752,11 +1752,12 @@ def said_seen(seen):
 
 
 def last_board() -> dict:
-    """The latest board record, {} if there is none."""
+    """The latest board record, {} if there is none or it is marked not to be used."""
     try:
-        return yaml.safe_load((cb.RECORDS / cb.BOARD_LATEST.read_text().strip()).read_text()) or {}
+        record = yaml.safe_load((cb.RECORDS / cb.BOARD_LATEST.read_text().strip()).read_text()) or {}
     except (OSError, yaml.YAMLError):
         return {}
+    return {} if record.get('not_used') else record
 
 
 def last_board_camera():
