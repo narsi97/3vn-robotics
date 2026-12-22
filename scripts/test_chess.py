@@ -1385,10 +1385,11 @@ class AimLearned(unittest.TestCase):
 
     AXIS = np.array([0.0388, 0.0])
 
-    def sample(self, at, pinch=None, hover=None, which='place', board='a.yaml'):
+    def sample(self, at, pinch=None, hover=None, which='place', board='a.yaml', landed=None):
         return {'which': which, 'at': np.asarray(at, float), 'board': board,
                 'pinch': None if pinch is None else np.asarray(pinch, float) / 1000,
-                'hover': None if hover is None else np.asarray(hover, float) / 1000}
+                'hover': None if hover is None else np.asarray(hover, float) / 1000,
+                'landed': None if landed is None else np.asarray(landed, float) / 1000}
 
     def test_the_same_square_again_is_aimed_by_what_its_looks_found(self):
         at = self.AXIS + (0.200, -0.070)
@@ -1397,10 +1398,78 @@ class AimLearned(unittest.TestCase):
         weight = sum(0.5 ** (n / cm.AIM_HALF) for n in range(3))
         np.testing.assert_allclose(guess['shift'][:2] * 1000, np.array([3, -12]) * weight / (weight + cm.AIM_PRIOR),
                                    atol=0.05)
-        # The look over it expects the hover to see 6.7 mm less than the pinch needs.
-        self.assertAlmostEqual(float(np.linalg.norm(guess['expect'])) * 1000, 6.1, delta=0.4)
+        # The look over it expects the hover to see 6.7 mm less than the pinch needs, as the looks
+        # that saw both found (shrunk by as much: the hover's own shift is not made up).
+        np.testing.assert_allclose(guess['expect'][:2] * 1000, np.array([-3, -6]) * weight / (weight + cm.AIM_PRIOR),
+                                   atol=0.05)
+        self.assertIsNone(guess['down_expect'])                         # no landing measured there
         self.assertEqual(guess['looks'], 3)
         self.assertIsNone(aim.guess('pick', at))                       # no pick seen there
+
+    def test_one_look_that_saw_the_hover_and_the_pinch_the_same_expects_no_difference(self):
+        at = self.AXIS + (0.200, 0.0)
+        guess = cm.Aim([self.sample(at, (0, -8), (0, -8))], self.AXIS).guess('place', at)
+        self.assertLess(float(np.linalg.norm(guess['expect'])), 1e-9)
+
+    def test_where_the_pieces_landed_moves_where_the_jaw_lets_go_and_the_look_down_expects_it(self):
+        # Down there the camera saw the square's middle 10 mm aside of the plan, both times; the
+        # pieces landed 2 mm off it each time, the way 12 mm aside would have put them centred.
+        at = self.AXIS + (0.200, 0.0)
+        samples = [self.sample(at, (0, -10), (0, -10), landed=(2, -12)) for _ in range(2)]
+        weight = 1 + 0.5 ** (1 / cm.AIM_HALF)
+        guess = cm.Aim(samples, self.AXIS).guess('place', at)
+        np.testing.assert_allclose(guess['shift'][:2] * 1000, np.array([2, -12]) * weight / (weight + cm.AIM_PRIOR),
+                                   atol=0.01)
+        landed = np.array([2, -2]) * weight / (weight + cm.LANDED_PRIOR)          # learned more slowly
+        np.testing.assert_allclose(guess['down_expect'][:2] * 1000, landed, atol=0.01)
+        np.testing.assert_allclose(guess['expect'][:2] * 1000, landed, atol=0.01)   # the hover saw what the pinch did
+        self.assertEqual(guess['landings'], 2)
+        # --no-landings: the wrist camera's looks alone, as before.
+        alone = cm.Aim(samples, self.AXIS, landings=False).guess('place', at)
+        np.testing.assert_allclose(alone['shift'][:2] * 1000, np.array([0, -10]) * weight / (weight + cm.AIM_PRIOR),
+                                   atol=0.01)
+        self.assertIsNone(alone['down_expect'])
+        self.assertEqual(alone['landings'], 0)
+        # Picks have no landing: never aimed by one.
+        self.assertIsNone(cm.Aim([dict(s, which='pick') for s in samples], self.AXIS).guess('pick', at)['down_expect'])
+
+    def test_a_landing_without_a_look_down_aims_the_place_but_says_nothing_of_the_look_down(self):
+        # 23:00: the look down at b5 saw no corners, the laptop camera saw where the pawn landed.
+        at = self.AXIS + (0.200, 0.0)
+        guess = cm.Aim([self.sample(at, None, (0, -9), landed=(1, -14))], self.AXIS).guess('place', at)
+        np.testing.assert_allclose(guess['shift'][:2] * 1000, np.array([1, -14]) / (1 + cm.AIM_PRIOR), atol=0.01)
+        self.assertIsNone(guess['down_expect'])
+
+    def test_a_landing_is_where_the_looks_after_found_it_its_wrong_looks_left_out(self):
+        trial = {'landed': [
+            {'square': 'b5', 'offset_mm': {'files': 1.2, 'ranks': 54.1}, 'not_the_landing': 'the pawn put back'},
+            {'square': 'b5', 'offset_mm': {'files': -7.0, 'ranks': -1.0}, 'remeasured': {'offset_mm': {'files': -0.9,
+                                                                                                    'ranks': -2.0}}},
+            {'square': 'b5', 'offset_mm': {'files': -1.7, 'ranks': 1.4}},
+            {'square': 'b5', 'offset_mm': {'files': 55.6, 'ranks': 49.5}},       # another piece
+            {'square': 'e4', 'offset_mm': {'files': 3.0, 'ranks': 0.0}}]}
+        np.testing.assert_allclose(cm.landed_offset(trial, 'b5'), (-1.3, -0.3), atol=1e-9)
+        self.assertIsNone(cm.landed_offset(trial, 'c5'))
+        board = cb.Board((0.25, 0, 0.03), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+        step = {'near_place': {'tries': [{'jaw_off_mm': [5.6, 6.4]}, {'jaw_off_mm': [3.4, -2.4]}]},
+                'down_place': {'tries': [{'jaw_off_mm': [5.6, -1.3]}, {'jaw_off_mm': [0.5, 0.1]}]}}
+        # Moved for the first look over it and the first down: where the jaw let go.
+        np.testing.assert_allclose(cm.looks_moved(step, 'place', board) * 1000, (-11.2, -5.1), atol=1e-9)
+
+    def test_the_real_landings_are_kept_as_where_the_place_needed_the_grip(self):
+        record = 'chess-board-2026-12-21_213657.yaml'
+        trials = [cm.TRIALS / f'chess-2026-12-21_{t}.yaml' for t in ('215721', '230011', '214211', '185434')]
+        if not (cb.RECORDS / record).exists() or not all(t.exists() for t in trials):
+            self.skipTest('the real trials of 18:54-23:00 are not in this checkout')
+        places = {s['trial']: s for s in cm.aim_samples() if s['which'] == 'place'}
+        # 21:57: let go where its looks moved it (over b5 once, down once), landed -1.3, -0.3.
+        np.testing.assert_allclose(places['chess-2026-12-21_215721']['landed'] * 1000, (3.9, -10.3), atol=0.1)
+        # 23:00: let go where it was aimed, (2.6, -11.2); the laptop camera: landed +2.6, +2.1.
+        np.testing.assert_allclose(places['chess-2026-12-21_230011']['landed'] * 1000, (4.5, -14.0), atol=0.1)
+        self.assertIsNone(places['chess-2026-12-21_230011']['pinch'])         # the look down saw no corners
+        # The looks at another pawn are no landing.
+        self.assertIsNone(places['chess-2026-12-21_214211']['landed'])
+        self.assertIsNone(places.get('chess-2026-12-21_185434', {}).get('landed'))
 
     def test_a_shift_across_the_reach_turns_with_the_arm_round_its_pan_axis(self):
         aim = cm.Aim([self.sample(self.AXIS + (0.200, 0.0), (0, -10))], self.AXIS)
@@ -1583,10 +1652,10 @@ class LookFirst(unittest.TestCase):
         fa.STOPS[6] = (int(round(sb.count_of(self.rig.arm.cal['gripper'], held))), None)   # the pawn in the jaws
         self.rig.answers = [('Type go', 'go')]
 
-    def move(self, move, fen):
+    def move(self, move, fen, **switches):
         args = types.SimpleNamespace(pieces=str(self.pieces_path), board=str(self.board_path), fen=fen,
                                      move=move, port='/dev/cu.usbmodemTEST', camera=None, plan_only=False,
-                                     step=False, no_look=False)
+                                     step=False, no_look=False, **switches)
         self.assertEqual(cm.cmd_move(args), 0, '\n'.join(self.rig.said[-8:]))
         return yaml.safe_load(sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].read_text())
 
@@ -1670,6 +1739,53 @@ class LookFirst(unittest.TestCase):
             tries = done[f'near_{which}']['tries']
             self.assertEqual(len(tries), 1, tries)                               # looked, not moved
             self.assertLess(tries[0]['aim_off_mm'], cm.NEAR_KEEP * 1000)
+            arm.use_grip(cm.grip_offset(sizes, held))
+            really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
+            self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[which])) * 1000, 1.5, which)
+
+    def test_where_a_piece_landed_moves_where_the_next_lets_go_and_each_extra_switches_off(self):
+        # The arm 8 mm off as above. The first move's looks put the pawn where the camera sees
+        # e4's middle; the laptop camera then says it landed 6 mm off, the way the arm was (the
+        # jaw letting go short). The second lets go half that the other way (one landing
+        # learned), the look down there expecting it. The third, no close looks, no landings, no
+        # laptop camera: aimed by the looks before alone, it still goes down on the square.
+        import side_camera
+        self.error = np.eye(4)
+        self.error[:3, 3] = (-0.007, 0.004, 0.0)
+        fen = '8/8/8/8/8/8/4P3/8 w - - 0 1'
+        self.move('e2e4', fen)
+        path = sorted(cm.TRIALS.glob('chess-*.yaml'))[-1]
+        trial = yaml.safe_load(path.read_text())
+        off = np.append(0.006 * np.array([0.007, -0.004]) / math.hypot(0.007, -0.004), 0.0)
+        trial['landed'] = [{'square': 'e4', 'piece': 'pawn', 'off_centre_mm': 6.0,
+                            'offset_mm': {'files': round(float(off @ self.measured.file_axis) * 1000, 2),
+                                          'ranks': round(float(off @ self.measured.rank_axis) * 1000, 2)},
+                            'camera_from': 'the laptop camera (the test says)'}]
+        path.write_text(yaml.safe_dump(trial, sort_keys=False))
+        second = self.move('e2e4', fen)
+        sizes, arm = pieces()['pieces']['pawn'], self.rig.arm
+        done, planned = second['steps'][0], second['plan'][0]['targets']
+        aim = done['aim']['place']
+        self.assertEqual(aim.get('landings'), 1, aim)
+        self.assertIn('down_expect_mm', aim)
+        self.assertIn('aim_off_mm', done['down_place']['tries'][0])
+        arm.use_grip(cm.grip_offset(sizes, True))
+        really = (self.error @ np.append(arm.pinch_at(done['reached_place']), 1.0))[:3]
+        aside = really - arm.pinch_at(planned['place'])
+        self.assertLess(np.linalg.norm(aside + off / 2) * 1000, 1.5, aside * 1000)    # half of it, the other way
+        self.assertGreater(np.linalg.norm(aside) * 1000, 1.5)
+        with mock.patch.object(side_camera.Watch, 'start', side_effect=AssertionError('the laptop camera used')):
+            third = self.move('e2e4', fen, close_looks=False, side_camera=False, landings=False)
+        said = '\n'.join(self.rig.said)
+        self.assertIn('no close looks over and down at each square (--no-close-looks)', said)
+        self.assertIn('the laptop camera not used (--no-side-camera)', said)
+        self.assertIn('(not from where pieces landed: --no-landings)', said)
+        done, planned = third['steps'][0], third['plan'][0]['targets']
+        self.assertEqual(third['outcome'], 'done')
+        self.assertFalse({'near_pick', 'down_pick', 'near_place', 'down_place'} & set(done), done.keys())
+        for which, held in (('pick', False), ('place', True)):
+            self.assertGreater(math.hypot(*done['aim'][which]['aimed_mm']), 6.5, done['aim'][which])
+            self.assertNotIn('down_expect_mm', done['aim'][which])
             arm.use_grip(cm.grip_offset(sizes, held))
             really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
             self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[which])) * 1000, 1.5, which)
