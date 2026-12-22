@@ -960,7 +960,7 @@ class BoardShotsCamera(unittest.TestCase):
                 mock.patch.object(cm, 'wrist_camera_number', lambda _s, _w, _m: (2, {2: 'the fingers'})), \
                 mock.patch.object(cm, 'open_look_camera', open_look), \
                 mock.patch.object(cm.time, 'sleep', slept.append), mock.patch.object(cm, 'OUT', tmp), \
-                mock.patch.object(cv2, 'destroyAllWindows', lambda: None):
+                mock.patch.object(cm, 'close_windows', lambda title=None: None):
             shots = cm.capture_shots(wc, args, 0, 'no shots wanted')[0]
         self.assertEqual((shots, opened, args.camera, slept), ([], ['2'], '2', [cm.CAMERA_PAUSE_S]))
         self.assertEqual(args.cameras_tried, {2: 'the fingers'})
@@ -1059,12 +1059,28 @@ class BoardWithoutWhite(unittest.TestCase):
     def test_with_nothing_to_go_by_white_s_side_is_asked(self):
         self.pieces_shot = False
         asked = []
-        with mock.patch.object(pp, 'ask', lambda prompt: asked.append(prompt) or ('left', 'far')[len(asked) - 1]):
+        with mock.patch.object(pp, 'ask', lambda prompt: asked.append(prompt) or ('left', '', 'far')[len(asked) - 1]):
             code, record = self.run_board()
         self.assertEqual(code, 0, self.said[-5:])
-        self.assertEqual(len(asked), 2, 'left is not one of the two the squares allow: asked again')
+        self.assertEqual(len(asked), 3, 'left is not one of the two the squares allow, nor is nothing: asked again')
+        self.assertTrue(any('with white left the dark corners would be far-left and near-right' in s
+                            for s in self.said), self.said[-8:])
         self.assertEqual((record['white_sits'], record['white_by']), ('far', 'typed'))
         self.assertLess(self.a1_off_mm(record), 1.5)
+
+    def test_a_board_turned_a_quarter_since_the_last_one_is_said_and_a_stop_keeps_the_shots(self):
+        # 2026-12-21 20:05: the last board had white far; this one's squares say left or right.
+        (cb.RECORDS / 'chess-board-old.yaml').write_text(yaml.safe_dump({'white_sits': 'left', 'camera': '0'}))
+        cb.BOARD_LATEST.write_text('chess-board-old.yaml\n')
+        self.pieces_shot = False
+        with mock.patch.object(pp, 'ask', lambda _prompt: 'q'):
+            code, _ = self.run_board()
+        self.assertEqual(code, 1)
+        self.assertTrue(any('this board is turned a quarter from that' in s for s in self.said), self.said[-8:])
+        self.assertEqual(cb.BOARD_LATEST.read_text().strip(), 'chess-board-old.yaml', 'not made the latest')
+        kept = yaml.safe_load((cb.RECORDS / 'chess-board-2026-12-21_200000.yaml').read_text())
+        self.assertEqual((kept['white_sits'], kept['not_used']), (None, ['white\'s side not known']))
+        self.assertEqual(len(kept['shots']), 3)
 
 
 class BallTops(unittest.TestCase):
