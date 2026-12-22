@@ -691,11 +691,19 @@ def tip_floor(sizes):
     return TIP_CLEAR
 
 
+#: Pieces whose top is a ball (the pawn's head, `body_mm` across). A grip moved up onto it goes to
+#: the ball's middle, its widest: below it the jaws squeeze the ball up and out. 2026-12-21 17:36
+#: the pawn's grip, 10 mm up at its neck as measured, was moved up to 18 mm, the lower half of its
+#: 10 mm head on a 25 mm pawn: it hung tilted in the jaw by its head and flew out on the way.
+BALL_TOPS = ('pawn',)
+
+
 def grip_pieces(record):
     """
     The pieces as the jaws hold them: a grip lower than the fingertips can
-    reach without touching the base is moved up to the lowest that can, and
-    its width is then the piece's widest part above the base (across a
+    reach without touching the base is moved up to the lowest that can (on
+    a ball-shaped top, BALL_TOPS, to the ball's middle if that is higher),
+    and its width is then the piece's widest part above the base (across a
     piece held along one line, the given width). The rest unchanged.
     """
     out = dict(record, pieces={})
@@ -705,6 +713,8 @@ def grip_pieces(record):
         if s['grip_height_mm'] < lowest:
             s['given_grip_mm'] = [s['grip_height_mm'], s['grip_width_mm']]
             s['grip_height_mm'] = round(min(lowest, s['height_mm'] - 2), 1)
+            if name in BALL_TOPS:
+                s['grip_height_mm'] = round(max(s['grip_height_mm'], s['height_mm'] - s['body_mm'] / 2), 1)
             if not s.get('close_along'):
                 s['grip_width_mm'] = max(s['grip_width_mm'], s.get('body_mm', s['grip_width_mm']))
         out['pieces'][name] = s

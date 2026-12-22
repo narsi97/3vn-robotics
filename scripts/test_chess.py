@@ -735,6 +735,25 @@ class FakeRig:
         return ''
 
 
+class BallTops(unittest.TestCase):
+
+    def test_a_pawn_held_by_its_head_is_held_at_the_head_s_middle_not_below_it(self):
+        # The user's pawn (datasets/calibration/chess-pieces.yaml): measured to be held at its neck,
+        # 10 mm up, which the fingertips cannot reach over its 10 mm base.
+        raw = {'pieces': {'pawn': {'height_mm': 25, 'base_mm': 15, 'base_height_mm': 10, 'body_mm': 10,
+                                   'grip_height_mm': 10, 'grip_width_mm': 7},
+                          'rook': {'height_mm': 25, 'base_mm': 15, 'base_height_mm': 10, 'body_mm': 11.5,
+                                   'grip_height_mm': 10, 'grip_width_mm': 11}}}
+        held = cm.grip_pieces(raw)['pieces']
+        self.assertEqual(held['pawn']['grip_height_mm'], 20.0, 'the head\'s middle, 25 - 10 / 2')
+        self.assertEqual(held['pawn']['grip_width_mm'], 10)
+        self.assertEqual(held['rook']['grip_height_mm'], 18.0, 'no ball on top: as low as the fingertips go')
+        # The fingertips still clear of the base.
+        z = cm.grip_offset(held['pawn'], False)[2]
+        tips = held['pawn']['grip_height_mm'] / 1000 - (cm.TIP_Z - z)
+        self.assertGreaterEqual(tips, cm.tip_floor(held['pawn']) - 1e-6)
+
+
 class FakeMove(unittest.TestCase):
 
     def test_e2e4_from_the_folded_rest_to_the_upright_one_the_pawn_let_go_over_e4(self):
