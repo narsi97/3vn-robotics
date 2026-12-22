@@ -25,6 +25,13 @@ COPY VERSION ./
 COPY course ./course
 COPY scripts/build_site.py scripts/build_lab.py scripts/build_assembly.py scripts/build_flow.py ./scripts/
 COPY scripts/lab ./scripts/lab
+# Every colour on every page: 3vn-design's tokens for 3VN Robotics,
+# vendored with the commit they came from. shell.css starts with them.
+COPY scripts/vendor ./scripts/vendor
+# The robot apps' trial records (datasets/trials/), which the front page
+# and Robot apps count. Only those pass the .dockerignore; datasets/
+# itself is always there (.gitkeep), so this holds before any record is.
+COPY datasets ./datasets
 # The lesson pictures (`show:`): the registry, each kind's module and
 # script, and the files the pipeline and layers kinds draw from, which
 # they read at build.
@@ -51,8 +58,9 @@ RUN python3 scripts/build_site.py --root /src --out /site --clean
 
 # The stable line, pinned: an unpinned tag changes under a rebuild.
 FROM nginx:1.30-alpine
-# Listed or unlisted, page by page: the front page, the course and its
-# lab are open to search engines, and every other page carries noindex
+# Listed or unlisted, page by page: the front page, Learn, Robot apps,
+# Solutions, the course and its lab are open to search engines, and
+# every other page carries noindex
 # in its <meta> (from the generator) and in an X-Robots-Tag header (from
 # default.conf), since a crawler that ignores one may still honour the
 # other.
@@ -67,12 +75,14 @@ FROM nginx:1.30-alpine
 # includes.
 COPY docker/nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY docker/nginx/headers.conf /etc/nginx/snippets/headers.conf
-# The topic pages are the only directories: tags/ and tags/<slug>/. Asked
-# for without the trailing slash, nginx's own redirect would be absolute
+# The directories are the topic pages, tags/ and tags/<slug>/, and the
+# doors' pages, learn/, apps/ and solutions/. Asked for without the
+# trailing slash, nginx's own redirect would be absolute
 # and would drop the /robotics/ prefix Caddy strips before it gets here,
 # sending the reader to a page that does not exist. The two tags/
 # locations in default.conf redirect RELATIVELY instead, so the browser keeps the prefix,
-# whatever it is. The slash matters: the pages' links are relative.
+# whatever it is, and so do the doors' (see default.conf). The slash
+# matters: the pages' links are relative.
 COPY --from=build /site /usr/share/nginx/html
 # apk upgrade: official base images lag Alpine's security fixes.
 # Run as the image's own unprivileged `nginx` user: only the pid file and the

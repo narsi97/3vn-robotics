@@ -36,3 +36,9 @@
 !LICENSE
 # Lessons name Make targets; the build checks each one exists.
 !Makefile
+# Every colour on the site: 3vn-design's tokens, vendored.
+!scripts/vendor
+# The robot apps' trial records, which the front page and Robot apps
+# count (chess-*.yaml). .gitkeep keeps datasets/ there before any are.
+!datasets/.gitkeep
+!datasets/trials
