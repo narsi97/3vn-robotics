@@ -1440,6 +1440,37 @@ class AimLearned(unittest.TestCase):
         np.testing.assert_allclose(hover * 1000, (-9.7, -1.3), atol=1e-9)
         np.testing.assert_allclose(pinch * 1000, (-10.7, -2.8), atol=1e-9)
 
+    def test_down_at_b5_at_23_00_the_board_looked_for_close_first_is_found_where_the_aim_put_it(self):
+        # The first aimed b7b5: down at b5 the camera found none of the board's corners and let
+        # go unchecked. Looked for up to 21 mm away, a board 20 mm off fit the shades a little
+        # better than the steps' nearest to the true one; looked for close first, it is found.
+        trial_path = cm.TRIALS / 'chess-2026-12-21_230011.yaml'
+        folder = cm.OUT / 'look-move-2026-12-21_230013'
+        if not trial_path.exists() or not (folder / '0-place-b5-down-raw.png').exists():
+            self.skipTest('the 23:00 move\'s trial and pictures are not in this checkout')
+        trial = yaml.safe_load(trial_path.read_text())
+        measured, _, _ = cm.load_board(cb.RECORDS / trial['board'], cm.load_pieces(), plan=False)
+        planned = cm.planning(cm.as_seen(measured, trial['board_seen']['state']))
+        aimed = cm.translated(planned, np.array(trial['steps'][0]['aim']['place']['shift_mm'] + [0.0]) / 1000)
+        image = cv2.imread(str(folder / '0-place-b5-down-raw.png'))
+        q = yaml.safe_load((folder / '0-place-b5-down-raw.yaml').read_text())['joints_rad']
+
+        class Eye(cm.WristCamera):
+            def pictures(self, arm, count=cm.LOOK_FRAMES):
+                return [(image, q)] * count
+
+        eye, out = Eye(0), pathlib.Path(tempfile.mkdtemp(dir=cm.OUT))
+        try:
+            seen, why, _ = cm.near_look(None, eye, aimed, 'b5', out, 'wide', corners_min=cm.NEAR_GRIP_CORNERS)
+            self.assertIsNone(seen)
+            self.assertIn('only 0 of the board\'s corners', why)
+            seen, found, _ = cm.near_look(None, eye, aimed, 'b5', out, 'close', corners_min=cm.NEAR_GRIP_CORNERS,
+                                          windows=(cm.DOWN_SLIDE_MAX, cm.NEAR_SLIDE_MAX))
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+        self.assertIsNotNone(seen, found)
+        self.assertLess(np.linalg.norm(seen.centre_of('b5') - aimed.centre_of('b5')) * 1000, 3.0)
+
     def test_the_real_looks_of_21_42_and_21_57_aim_the_next_b7b5_so_the_looks_over_it_move_nothing(self):
         record = 'chess-board-2026-12-21_213657.yaml'
         trials = [cm.TRIALS / f'chess-2026-12-21_{t}.yaml' for t in ('214211', '215721')]

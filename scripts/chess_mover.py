@@ -162,6 +162,12 @@ LOOK_FLUSH = 5            # pictures the camera held while the arm moved, thrown
 NEAR_CORNERS = 6
 NEAR_GRIP_CORNERS = 6     # down at the piece: the jaws hide the rest
 NEAR_SLIDE_MAX = 0.015    # m: further off, and the board was not found close by
+#: Down at the square, 30 mm under the look over it, the board is first looked for no further
+#: than this from where that look (or the aim) put it, then as far as NEAR_SLIDE_MAX. Close up
+#: the squares' shades fit sharply (2026-12-21 23:00, b5: 42 on the board, 35-38 at 1.5 mm off)
+#: and boards about half a square off fit nearly as well (39.7, 20 mm off): searched to 21 mm
+#: the steps missed the true board's top and the down look found none of its corners.
+DOWN_SLIDE_MAX = 0.010    # m
 NEAR_RMS = 0.003          # m: close by, the grid is warped less than from the look
 #: One correction, by the first close look. Over b7 the first look put the jaw 6.3-8.3 mm toward
 #: h in five runs (2026-12-21), steady; the looks after a correction wandered 0.3-3.2 mm, a
@@ -2526,11 +2532,11 @@ def lowered(board):
                     board.up, board.square)
 
 
-def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS):
+def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS, windows=(NEAR_SLIDE_MAX,)):
     """
     The arm still over `square`: the board found close by, near `board` (as the plans use
-    it). Returns (the board found, as the plans would use it, or None; the finder's answer
-    or why not; the picture saved).
+    it): within the first of `windows` (m), else the next. Returns (the board found, as the
+    plans would use it, or None; the finder's answer or why not; the picture saved).
     """
     import board_find as bf  # noqa: PLC0415
     import cv2  # noqa: PLC0415
@@ -2541,9 +2547,15 @@ def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS):
         for image, q in shots:
             cib = eye.camera_in_base(q)
             try:
-                founds.append((bf.find(image, prior, cib, eye.k, eye.d, rms_max=NEAR_RMS,
-                                       corners_min=corners_min, slide_max=NEAR_SLIDE_MAX, turns=False),
-                               image, cib))
+                for n, window in enumerate(windows):
+                    try:
+                        found = bf.find(image, prior, cib, eye.k, eye.d, rms_max=NEAR_RMS,
+                                        corners_min=corners_min, slide_max=window, turns=False)
+                        break
+                    except bf.NotFound:
+                        if n == len(windows) - 1:
+                            raise
+                founds.append((found, image, cib))
             except bf.NotFound as exc:
                 why = str(exc)
                 break
@@ -3031,7 +3043,7 @@ class NearLooks:
         for attempt in range(moves + 1):
             seen, found, path = near_look(arm, self.eye, board, square, self.folder,
                                           f'{k}-{which}-{square}-down{attempt or ""}',
-                                          corners_min=NEAR_GRIP_CORNERS)
+                                          corners_min=NEAR_GRIP_CORNERS, windows=(DOWN_SLIDE_MAX, NEAR_SLIDE_MAX))
             if seen is None:
                 tries.append({'not_found': found, 'picture': plain_path(path)})
                 say(f'    down at {square}, the camera did not find the board ({found}): '
@@ -3316,7 +3328,8 @@ def cmd_move(args):
             record['board_seen'] = {'how': found['how'], 'first_look': first, 'corners': found['corners'],
                                     'rms_mm': found['rms_mm'], 'moved_mm': round(moved, 1),
                                     'since_measured_mm': round(since, 1),
-                                    'picture': plain_path(folder / 'seen.png')}
+                                    'picture': plain_path(folder / 'seen.png'),
+                                    'state': new}     # as board-seen.yaml had it: the move replayed offline
             if first:
                 say(f'  the first look since the board was measured ({found["how"]}): the board is taken '
                     'to be where it was measured; later looks say how far it has moved since')
