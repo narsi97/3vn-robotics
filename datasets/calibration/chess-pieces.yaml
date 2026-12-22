@@ -1,0 +1,28 @@
+what: the chess pieces the SO-101 moves (the wooden set on the 25.4 mm board), one of each type
+date: '2026-12-20'
+provenance: measured
+method: >-
+  Measured by the user with calipers, one piece of each type, sent as a
+  table on 2026-12-20. For the pawn and the knight the last two columns
+  were read as width at the grip, then grip height. The rook was also
+  photographed in the calipers (10.6 px/mm): its foot is 3 mm tall,
+  and the flared bell above it is 15 to 11 mm wide up to 10 mm. Its top
+  part has straight sides, 11 mm wide, 18 to 25 mm up, so the rook is
+  held there, not at 10 mm, where the jaws would land on the bell's
+  ridge.
+# Every size in mm. Each piece is modelled as two cylinders: its base,
+# base_mm wide and base_height_mm tall (the foot and any flare, up to
+# where it narrows), then its body, body_mm wide, up to height_mm.
+# grip_height_mm is where the jaws close, measured up from the board;
+# grip_width_mm is the piece's width there, across the jaws.
+board_thickness_mm: 25
+pieces:
+  pawn:   {height_mm: 25, base_mm: 15, base_height_mm: 10, body_mm: 10, grip_height_mm: 10, grip_width_mm: 7}
+  rook:   {height_mm: 25, base_mm: 15, base_height_mm: 10, body_mm: 11.5, grip_height_mm: 21, grip_width_mm: 11}
+  # The knights face each other, so the head is 15 mm long along the file
+  # and 5 mm across it: the jaws close along the rank, across the head.
+  knight: {height_mm: 30, base_mm: 15, base_height_mm: 10, body_mm: 15, grip_height_mm: 10, grip_width_mm: 5,
+           close_along: rank}
+  bishop: {height_mm: 35, base_mm: 15, base_height_mm: 10, body_mm: 10, grip_height_mm: 10, grip_width_mm: 10}
+  queen:  {height_mm: 50, base_mm: 20, base_height_mm: 10, body_mm: 10, grip_height_mm: 10, grip_width_mm: 10}
+  king:   {height_mm: 45, base_mm: 20, base_height_mm: 10, body_mm: 10, grip_height_mm: 12, grip_width_mm: 10}

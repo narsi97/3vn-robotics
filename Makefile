@@ -524,7 +524,10 @@ same-move-compare:
 # The *-terminal targets: on a Mac, only an app the user granted camera
 # permission (Terminal.app) may open the camera, so the command is written
 # to a .command file ($$f) and opened there. Linux and Windows have no such
-# gate: it runs right here, in this terminal.
+# gate: it runs right here, in this terminal. The chess targets name the
+# file after the shell's process id: opened again while the last run's
+# window still waits for Enter, the same file only brings that window
+# forward and nothing runs (2026-12-21, twice).
 IN_TERMINAL = if [ "$$(uname)" = Darwin ]; then open -a Terminal $$f; echo "  opened Terminal: $$f"; \
 	  else sh $$f; fi
 
@@ -562,6 +565,152 @@ arm-test: camera-host
 	$(HOST_PY) -I scripts/test_arm_range.py
 	$(HOST_PY) -I scripts/test_pick_place.py
 	$(HOST_PY) -I scripts/test_gain_test.py
+
+# The scripted chess mover (scripts/chess_mover.py): the real SO-101 moves
+# one piece on the wooden board, from the board's geometry, no trained model.
+# The camera steps run in Terminal.app (camera permission, as above).
+#   make chess-board                 the board's place: hold the limp arm over the EMPTY
+#                                    board; then set the pieces up and hold it over once
+#                                    more: the lighter army is white (WHITE=near|far|left|right,
+#                                    from the arm, says it instead; FEN=... if not as a game starts)
+#   make chess-reach                 which squares the arm can reach (offline)
+#   make chess-fingers               where the wrist camera sits against the jaw, from the
+#                                    fingers in the saved close looks (offline; again after
+#                                    the camera mount is moved or measured again)
+#   make chess-move MOVE=e2e4        the arm makes the move (FEN=... for the position); it
+#                                    looks for the board first, in case it was moved
+#   make chess-move MOVE=e2e4 ARGS=--plan-only   plan and check, nothing moves
+#                                    Each extra goes off on its own, and the move goes on without
+#                                    it (no laptop camera, no wrist camera): ARGS='--no-side-camera'
+#                                    (no laptop camera pictures or landing), --no-landings (the aim
+#                                    learns from the wrist camera's looks alone), --no-aim (as
+#                                    planned), --no-close-looks (the first look only), --no-look
+#                                    (no wrist camera at all)
+#   make chess-look SQUARE=e4        where the piece landed, from the wrist camera
+#   make chess-rest                  let the arm down from its upright rest, into a hand
+#   make chess-test                  offline tests: no arm, no camera
+# Between moves the arm holds itself folded upright, jaws up, clear of the board.
+# WRIST_CAMERA: chess-board finds it, the camera whose picture shows the gripper's
+# fingers (numbers change as cameras come and go); chess-move and chess-look then use
+# the camera the board was measured with.
+.PHONY: chess-board chess-reach chess-fingers chess-move chess-look chess-rest chess-test
+chess-board: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@f=$${TMPDIR:-/tmp}/3vn-chess-board-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py board %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(if $(WHITE),--white $(WHITE))" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-reach: camera-host
+	$(HOST_PY) -I scripts/chess_mover.py reach $(ARGS)
+
+chess-fingers: camera-host
+	$(HOST_PY) -I scripts/wrist_fingers.py $(ARGS)
+
+chess-move: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@test -n "$(MOVE)" || { echo "  MOVE=e2e4: the move, as its two squares"; exit 1; }
+	@f=$${TMPDIR:-/tmp}/3vn-chess-move-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py move %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(MOVE)" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-look: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@test -n "$(SQUARE)" || { echo "  SQUARE=e4: the square the piece was put on"; exit 1; }
+	@f=$${TMPDIR:-/tmp}/3vn-chess-look-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-rest: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@f=$${TMPDIR:-/tmp}/3vn-chess-rest-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py rest %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(if $(PORT),--port $(PORT))" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-test: camera-host
+	$(HOST_PY) -I scripts/test_chess.py
+
+# The chess player app (scripts/chess_app/): a page on this Mac that sets up,
+# plays and measures the arm's chess. It runs chess_mover as the Terminal
+# would; the mover's questions (switch torque on, is the table clear, hold
+# the arm before it goes limp) are buttons on the page. Its server runs in
+# Terminal.app, for the camera permission, and opens the page.
+#   make chess-app                 http://127.0.0.1:8754/ (CHESS_APP_PORT=...)
+#   make chess-app FAKE=1          the same page on the fakes: no arm, no camera
+#                                  (a pretend datasets/ in datasets/chess-app-demo)
+#   make chess-app-test            offline tests (QUICK=1 leaves out the runs on the fakes)
+# The arm's moves come from Stockfish if it is installed (brew install
+# stockfish), else from random legal moves.
+.PHONY: chess-app chess-app-test
+CHESS_APP_PORT ?= 8754
+chess-app: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	@f=$${TMPDIR:-/tmp}/3vn-chess-app.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_app/server.py --port %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(CHESS_APP_PORT)" "$(if $(FAKE),--fake datasets/chess-app-demo)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-app-test: camera-host
+	$(if $(QUICK),QUICK=1 )$(HOST_PY) -I scripts/test_chess_app.py
+
+# The laptop's own camera, set fixed beside the chess board (scripts/side_camera.py):
+# where a piece landed after a move, with no one holding the arm. Its steps run in
+# Terminal.app (camera permission, as above). SIDE_CAMERA is its number (make
+# camera-list): on this Mac the FaceTime HD camera is 1, the wrist camera 0.
+#   make side-cam-lens-capture   its lens: hold the EMPTY board in front of it, still, at many
+#                                places and tilts, into every part of the picture (it saves
+#                                by itself when the board is held still at a new view)
+#   make side-cam-lens           -> src/threevn_robot_description/config/mac_side_camera.yaml
+#   make side-place WHITE=left   where it stands against the EMPTY board, set where it stays
+#                                (WHITE: near|far|left|right, as the laptop camera sees it);
+#                                again after the camera or the board is moved
+#   make side-check              is the board still where it was placed (a picture, no arm)
+#   make side-look SQUARE=b5     where the piece on b5 landed, into the newest chess trial
+#   make side-test               offline tests: no camera, no arm
+# Once it is placed, make chess-move takes a picture with it before the arm moves and one
+# after, and measures by itself where each piece it put down landed.
+.PHONY: side-cam-lens-capture side-cam-lens side-place side-check side-look side-test
+SIDE_SHOTS  := datasets/camera-calibration/side
+SIDE_LENS   := src/threevn_robot_description/config/mac_side_camera.yaml
+SIDE_WIDTH  ?= 1280
+SIDE_HEIGHT ?= 720
+side-cam-lens-capture: camera-host
+	@f=$${TMPDIR:-/tmp}/3vn-side-lens-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/camera_host.py capture --auto --camera %s --shots %s --cols 7 --rows 7 --width %s --height %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(or $(SIDE_CAMERA),1)" "$(SIDE_SHOTS)" "$(SIDE_WIDTH)" "$(SIDE_HEIGHT)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+side-cam-lens: camera-host
+	$(HOST_PY) -I scripts/camera_host.py calibrate --square-mm 25.4 --cols 7 --rows 7 \
+	  --width $(SIDE_WIDTH) --height $(SIDE_HEIGHT) --shots $(SIDE_SHOTS) --out $(SIDE_LENS) \
+	  --name mac_side --title 'laptop camera (FaceTime HD), beside the chess board' \
+	  --hfov-deg 65 --free-board $(ARGS)
+
+side-place: camera-host
+	@test -n "$(WHITE)" || { echo "  WHITE=near|far|left|right: where white sits, as the laptop camera sees it"; exit 1; }
+	@f=$${TMPDIR:-/tmp}/3vn-side-place-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py place --white %s --camera %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(WHITE)" "$(or $(SIDE_CAMERA),1)" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+side-check: camera-host
+	@f=$${TMPDIR:-/tmp}/3vn-side-check-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py check %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(if $(SIDE_CAMERA),--camera $(SIDE_CAMERA))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+side-look: camera-host
+	@test -n "$(SQUARE)" || { echo "  SQUARE=b5: the square the piece was put on"; exit 1; }
+	@f=$${TMPDIR:-/tmp}/3vn-side-look-$$$$.command; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(if $(SIDE_CAMERA),--camera $(SIDE_CAMERA))" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
+	  chmod +x $$f; $(IN_TERMINAL)
+
+side-test: camera-host
+	$(HOST_PY) -I scripts/test_side_camera.py
 
 # Where each joint of the real arm really stops: a slow, low-torque sweep of
 # each joint, planned through the kinematics first. Prompts for go, so Terminal.

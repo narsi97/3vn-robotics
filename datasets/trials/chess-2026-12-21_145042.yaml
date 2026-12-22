@@ -1,0 +1,73 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move b7b5)
+date: '2026-12-21'
+started: '2026-12-21T14:50:42'
+provenance: measured
+board: chess-board-2026-12-21_124047.yaml
+move: b7b5
+position_before: 8/1p6/8/8/8/8/8/8
+outcome: done
+plan:
+- piece: pawn
+  from: b7
+  to: b5
+  pick_tilt_deg: 10
+  place_tilt_deg: 10
+  line: diagonal toward a8
+  clear_mm: .inf
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.396
+      shoulder_lift: -0.1964
+      elbow_flex: 0.2012
+      wrist_flex: 1.3914
+      wrist_roll: 1.1677
+    pick:
+      shoulder_pan: 0.3961
+      shoulder_lift: -0.1757
+      elbow_flex: 0.4024
+      wrist_flex: 1.1696
+      wrist_roll: 1.1572
+    over_to:
+      shoulder_pan: 0.3218
+      shoulder_lift: 0.2709
+      elbow_flex: -0.3898
+      wrist_flex: 1.5151
+      wrist_roll: 1.0822
+    place:
+      shoulder_pan: 0.3219
+      shoulder_lift: 0.2587
+      elbow_flex: -0.15
+      wrist_flex: 1.2876
+      wrist_roll: 1.0756
+position_after: 8/8/8/1p6/8/8/8/8
+cycle_s: 66.6
+steps:
+- piece: pawn
+  from: b7
+  to: b5
+  jaw_closed_deg: 6.6
+  jaw_expected_deg: 7.9
+  jaw_hold:
+    squeeze_deg: 4.0
+    load: 0.2
+  placed: true
+ended: '2026-12-21T14:51:54'
+note: >-
+  The person at the arm moved the board a few mm by hand before the grip on b7,
+  the jaw having come down a little off the pawn: the board was no longer where
+  chess-board-2026-12-21_124047.yaml measured it. The landing below is against the
+  moved board, so most of its 12 mm is that move, not the arm's error.
+landed:
+- square: b5
+  piece_height_mm: 25
+  camera_from: the board's corners in the picture
+  arm_against_corners_mm: 10.3
+  picture: datasets/chess/look-2026-12-21_145331/marked.png
+  clicked_px:
+  - 474
+  - 140
+  offset_mm:
+    files: -0.2
+    ranks: 12.7
+  off_centre_mm: 12.7

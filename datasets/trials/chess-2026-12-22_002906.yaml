@@ -1,0 +1,53 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move c7c6)
+date: '2026-12-22'
+started: '2026-12-22T00:29:06'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: c7c6
+position_before: 4k3/pppppppp/8/8/4P3/8/PPPP1PPP/4K3
+outcome: 'stopped: the arm moved since it was planned (shoulder_lift by 89 deg): fold
+  it back to its rest and run again'
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+turned_aside_deg:
+- 14.5
+- 75.9
+plan:
+- piece: pawn
+  from: c7
+  to: c6
+  pick_tilt_deg: 0
+  place_tilt_deg: 0
+  line: along the file toward 8
+  clear_mm: 16.5
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.2113
+      shoulder_lift: -0.2737
+      elbow_flex: 0.263
+      wrist_flex: 1.5815
+      wrist_roll: 0.2379
+    pick:
+      shoulder_pan: 0.2115
+      shoulder_lift: -0.2576
+      elbow_flex: 0.4699
+      wrist_flex: 1.3585
+      wrist_roll: 0.2351
+    over_to:
+      shoulder_pan: 0.1901
+      shoulder_lift: -0.0773
+      elbow_flex: 0.0421
+      wrist_flex: 1.606
+      wrist_roll: 3.3339
+    place:
+      shoulder_pan: 0.1902
+      shoulder_lift: -0.0675
+      elbow_flex: 0.2534
+      wrist_flex: 1.385
+      wrist_roll: 3.337
+ended: '2026-12-22T00:29:26'

@@ -1,0 +1,135 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move d7d6)
+date: '2026-12-21'
+started: '2026-12-21T23:31:42'
+provenance: measured
+board: chess-board-2026-12-21_153951.yaml
+move: d7d6
+position_before: 4k3/pppppppp/8/8/4P3/8/PPPP1PPP/4K3
+outcome: 'stopped: missed the pawn on d7: nothing in the jaw'
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+plan:
+- piece: pawn
+  from: d7
+  to: d6
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: along the file toward 8
+  clear_mm: 12.6
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.0069
+      shoulder_lift: -0.0189
+      elbow_flex: -0.015
+      wrist_flex: 1.6047
+      wrist_roll: -0.0366
+    pick:
+      shoulder_pan: -0.0069
+      shoulder_lift: -0.0089
+      elbow_flex: 0.1955
+      wrist_flex: 1.3842
+      wrist_roll: -0.0355
+    over_to:
+      shoulder_pan: 0.0172
+      shoulder_lift: -0.0382
+      elbow_flex: 0.0145
+      wrist_flex: 1.42
+      wrist_roll: -1.5419
+    place:
+      shoulder_pan: 0.0172
+      shoulder_lift: -0.0242
+      elbow_flex: 0.2203
+      wrist_flex: 1.2002
+      wrist_roll: -1.5211
+board_seen:
+  how: 21 corners the pieces left in view, the board looked for up to 35 mm off
+  first_look: false
+  corners: 21
+  rms_mm: 0.6
+  moved_mm: 40.2
+  since_measured_mm: 36.3
+  picture: datasets/chess/look-move-2026-12-21_233144/seen.png
+plan_after_look:
+- piece: pawn
+  from: d7
+  to: d6
+  pick_tilt_deg: 0
+  place_tilt_deg: 0
+  line: along the file toward 8
+  clear_mm: 12.5
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.0572
+      shoulder_lift: -0.2928
+      elbow_flex: 0.2811
+      wrist_flex: 1.5825
+      wrist_roll: 0.0988
+    pick:
+      shoulder_pan: 0.0573
+      shoulder_lift: -0.2769
+      elbow_flex: 0.4884
+      wrist_flex: 1.3592
+      wrist_roll: 0.0978
+    over_to:
+      shoulder_pan: 0.0361
+      shoulder_lift: -0.0713
+      elbow_flex: 0.0351
+      wrist_flex: 1.6069
+      wrist_roll: 1.6269
+    place:
+      shoulder_pan: 0.0361
+      shoulder_lift: -0.0605
+      elbow_flex: 0.2452
+      wrist_flex: 1.3862
+      wrist_roll: 1.6088
+stopped_after_s: 72.5
+steps:
+- piece: pawn
+  from: d7
+  to: d6
+  near_pick:
+    piece:
+      found: true
+      picture: datasets/chess/look-move-2026-12-21_233144/0-pick-d7-piece-over.png
+      jaw_off_mm:
+      - 14.3
+      - 2.4
+      circle_px:
+      - 288.0
+      - 249.5
+      - 33.2
+      r_px_expected: 26.7
+      not_planned: 'd7 -> up: the gripper or the piece it holds comes -4 mm from the
+        pawn on c7'
+  nudge_pick_mm:
+  - 3.1
+  - 2.3
+  - 2.3
+  - 2.3
+  - 1.5
+  down_pick:
+    tries:
+    - not_found: 'only 5 of the board''s corners could be seen clearly (at least 6
+        wanted): pieces in the way, or the light'
+      picture: datasets/chess/look-move-2026-12-21_233144/0-pick-d7-down.png
+    piece:
+      found: false
+      picture: datasets/chess/look-move-2026-12-21_233144/0-pick-d7-piece-down-raw.png
+      not_found: no round top 10 mm across within 16 mm of the square's middle (a
+        piece there? the light?)
+  reached_pick:
+    shoulder_pan: 0.0552
+    shoulder_lift: -0.2715
+    elbow_flex: 0.4939
+    wrist_flex: 1.353
+    wrist_roll: 0.0844
+    gripper: 0.2746
+  jaw_closed_deg: 1.2
+  jaw_expected_deg: 7.8
+ended: '2026-12-21T23:33:04'

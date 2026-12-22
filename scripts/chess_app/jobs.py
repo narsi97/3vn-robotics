@@ -1,0 +1,280 @@
+# Copyright 2026 3VN Systems
+# SPDX-License-Identifier: Apache-2.0
+"""
+chess_mover run by the page: the same program as in the Terminal, its
+questions answered by buttons instead of the keyboard.
+
+The mover asks at the Terminal (pick_place.ask, wait, go_on, the release
+in so101_bus): it writes '>>> question ' and waits for a line. Run with
+its input and output as pipes, the question is the last thing it wrote,
+with no line end after it; the page shows it with buttons, and a button
+writes the answer as a line, as a key and Enter would. Nothing about the
+questions changes: the same words, the same answers, the same refusals.
+
+Stop is Ctrl-C: SIGINT, which the mover takes as the person at the arm
+stopping it (it holds the arm where it is, saves the record, and asks
+before letting the arm go limp).
+
+Only one program at a time: the servo board's port, and the camera, take
+one user.
+"""
+
+import codecs
+import os
+import re
+import signal
+import subprocess
+import threading
+import time
+
+PROMPT = re.compile(r'(?:^|\n)>>> (.*) $', re.S)
+KEEP_LINES = 2000
+
+#: The kinds of question, by their words, and the buttons each gets:
+#: (label, what is typed, style). The words come from pick_place and so101_bus.
+KINDS = (
+    ('go', 'Type go to switch torque on',
+     [('Switch torque on: the arm moves', 'go', 'primary'), ('Not now', 'no', 'quiet')]),
+    ('release', 'release torque',
+     [('I am holding it: let it go limp', '', 'primary'), ('Keep it holding', 'keep', 'quiet')]),
+    ('step', '[Enter goes on; anything else stops]',
+     [('Go on', '', 'primary'), ('Stop here', 'stop', 'danger')]),
+    ('confirm', '[Enter; q quits]',
+     [('Yes', '', 'primary'), ('No: stop', 'q', 'danger')]),
+    ('measure', 'Measured by hand?', None),
+    # Measuring the board: the wrist camera found by its fingers, white's side by the pieces.
+    ('jaw', 'its white finger is out of the wrist',
+     [('I closed it: look again', '', 'primary'), ('Stop', 'q', 'danger')]),
+    ('fingers', 'No camera showed the gripper\'s fingers',
+     [('Look again', '', 'primary'), ('Stop', 'q', 'danger')]),
+    ('white', 'Type here where white sits', None),       # its two sides, from the question
+    # Measuring a landing: a click on another square than the move's.
+    ('landing', 'Is that the piece the move put on',
+     [('Yes, that is the piece', 'y', 'primary'), ('No, another piece', '', 'quiet')]),
+)
+
+WHITE_PAIR = re.compile(r'seen from the arm: (\w+) or (\w+)')
+
+
+def classify(text):
+    """(kind, the question without its keyboard hint, buttons or None for a typed answer)."""
+    for kind, words, buttons in KINDS:
+        if words in text:
+            shown = re.sub(r'\s*\[(Enter|anything|q quits)[^\]]*\]\s*$', '', text).strip()
+            shown = shown.replace('Type go to switch torque on:', 'Switch torque on?')
+            shown = re.sub(r',? then press Enter on an empty line to release torque; anything else keeps it '
+                           r'holding\.?', '.', shown)
+            shown = shown.replace('Type how far it is off toward h and toward 8, mm, as two numbers '
+                                  '(e.g. 3 -2), or Enter to skip:',
+                                  'How far is it off toward h and toward 8, in mm (two numbers, e.g. 3 -2)?')
+            shown = re.sub(r',? then Enter(?: to look again)? \(q stops\)$', '.', shown)
+            shown = re.sub(r'\s*\(q stops\)$', '', shown)
+            if kind == 'white':
+                pair = WHITE_PAIR.search(text)
+                shown = 'The pieces did not say where white sits. Where does white sit, seen from the arm?'
+                buttons = ([(f'White sits {side}', side, 'primary') for side in pair.groups()]
+                           + [('Stop', 'q', 'danger')]) if pair else None
+            if kind == 'landing':
+                shown = shown.split('?')[0] + '?'
+            return kind, shown, buttons
+    return 'other', text.strip(), None
+
+
+class Job:
+    """One run of a program whose questions the page answers."""
+
+    def __init__(self, name, argv, cwd, env=None, log_path=None, title=None, meta=None):
+        self.name, self.argv, self.cwd = name, list(argv), cwd
+        self.title = title or name
+        self.meta = dict(meta or {})
+        self.env = dict(os.environ if env is None else env, PYTHONUNBUFFERED='1')
+        self.log_path = log_path
+        self.log_start = 0
+        self.lines = []
+        self.partial = ''
+        self.question = None
+        self.asked = 0
+        self.answers = []
+        self.started = self.ended = None
+        self.returncode = None
+        self.stopped = False
+        self.proc = None
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.on_end = []
+
+    def start(self):
+        if self.log_path is not None and os.path.exists(self.log_path):
+            self.log_start = os.path.getsize(self.log_path)
+        self.started = time.time()
+        self.proc = subprocess.Popen(self.argv, cwd=self.cwd, env=self.env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        threading.Thread(target=self._read, name=f'job-{self.name}', daemon=True).start()
+        return self
+
+    def _read(self):
+        decoder = codecs.getincrementaldecoder('utf-8')('replace')
+        fd = self.proc.stdout.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                chunk = b''
+            if not chunk:
+                break
+            self._take(decoder.decode(chunk))
+        self._take(decoder.decode(b'', final=True))
+        self.proc.wait()
+        with self.lock:
+            if self.partial:
+                self.lines.append(self.partial)
+                self.partial = ''
+            self.question = None
+            self.returncode = self.proc.returncode
+            self.ended = time.time()
+            for pipe in (self.proc.stdin, self.proc.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        for hook in self.on_end:
+            try:
+                hook(self)
+            except Exception as exc:  # noqa: BLE001
+                with self.lock:
+                    self.lines.append(f'  (the app, after the run: {exc})')
+        self.done.set()
+
+    def _take(self, text):
+        if not text:
+            return
+        with self.lock:
+            if self.question is not None or self.partial.startswith('>>> '):
+                # A question left unanswered (Stop, or the end of input): it keeps its own line.
+                self.lines.append(self.partial)
+                self.partial = ''
+            text = (self.partial + text).replace('\r\n', '\n')
+            *whole, self.partial = text.split('\n')
+            self.lines.extend(whole)
+            del self.lines[:-KEEP_LINES]
+            m = PROMPT.match('\n' + self.partial) if self.partial.startswith('>>> ') else None
+            if m:
+                kind, shown, buttons = classify(m.group(1))
+                self.asked += 1
+                self.question = {'id': self.asked, 'kind': kind, 'text': shown, 'raw': m.group(1),
+                                 'buttons': [{'label': b[0], 'answer': b[1], 'style': b[2]}
+                                             for b in buttons] if buttons else None}
+            else:
+                self.question = None
+
+    # -- the page
+    def answer(self, text, question_id=None):
+        with self.lock:
+            if self.question is None or self.proc is None or self.proc.poll() is not None:
+                raise RuntimeError('nothing is waiting for an answer')
+            if question_id is not None and int(question_id) != self.question['id']:
+                raise RuntimeError('that question has been answered already')
+            self.answers.append({'question': self.question['raw'], 'answer': text})
+            self.question = None
+            self.lines.append(self.partial + text)
+            self.partial = ''
+            try:
+                self.proc.stdin.write((text.replace('\n', ' ') + '\n').encode())
+                self.proc.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise RuntimeError('the run ended before the answer reached it') from exc
+
+    def stop(self):
+        """Ctrl-C, as at the Terminal: the mover holds the arm where it is and asks before letting go."""
+        if self.proc is None or self.proc.poll() is not None:
+            return False
+        with self.lock:
+            # The question on the page goes at once: a late click on it must not answer the
+            # next one (after a stop, whether to let the arm go limp).
+            self.question = None
+            self.stopped = True
+        self.proc.send_signal(signal.SIGINT)
+        return True
+
+    def kill(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.kill()
+
+    @property
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None and not self.done.is_set()
+
+    def log_lines(self, limit=400):
+        """What the mover wrote to session.log since this run began (another program's lines too)."""
+        if self.log_path is None or not os.path.exists(self.log_path):
+            return []
+        with open(self.log_path, 'rb') as f:
+            f.seek(self.log_start)
+            text = f.read().decode('utf-8', 'replace')
+        return text.splitlines()[-limit:]
+
+    def output(self):
+        with self.lock:
+            return list(self.lines) + ([self.partial] if self.partial else [])
+
+    def state(self, with_output=True):
+        with self.lock:
+            out = {'name': self.name, 'title': self.title, 'meta': self.meta, 'running': self.running,
+                   'question': self.question, 'returncode': self.returncode, 'stopped': self.stopped,
+                   'started': self.started, 'ended': self.ended}
+        if with_output:
+            out['log'] = self.log_lines()
+            out['output'] = self.output()[-300:]
+        return out
+
+    def wait(self, timeout=None):
+        return self.done.wait(timeout)
+
+
+class Runner:
+    """At most one job at a time: the servo board's port and the camera take one user."""
+
+    def __init__(self):
+        self.job = None
+        self.history = []
+        self.lock = threading.Lock()
+        self.before_start = []
+
+    def busy(self):
+        return self.job is not None and self.job.running
+
+    def start(self, job):
+        with self.lock:
+            if self.busy():
+                raise RuntimeError(f'{self.job.title} is still running: wait for it, or press Stop')
+            for hook in self.before_start:
+                hook(job)
+            if self.job is not None:
+                self.history.append(self.job)
+                del self.history[:-20]
+            self.job = job
+            job.start()
+        return job
+
+    def stop(self):
+        return self.job.stop() if self.busy() else False
+
+    def answer(self, text, question_id=None):
+        if self.job is None:
+            raise RuntimeError('nothing is running')
+        self.job.answer(text, question_id)
+
+    def shutdown(self, wait=5.0):
+        """The app closing: a running mover is stopped as Ctrl-C would, then given time to hold."""
+        job = self.job
+        if job is not None and job.running:
+            job.stop()
+            time.sleep(0.5)
+            try:
+                # No one left to answer: the release question reads the end of input as
+                # "keep holding", so the arm stays up rather than falling.
+                job.proc.stdin.close()
+            except OSError:
+                pass
+            if not job.wait(wait):
+                job.kill()
