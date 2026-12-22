@@ -621,6 +621,9 @@ ol.phases p { margin: 10px 0; font-size: 15px; }
   svg.loop { max-width: 420px; }
   ol.phases { grid-template-columns: 1fr; }
   .contact { padding: 2px 18px 8px; }
+  /* a name under its chip, every time: beside it only when it fits read
+     as two layouts in one list */
+  ul.offers li > b { flex-basis: 100%; }
 }
 
 /* --- anatomy of a lesson --- */
