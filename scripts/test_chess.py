@@ -816,6 +816,257 @@ class CameraOpen(unittest.TestCase):
         self.assertEqual(len(tries), 1)
 
 
+def set_up(board, position, sizes, light, dark):
+    """The pieces of `position` on `board`, as draw_board's balls: each around its body's middle."""
+    balls = []
+    for name, letter in position.items():
+        h = cb.piece_sizes(sizes, letter)['height_mm'] / 1000
+        balls.append((board.centre_of(name, 0.6 * h), 0.2 * h, light if letter.isupper() else dark))
+    return balls
+
+
+def lamp(image, board, camera, toward, brighter, k=K, d=D):
+    """The picture lit `brighter` times as much at the board's `toward` end (a square name) as at its other."""
+    other = {'1': '8', '8': '1'}[toward[1]]
+    px, _ = bf.to_pixels(np.array([board.centre_of('d' + toward[1]), board.centre_of('d' + other)]), camera, k, d)
+    to, fro = px[0], px[1]
+    h, w = image.shape[:2]
+    v, u = np.mgrid[0:h, 0:w]
+    along = ((u - fro[0]) * (to[0] - fro[0]) + (v - fro[1]) * (to[1] - fro[1])) / np.sum((to - fro) ** 2)
+    gain = 1 + (brighter - 1) * np.clip(along, 0, 1)
+    return np.clip(image * gain[..., None], 0, 255).astype(np.uint8)
+
+
+class WhichCameraWhichSide(unittest.TestCase):
+    """make chess-board with no WRIST_CAMERA and no WHITE: both from the pictures."""
+
+    CENTRE = np.array((0.25, 0.02, 0.025))
+    EYES = ((0.20, 0.0, 0.33), (0.24, 0.06, 0.32), (0.18, -0.05, 0.30))
+    PIECES_EYE = (0.19, 0.01, 0.34)
+
+    def setUp(self):
+        self.corner0 = corner0_at(self.CENTRE, 7)
+        self.pan = cm.pan_axis()[:2]
+        self.near = cb.orient(self.corner0, 'near', self.pan)
+        self.boards = {'near': self.near, 'far': cm.half_turned(self.near)}
+        self.camera = look_at(np.array(self.PIECES_EYE), self.CENTRE)
+        self.start = cb.parse_fen(cb.START)
+        self.sizes = pieces()
+
+    def test_the_lighter_army_is_white_whatever_the_set_s_shades(self):
+        for white in ('near', 'far'):
+            truth = self.boards[white]
+            for light, dark in ((225, 40), (175, 105), (120, 30)):
+                image = draw_board(self.camera, self.corner0, truth,
+                                   balls=set_up(truth, self.start, self.sizes, light, dark))
+                side, seen = cm.white_by_pieces(image, self.camera, self.boards, self.start, self.sizes, K, D)
+                self.assertEqual(side, white, (light, dark, seen))
+                self.assertGreaterEqual(min(seen[white]['white_pieces'], seen[white]['black_pieces']),
+                                        cm.PIECES_SEEN_MIN + 1, seen)
+                self.assertGreater(seen[white]['lighter_by'], 0.3, seen)
+
+    def test_a_lamp_brighter_on_black_s_end_does_not_make_black_white(self):
+        # Close shades, black's end lit a third more: read plain, black's pieces would come out
+        # about as light as white's (the light squares kept short of white, as the camera's own
+        # exposure keeps them).
+        truth = self.boards['far']
+        image = draw_board(self.camera, self.corner0, truth, light=180,
+                           balls=set_up(truth, self.start, self.sizes, 165, 115))
+        image = lamp(image, truth, self.camera, 'a8', 1.35)
+        side, seen = cm.white_by_pieces(image, self.camera, self.boards, self.start, self.sizes, K, D)
+        self.assertEqual(side, 'far', seen)
+
+    def test_an_empty_board_or_one_shade_for_both_armies_says_nothing(self):
+        empty = draw_board(self.camera, self.corner0, self.near)
+        side, seen = cm.white_by_pieces(empty, self.camera, self.boards, self.start, self.sizes, K, D)
+        self.assertIsNone(side, seen)
+        self.assertLess(max(s['white_pieces'] + s['black_pieces'] for s in seen.values()), 4, seen)
+        same = draw_board(self.camera, self.corner0, self.near,
+                          balls=set_up(self.near, self.start, self.sizes, 140, 140))
+        side, seen = cm.white_by_pieces(same, self.camera, self.boards, self.start, self.sizes, K, D)
+        self.assertIsNone(side, seen)
+
+    def test_the_squares_shades_say_which_two_sides_white_may_sit_on(self):
+        import camera_host  # noqa: PLC0415
+        cam = np.eye(4)
+        cam[:3, 3] = (0.01, -0.06, 0.02)
+        for white, pair in (('far', ('near', 'far')), ('left', ('left', 'right'))):
+            truth = cb.orient(self.corner0, white, self.pan)
+            shots, images = [], []
+            for eye in self.EYES:
+                camera = look_at(np.array(eye), self.CENTRE)
+                image = draw_board(camera, self.corner0, truth)
+                shots.append({'q': camera @ np.linalg.inv(cam),
+                              'corners': camera_host.find_corners(image, cb.PATTERN).reshape(-1, 2)})
+                images.append(image)
+            self.assertEqual(cm.side_pair(wc, StubArm(), cam, shots, images, K, D, self.pan), pair)
+
+    def test_the_wrist_camera_is_the_one_that_shows_its_fingers(self):
+        warm = wc.Arm(wc.load_profile())
+        model = types.SimpleNamespace(width=640, height=480)
+        masks = cm.finger_masks(warm, 0.05)
+        room = np.random.default_rng(5).integers(90, 150, (480, 640, 3)).astype(np.uint8)
+        room[400:] = 40                                 # the Mac's camera: the room, a dark table at the bottom
+        wrist = room.copy()
+        wrist[masks['fixed']] = 18
+        wrist[masks['moving']] = 125
+        cameras = {0: room, 1: 'does not open', 2: wrist}
+        quiet(self)
+        with mock.patch.object(cm, 'probe_camera', lambda n, _m: cameras.get(n, 'does not open')):
+            number, seen = cm.find_wrist_camera(warm, model, 0.05)
+            self.assertEqual(number, 2, seen)
+            self.assertFalse(seen[0]['wrist'])
+            self.assertEqual(seen[1], 'does not open')
+            number, seen = cm.find_wrist_camera(warm, model, 0.05, first='2')
+            self.assertEqual((number, list(seen)), (2, [2]), 'the last board\'s camera first: no other opened')
+            cameras[2] = room
+            number, seen = cm.find_wrist_camera(warm, model, 0.05, first='2')
+            self.assertIsNone(number)
+            self.assertEqual(sorted(seen), [0, 1, 2, 3])
+            # The board's command: none shows them, the arm is lifted into the light, Enter, it does.
+            servos = types.SimpleNamespace(positions=lambda: {'gripper': 0.05})
+            answers = []
+
+            def lift(prompt):
+                answers.append(prompt)
+                cameras[2] = wrist
+                return ''
+            with mock.patch.object(pp, 'ask', lift):
+                number, seen = cm.wrist_camera_number(servos, warm, model)
+            self.assertEqual((number, len(answers)), (2, 1))
+            cameras[2] = room
+            with mock.patch.object(pp, 'ask', lambda _prompt: 'q'):
+                with self.assertRaisesRegex(RuntimeError, 'WRIST_CAMERA='):
+                    cm.wrist_camera_number(servos, warm, model)
+
+
+class BoardShotsCamera(unittest.TestCase):
+
+    def test_the_board_s_shots_open_the_camera_found_after_a_pause_and_retry_a_missing_picture(self):
+        # 2026-12-21 19:55: camera 0 found by its fingers, then opened again at once: no first picture.
+        servos = types.SimpleNamespace(torque_state=lambda: {'gripper': False}, positions=lambda: {'gripper': 0.05},
+                                       counts=lambda: {}, link=types.SimpleNamespace(close=lambda: None))
+        opened, slept = [], []
+
+        def open_look(camera, model):
+            opened.append(camera)
+            return types.SimpleNamespace(release=lambda: None)
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_shots_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        quiet(self)
+        args = types.SimpleNamespace(port=None, camera=None, what='board')
+        with mock.patch.object(cm.bus, 'Bus', lambda _port: servos), \
+                mock.patch.object(cm.bus, 'find_port', lambda: 'the port'), \
+                mock.patch.object(cm, 'wrist_camera_number', lambda _s, _w, _m: (2, {2: 'the fingers'})), \
+                mock.patch.object(cm, 'open_look_camera', open_look), \
+                mock.patch.object(cm.time, 'sleep', slept.append), mock.patch.object(cm, 'OUT', tmp), \
+                mock.patch.object(cv2, 'destroyAllWindows', lambda: None):
+            shots = cm.capture_shots(wc, args, 0, 'no shots wanted')[0]
+        self.assertEqual((shots, opened, args.camera, slept), ([], ['2'], '2', [cm.CAMERA_PAUSE_S]))
+        self.assertEqual(args.cameras_tried, {2: 'the fingers'})
+
+
+class BoardWithoutWhite(unittest.TestCase):
+    """cmd_board end to end, the shots drawn: white's side from the pieces, else the last board, else asked."""
+
+    CENTRE = np.array((0.25, 0.02, 0.025))
+    _drawn = {}
+
+    def setUp(self):
+        self.said = quiet(self)
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_board_'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / 'calibration').mkdir()
+        (tmp / 'chess').mkdir()
+        for target, name, value in ((cm, 'ROOT', tmp), (cm, 'OUT', tmp / 'chess'), (cb, 'RECORDS', tmp / 'calibration'),
+                                    (cb, 'BOARD_LATEST', tmp / 'calibration/chess-board-latest.txt'),
+                                    (wc, 'LENS', tmp / 'lens.yaml'), (cm, 'capture_shots', self.capture),
+                                    (cm, 'finger_masks', lambda _warm, _jaw: {
+                                        w: np.zeros((480, 640), bool) for w in ('fixed', 'moving')})):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        raw = yaml.safe_load(yaml.safe_dump(PIECES))
+        self.pieces_path = tmp / 'pieces.yaml'
+        self.pieces_path.write_text(yaml.safe_dump(raw))
+        self.tmp, self.poses, self.pieces_shot = tmp, [], True
+        self.cam = np.eye(4)
+        self.cam[:3, 3] = (0.01, -0.06, 0.02)
+        self.corner0 = corner0_at(self.CENTRE, 7)
+        self.truth = cb.orient(self.corner0, 'far', cm.pan_axis()[:2])
+        arm = types.SimpleNamespace(profile={'calibration': {'record': 'test'}, 'joints': {}},
+                                    part={'camera': {'at_mm': [0.0, 0.0, 0.0]}},
+                                    link_pose=lambda q: self.poses[int(q['shot'])])
+        self.arm = arm
+
+    def picture(self, eye, with_pieces):
+        key = (eye, with_pieces)
+        if key not in self._drawn:
+            camera = look_at(np.array(eye), self.CENTRE)
+            balls = set_up(self.truth, cb.parse_fen(cb.START), pieces(), 200, 60) if with_pieces else ()
+            self._drawn[key] = camera, draw_board(camera, self.corner0, self.truth, balls=balls)
+        return self._drawn[key]
+
+    def capture(self, _wc, _args, count, _prompt, folder=None, prefix='shot'):
+        import camera_host  # noqa: PLC0415
+        folder = folder or self.tmp / 'chess/board-2026-12-21_200000'
+        folder.mkdir(parents=True, exist_ok=True)
+        if prefix == 'pieces' and not self.pieces_shot:
+            return [], None, K, D, self.arm, self.cam, folder
+        eyes = WhichCameraWhichSide.EYES if prefix == 'shot' else (WhichCameraWhichSide.PIECES_EYE,)
+        shots = []
+        for n, eye in enumerate(eyes[:count]):
+            camera, image = self.picture(eye, prefix == 'pieces')
+            self.poses.append(camera @ np.linalg.inv(self.cam))
+            cv2.imwrite(str(folder / f'{prefix}-{n}.png'), image)
+            corners = camera_host.find_corners(image, cb.PATTERN)
+            shots.append({'image': f'{prefix}-{n}.png', 'q': {'shot': float(len(self.poses) - 1), 'gripper': 0.05},
+                          'counts': {}, 'corners': None if corners is None else corners.reshape(-1, 2).tolist()})
+        return shots, None, K, D, self.arm, self.cam, folder
+
+    def run_board(self):
+        args = types.SimpleNamespace(shots=3, white=None, fen=None, camera='0', pieces=str(self.pieces_path),
+                                     surface=None, port=None, board=None)
+        code = cm.cmd_board(args)
+        record = (yaml.safe_load((cb.RECORDS / cb.BOARD_LATEST.read_text().strip()).read_text())
+                  if cb.BOARD_LATEST.exists() else None)
+        return code, record
+
+    def a1_off_mm(self, record):
+        return np.linalg.norm(cb.Board.from_record(record).centre_of('a1') - self.truth.centre_of('a1')) * 1000
+
+    def test_white_far_is_found_from_the_pieces(self):
+        (cb.RECORDS / 'chess-board-old.yaml').write_text(yaml.safe_dump({'white_sits': 'near', 'camera': '0'}))
+        cb.BOARD_LATEST.write_text('chess-board-old.yaml\n')
+        code, record = self.run_board()
+        self.assertEqual(code, 0, self.said[-5:])
+        self.assertEqual(record['white_sits'], 'far')
+        self.assertEqual(record['white_by'], 'the pieces: the lighter army is white')
+        self.assertTrue(any('the last board had white near' in s for s in self.said), 'a turned board is said')
+        self.assertGreater(record['white_seen']['sides']['far']['lighter_by'], 0.3)
+        self.assertLess(self.a1_off_mm(record), 1.5)
+
+    def test_no_pieces_shot_keeps_the_last_board_s_side(self):
+        (cb.RECORDS / 'chess-board-old.yaml').write_text(yaml.safe_dump({'white_sits': 'far', 'camera': '0'}))
+        cb.BOARD_LATEST.write_text('chess-board-old.yaml\n')
+        self.pieces_shot = False
+        code, record = self.run_board()
+        self.assertEqual(code, 0, self.said[-5:])
+        self.assertEqual((record['white_sits'], record['white_by']),
+                         ('far', 'the last board (the pieces did not say)'))
+        self.assertLess(self.a1_off_mm(record), 1.5)
+
+    def test_with_nothing_to_go_by_white_s_side_is_asked(self):
+        self.pieces_shot = False
+        asked = []
+        with mock.patch.object(pp, 'ask', lambda prompt: asked.append(prompt) or ('left', 'far')[len(asked) - 1]):
+            code, record = self.run_board()
+        self.assertEqual(code, 0, self.said[-5:])
+        self.assertEqual(len(asked), 2, 'left is not one of the two the squares allow: asked again')
+        self.assertEqual((record['white_sits'], record['white_by']), ('far', 'typed'))
+        self.assertLess(self.a1_off_mm(record), 1.5)
+
+
 class BallTops(unittest.TestCase):
 
     def test_a_pawn_held_by_its_head_is_held_at_the_head_s_middle_not_below_it(self):

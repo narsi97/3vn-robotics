@@ -569,8 +569,10 @@ arm-test: camera-host
 # The scripted chess mover (scripts/chess_mover.py): the real SO-101 moves
 # one piece on the wooden board, from the board's geometry, no trained model.
 # The camera steps run in Terminal.app (camera permission, as above).
-#   make chess-board WHITE=near      the board's place: hold the limp arm over the
-#                                    EMPTY board (WHITE: near|far|left|right, from the arm)
+#   make chess-board                 the board's place: hold the limp arm over the EMPTY
+#                                    board; then set the pieces up and hold it over once
+#                                    more: the lighter army is white (WHITE=near|far|left|right,
+#                                    from the arm, says it instead; FEN=... if not as a game starts)
 #   make chess-reach                 which squares the arm can reach (offline)
 #   make chess-fingers               where the wrist camera sits against the jaw, from the
 #                                    fingers in the saved close looks (offline; again after
@@ -582,15 +584,15 @@ arm-test: camera-host
 #   make chess-rest                  let the arm down from its upright rest, into a hand
 #   make chess-test                  offline tests: no arm, no camera
 # Between moves the arm holds itself folded upright, jaws up, clear of the board.
-# WRIST_CAMERA: chess-board's default is 1; chess-move and chess-look then use the
-# camera the board was measured with.
+# WRIST_CAMERA: chess-board finds it, the camera whose picture shows the gripper's
+# fingers (numbers change as cameras come and go); chess-move and chess-look then use
+# the camera the board was measured with.
 .PHONY: chess-board chess-reach chess-fingers chess-move chess-look chess-rest chess-test
 chess-board: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
-	@test -n "$(WHITE)" || { echo "  WHITE=near|far|left|right: where white sits, seen from the arm"; exit 1; }
 	@f=$${TMPDIR:-/tmp}/3vn-chess-board-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py board --white %s --camera %s %s\necho; echo Press Enter to close.; read _\n' \
-	    "$(CURDIR)" "$(HOST_PY)" "$(WHITE)" "$(or $(WRIST_CAMERA),1)" "$(ARGS)" > $$f; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py board %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(if $(WHITE),--white $(WHITE))" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-reach: camera-host
