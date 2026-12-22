@@ -699,6 +699,127 @@ class Plans(unittest.TestCase):
         self.assertIn('pawn on', str(caught.exception))
 
 
+class CarryTurn(unittest.TestCase):
+    """The wrist kept to the roll it really turns now, and a piece carried without half a turn of it."""
+
+    # Where the looks of 2026-12-22 found the board measured at 21:36 (25 mm from there), as the
+    # chess app's trials kept it: c7c6 at 00:29 and d7d6 at 11:31, both stopped on the carry.
+    LOOKS = {'c7c6': ((0.26109, 0.00241), (0.02481, 0.99969), '4k3/pppppppp/8/8/4P3/8/PPPP1PPP/4K3', 191),
+             'd7d6': ((0.26052, 0.00257), (0.02254, 0.99975), '4k3/pp1ppppp/2p5/8/3PP3/8/PPP2PPP/4K3', 184)}
+
+    def setUp(self):
+        self.said = quiet(self)
+        self.arm = planner()
+        self.pieces = cm.load_pieces()
+
+    def look(self, move):
+        (x, y), (fx, fy), fen, stopped = self.LOOKS[move]
+        board = cb.Board(np.array([x, y, 0.025]), np.array([fx, fy, 0.0]), np.array([-fy, fx, 0.0]),
+                         np.array([0.0, 0.0, 1.0]), 0.0254)
+        return cm.planning(board), cb.parse_fen(fen), stopped
+
+    def free_wrist(self):
+        """The wrist free to the range test's -94..+247 deg again, as the plans had it on 2026-12-22."""
+        n, arm = 'wrist_roll', self.arm
+        saved = arm.lower[n], arm.upper[n]
+        arm.lower[n], arm.upper[n] = arm.urdf_lower[n], arm.urdf_upper[n]
+
+        def restore():
+            arm.lower[n], arm.upper[n] = saved
+        self.addCleanup(restore)
+
+    def test_the_wrist_limit_drops_only_the_lines_that_need_the_wrist_past_it(self):
+        # The board measured 2026-12-21 21:36: a knight on h6-h8, held across its head, closes
+        # along the rank toward a with the wrist at about +60 deg, toward h at about +240. Each
+        # lean's grips start from a solve that may come out with the wrist anywhere: kept to
+        # ROLL_SAFE_DEG, that solve lost the line toward a too, and the reach check refused them.
+        path = cb.RECORDS / 'chess-board-2026-12-21_213657.yaml'
+        if not path.exists():
+            self.skipTest(f'{path.name} is not here')
+        board, _, _ = cm.load_board(path, self.pieces)
+        knight = self.pieces['pieces']['knight']
+
+        def lines(square):
+            g = cm.plan_grip_at(self.arm, board, board.centre_of(square), board.up, knight, [], 0.05,
+                                held=False, every=True)
+            return {cm.line_name(o['line']): math.degrees(o['pinch']['wrist_roll']) for o in g['options']}
+        squares = ('h6', 'h7', 'h8')
+        kept = {sq: lines(sq) for sq in squares}
+        self.free_wrist()
+        for sq in squares:
+            free = lines(sq)
+            inside = {k: r for k, r in free.items() if cm.ROLL_SAFE_DEG[0] <= r <= cm.ROLL_SAFE_DEG[1]}
+            self.assertTrue(inside, f'{sq}: {free}')
+            self.assertEqual(set(kept[sq]), set(inside), f'{sq}: {kept[sq]} kept, {free} free')
+            for k, r in inside.items():
+                self.assertAlmostEqual(kept[sq][k], r, delta=3, msg=f'{sq} {k}')
+
+    def test_plans_keep_the_wrist_to_the_roll_it_turns_now_unless_a_newer_range_map_measured_it(self):
+        arm = self.arm
+        self.assertAlmostEqual(math.degrees(arm.upper['wrist_roll']), cm.ROLL_SAFE_DEG[1])
+        self.assertGreaterEqual(math.degrees(arm.lower['wrist_roll']), cm.ROLL_SAFE_DEG[0] - 1e-9)
+        self.assertEqual(arm.setup_limits['wrist_roll'][2], cm.ROLL_SAFE_SOURCE)
+        with self.assertRaises(cm.kin.Unreachable) as caught:
+            arm._check_margin(dict(rest(), wrist_roll=math.radians(184)))
+        self.assertIn('+184 deg, past the', str(caught.exception))
+        # Measured again since the wrist camera was fitted: what the range test found is kept to.
+        saved = dict(arm.lower), dict(arm.upper), dict(arm.setup_limits)
+
+        def restore():
+            arm.lower, arm.upper, arm.setup_limits = saved
+        self.addCleanup(restore)
+        capped = math.radians(cm.ROLL_SAFE_DEG[1])
+        free_to_end = {'kind': 'free', 'rad': 4.35, 'note': 'end of range'}
+        for high, date, upper, source in (
+                ({'kind': 'cable', 'rad': 3.2}, '2026-12-23', 3.2 - sb.SETUP_MARGIN, 'range-test.yaml'),
+                (free_to_end, '2026-12-23', arm.urdf_upper['wrist_roll'], None),
+                # Not measured since the wrist camera: an end kept from an older map, a sweep that
+                # went weak or met the servo's own limit, a map from before the camera.
+                ({'kind': 'cable', 'rad': 3.2, 'carried_from': 'range-old.yaml'}, '2026-12-23', capped,
+                 cm.ROLL_SAFE_SOURCE),
+                ({'kind': 'weak', 'rad': 2.0}, '2026-12-23', capped, cm.ROLL_SAFE_SOURCE),
+                ({'kind': 'free', 'rad': 2.5, 'note': 'servo limit'}, '2026-12-23', capped, cm.ROLL_SAFE_SOURCE),
+                (free_to_end, '2026-12-10', capped, cm.ROLL_SAFE_SOURCE)):
+            arm.lower, arm.upper = dict(arm.urdf_lower), dict(arm.urdf_upper)
+            newer = {'date': date, 'found': {'wrist_roll': {'high': high}}}
+            with mock.patch.object(sb, 'latest_range_map', return_value=(pathlib.Path('range-test.yaml'), newer)):
+                narrowed = arm._apply_range_map()
+            self.assertAlmostEqual(arm.upper['wrist_roll'], upper, msg=f'{high}, {date}')
+            self.assertEqual(narrowed.get('wrist_roll', (None, None, None))[2], source, f'{high}, {date}')
+
+    def test_c7c6_and_d7d6_of_2026_12_22_carry_the_pawn_turning_the_wrist_under_a_quarter_turn(self):
+        arm = self.arm
+        for move in self.LOOKS:
+            board, position, stopped = self.look(move)
+            plan = cm.plan_move(arm, board, self.pieces, position, move, rest())
+            (p,) = plan['steps']
+            rolls = [math.degrees(p[w][g]['wrist_roll']) for w in ('pick', 'place') for g in ('hover', 'pinch')]
+            self.assertTrue(all(cm.ROLL_SAFE_DEG[0] <= r <= cm.ROLL_SAFE_DEG[1] for r in rolls), (move, rolls))
+            turn = abs(p['place']['hover']['wrist_roll'] - p['pick']['hover']['wrist_roll'])
+            self.assertLessEqual(turn, cm.CARRY_TURN, (move, rolls))
+            self.assertAlmostEqual(p['place']['turn'], turn)
+
+    def test_with_the_wrist_free_the_place_is_still_chosen_by_how_far_the_wrist_turns(self):
+        # As the app planned them: the pick's line the other way at the place (more room for the
+        # jaws), the wrist turned half a turn to +191 and +184 deg, where it stopped at +171.
+        self.free_wrist()
+        arm = self.arm
+        for move in self.LOOKS:
+            board, position, stopped = self.look(move)
+            (a, b, letter), = cb.steps(position, move)[0]
+            occupied = {sq: v for sq, v in position.items() if sq != a}
+            sizes = cb.piece_sizes(self.pieces, letter)
+            rise = cm.carry_rise(board, self.pieces, occupied, board.centre_of(a), board.centre_of(b), sizes)
+            p = cm.plan_step(arm, board, self.pieces, occupied, a, b, letter, None, rise)
+            point = board.centre_of(b)
+            lines = [tuple(p['pick']['line'])] + [ln for ln in cm.lines_for(sizes) if list(ln) != p['pick']['line']]
+            by_room = cm.plan_grip_at(arm, board, point, board.up, sizes, cm.obstacles(board, self.pieces, occupied, b),
+                                      rise, held=True, lines=lines, table=(point, board.up))
+            self.assertAlmostEqual(math.degrees(by_room['hover']['wrist_roll']), stopped, delta=2, msg=move)
+            self.assertEqual([-v for v in by_room['line']], p['pick']['line'], move)
+            self.assertLessEqual(p['place']['turn'], cm.CARRY_TURN, move)
+
+
 # ------------------------------------------------------------ a move on the simulated bus
 
 class FakeRig:

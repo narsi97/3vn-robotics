@@ -302,6 +302,22 @@ KEEP_CLEAR_SAMPLES = 12
 LEG_SAMPLES = 40
 #: The closing lines tried at each square, diagonals first: (along files, along ranks).
 LINES = ((1, 1), (-1, 1), (-1, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (0, -1))
+#: A piece is carried with the wrist turned no more than this from how it was gripped, where a
+#: line at the place allows it. 2026-12-22 c7c6 (00:29) and d7d6 (11:31), from the chess app,
+#: picked the pawn closing along the file toward 8 and were to put it down closing toward 1,
+#: the same line the other way (more room for the jaws that way): the wrist turned 177-179 deg
+#: with the pawn in the jaw and stopped at +171 deg. c7c6 at 11:29, turning 79 deg, was done.
+CARRY_TURN = math.radians(90)
+#: deg: the wrist's roll in every plan, until the range test (make arm-range) measures it again.
+#: 2026-12-22 the real roll stopped at +171 and +172 deg carrying a pawn where the plans let it
+#: go to +247: the range test of 2026-12-10 found it free to +250, before the wrist camera and
+#: its cable were fitted (12-16). Every finished move had stayed within -81..+93 deg. A range
+#: map made since ROLL_MEASURED_SINCE whose run found where the roll ends going up is believed
+#: instead (Grips._apply_range_map).
+ROLL_SAFE_DEG = (-90.0, 160.0)
+ROLL_MEASURED_SINCE = '2026-12-16'
+ROLL_SAFE_SOURCE = ("the wrist camera's cable, it seems, where the roll stopped at +171 deg on "
+                    '2026-12-22; make arm-range measures it')
 #: The spot a captured piece goes to: on the table this far beyond the board's edge (m).
 CAPTURE_OUT = 0.045
 #: The board's edge: the squares, then a 1 inch border and a 0.2 inch inlay strip.
@@ -407,6 +423,37 @@ class Grips:
     with the piece's width, the jaws' opening, the gripper and its mount
     against the pieces nearby and the board, and the keep_clear rule.
     """
+
+    def _apply_range_map(self):
+        """
+        The range map's narrowing (so101_bus), and the wrist roll kept to ROLL_SAFE_DEG unless the
+        range map in use was made since ROLL_MEASURED_SINCE by a run that found where the roll
+        ends going up: held by its cable or a stop, or free to the end of its range. Not an end
+        kept from an older map, nor a sweep that went weak or met the servo's stored limit (the
+        range beyond untested). Returns what was narrowed.
+        """
+        narrowed = super()._apply_range_map()
+        _, record = bus.latest_range_map(self.profile, self.cal)
+        high = (((record or {}).get('found') or {}).get('wrist_roll') or {}).get('high')
+        if (high and 'carried_from' not in high and str(record.get('date', '')) >= ROLL_MEASURED_SINCE
+                and (high.get('kind') in ('cable', 'stop') or high.get('note') == 'end of range')):
+            return narrowed
+        n = 'wrist_roll'
+        lo = max(self.lower[n], math.radians(ROLL_SAFE_DEG[0]))
+        hi = min(self.upper[n], math.radians(ROLL_SAFE_DEG[1]))
+        if (lo, hi) != (self.lower[n], self.upper[n]):
+            self.lower[n], self.upper[n] = lo, hi
+            narrowed[n] = (lo, hi, ROLL_SAFE_SOURCE)
+        return narrowed
+
+    def _check_margin(self, q):
+        n, rad = 'wrist_roll', q.get('wrist_roll')
+        safe = (getattr(self, 'setup_limits', None) or {}).get(n, (None, None, None))[2] == ROLL_SAFE_SOURCE
+        if safe and rad is not None and not self.lower[n] <= rad <= self.upper[n]:
+            raise kin.Unreachable(f'the wrist would roll to {math.degrees(rad):+.0f} deg, past the '
+                                  f'{math.degrees(self.lower[n]):+.0f}..{math.degrees(self.upper[n]):+.0f} '
+                                  'deg it is kept to (ROLL_SAFE_DEG)')
+        return super()._check_margin(q)
 
     def _chess_setup(self):
         self.kc = keep_clear.KeepClear.from_profile(self.profile, root=ROOT)
@@ -647,6 +694,21 @@ class Grips:
                 best = cur
         return best
 
+    def solve_any_roll(self, target, seed, pointing):
+        """
+        solve_pinch with the wrist roll anywhere its URDF range allows: plan_grips only starts
+        from it, rolling the jaws round to each line within the range this setup allows
+        (roll_to). Kept to that range here, a solve that came out rolled past it (ROLL_SAFE_DEG)
+        lost every line at that lean, the ones well inside it too.
+        """
+        n = 'wrist_roll'
+        kept = self.lower[n], self.upper[n]
+        self.lower[n], self.upper[n] = self.urdf_lower[n], self.urdf_upper[n]
+        try:
+            return self.solve_pinch(target, seed, pointing)
+        finally:
+            self.lower[n], self.upper[n] = kept
+
     def plan_grips(self, target, directions, offset, rise, seed=None):
         """
         Joint angles putting the grip point (`offset`, tool frame) at
@@ -666,7 +728,7 @@ class Grips:
                 break
             pointing = self.pointing(target, tilt)
             try:
-                first = self.solve_pinch(target, seed, pointing)
+                first = self.solve_any_roll(target, seed, pointing)
             except kin.Unreachable as exc:
                 last = exc
                 continue
@@ -917,13 +979,15 @@ def lines_for(sizes):
 
 
 def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=None,
-                 seed=None, table=None, every=False):
+                 seed=None, table=None, every=False, roll_from=None):
     """
     The best grip at a point (on the board, or the capture spot) over the
     closing lines: the jaws' faces upright within FACE_LEAN, no part of
     the gripper within CLEAR_MIN of another piece or BOARD_CLEAR of the
-    board, the least lean, then the most room. Returns the plan with
-    'line', 'jaw' (open angle), 'clear_m', 'clear_of'; with `every`,
+    board; carried from a wrist roll `roll_from` (rad), one the wrist
+    turns no more than CARRY_TURN to, if any; then the least lean, the
+    most room. Returns the plan with 'line', 'jaw' (open angle),
+    'clear_m', 'clear_of', 'turn' (rad, from roll_from); with `every`,
     also 'options': every line that would do.
     """
     lines = [tuple(ln) for ln in (lines_for(sizes) if lines is None else lines)]
@@ -959,14 +1023,15 @@ def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=N
         bad = arm.too_close(gaps)
         room, what = min(((gap, w) for gap, w in gaps if w != 'the board'), default=(math.inf, 'nothing'))
         g.update(line=list(line), jaw=jaw_open, clear_m=room, clear_of=what, target=target,
-                 face_lean_deg=round(math.degrees(lean), 1))
+                 face_lean_deg=round(math.degrees(lean), 1),
+                 turn=0.0 if roll_from is None else float(abs(g['hover']['wrist_roll'] - roll_from)))
         if bad:
             problems.append(f'{line_name(line)}: the gripper {bad[0] * 1000:+.0f} mm from {bad[1]}')
             continue
         good.append(g)
     if not good:
         raise kin.Unreachable('; '.join(dict.fromkeys(problems[-3:])) or 'no closing line')
-    best = dict(min(good, key=lambda g: (g['tilt'], -min(g['clear_m'], 0.02))))
+    best = dict(min(good, key=lambda g: (g['turn'] > CARRY_TURN, g['tilt'], -min(g['clear_m'], 0.02), g['turn'])))
     if every:
         best['options'] = good
     return best
@@ -1028,7 +1093,7 @@ def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
     lines = [tuple(pick['line'])] + [ln for ln in lines_for(sizes) if list(ln) != pick['line']]
     try:
         place = plan_grip_at(arm, board, point, up, sizes, near_b, rise, held=True, lines=lines,
-                             table=(point, up))
+                             table=(point, up), roll_from=pick['hover']['wrist_roll'])
     except kin.Unreachable as exc:
         raise PlanError(f'cannot put the {name} down on {where}: {exc}') from exc
     return {'from': a, 'to': b, 'piece': letter, 'sizes': sizes, 'pick': pick, 'place': place,
@@ -1428,9 +1493,11 @@ def plan_steps(arm, board, pieces, position, moves, spot, tuck, here):
                 if rise >= tall:
                     raise PlanError(f'{exc} (lifting it as high as {rise * 1000:.0f} mm)') from exc
                 rise = min(tall, rise + RISE_STEP)
+        turn = math.degrees(p['place'].get('turn', 0.0))
         say(f'  {cb.NAMES[letter.lower()]} {a}: jaw {p["pick"]["tilt"]} deg from straight down, '
             f'closing {line_name(p["pick"]["line"])}; lifted {p["rise_mm"]} mm; {p["where"]}: jaw '
-            f'{p["place"]["tilt"]} deg; nothing nearer than {p["clear_m"] * 1000:.0f} mm on the way'
+            f'{p["place"]["tilt"]} deg' + (f', the wrist turned {turn:.0f} deg' if turn >= 10 else '')
+            + f'; nothing nearer than {p["clear_m"] * 1000:.0f} mm on the way'
             + ('' if last is None else f' (lower: {last})'))
         if b != cb.CAPTURED:
             occupied[b] = letter
@@ -3380,6 +3447,8 @@ def plan_record(plan):
              'to': 'off the board' if p['to'] == cb.CAPTURED else p['to'],
              'pick_tilt_deg': p['pick']['tilt'], 'place_tilt_deg': p['place']['tilt'],
              'line': line_name(p['pick']['line']),
+             'place_line': line_name(p['place']['line']),
+             'carry_turn_deg': round(math.degrees(p['place'].get('turn', 0.0)), 1),
              'clear_mm': round(p['pick']['clear_m'] * 1000, 1),
              'jaw_open_deg': round(math.degrees(p['pick']['jaw']), 1),
              'targets': {k: pp.rounded(v) for k, v in (
