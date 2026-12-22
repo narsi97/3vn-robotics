@@ -1557,8 +1557,28 @@ class AimLearned(unittest.TestCase):
                 self.assertLess(np.linalg.norm(pinch - guess['shift'][:2]) * 1000, 3.0, (which, trial.name))
                 # Over it, what the hover sees beyond what the aim expects: under what moves the grip.
                 seen = hover - guess['shift'][:2] + guess['expect'][:2]
-                keep = cm.PIECE_KEEP if which == 'pick' else cm.NEAR_KEEP
-                self.assertLess(np.linalg.norm(seen), keep + 0.0015, (which, trial.name))
+                keep = cm.PIECE_KEEP_AIMED if which == 'pick' else cm.NEAR_KEEP_AIMED
+                self.assertLess(np.linalg.norm(seen), keep, (which, trial.name))
+
+    def test_at_23_56_the_look_over_b5_moved_the_grip_4_mm_the_wrong_way_for_the_look_down(self):
+        # 2026-12-21 23:56, b7b5 aimed: over b5 the look saw the jaw 4.0 mm from where the aim
+        # expected it and moved the grip for it; down there the camera then saw it 5.2 mm from
+        # where pieces had landed centred. Not moved, 1.9: now under NEAR_KEEP_AIMED it is not.
+        path = cm.TRIALS / 'chess-2026-12-21_235648.yaml'
+        if not path.exists():
+            self.skipTest('the real trial of 23:56 is not in this checkout')
+        step = yaml.safe_load(path.read_text())['steps'][0]
+        aim = {k: np.array(v) for k, v in step['aim']['place'].items() if k.endswith('_mm')}
+        over = step['near_place']['tries'][0]['aim_off_mm']
+        self.assertAlmostEqual(over, np.linalg.norm(aim['hover_mm'] + aim['expect_mm'] - aim['aimed_mm']), delta=0.1)
+        self.assertLess(over, cm.NEAR_KEEP_AIMED * 1000)
+        self.assertGreater(over, cm.NEAR_KEEP * 1000)
+        moved = aim['hover_mm'] + aim['expect_mm']
+        down = step['down_place']['tries'][0]['aim_off_mm']
+        self.assertAlmostEqual(down, np.linalg.norm(aim['pinch_mm'] - moved + aim['down_expect_mm']), delta=0.2)
+        stayed = np.linalg.norm(aim['pinch_mm'] - aim['aimed_mm'] + aim['down_expect_mm'])
+        self.assertAlmostEqual(stayed, 1.9, delta=0.1)
+        self.assertGreater(down, 2.5 * stayed)
 
 
 class LookClickSquare(unittest.TestCase):
@@ -1789,6 +1809,62 @@ class LookFirst(unittest.TestCase):
             arm.use_grip(cm.grip_offset(sizes, held))
             really = (self.error @ np.append(arm.pinch_at(done[f'reached_{which}']), 1.0))[:3]
             self.assertLess(np.linalg.norm(really - arm.pinch_at(planned[which])) * 1000, 1.5, which)
+
+    def test_aimed_the_look_over_a_square_moves_the_grip_only_when_it_is_clearly_off(self):
+        # The arm 8 mm off as above; the first move's looks find it and aim the next. Then from
+        # the hover down the arm is further off, the look from high up none the wiser: over
+        # the pawn 2.5 mm, over e4 4 mm from where the aim expected. Each is left for the look
+        # down there, which moves the grip for it (2026-12-21 23:56: the look over b5 moved 4.0 mm
+        # for it, and down there the camera saw it 5.2 mm off, 1.9 had it not moved). Then,
+        # aimed by the first move alone, 4.5 mm over e2, no pawn's head to look at: down at a
+        # pick that look does not move the grip, so the look over it does; and 7.5 over e4.
+        arm, top, e3 = self.rig.arm, self.measured.centre[2], self.measured.centre_of('e3')
+        extra = {'pick': np.zeros(3), 'place': np.zeros(3)}
+
+        def error(q):
+            e, tool = np.eye(4), arm.tool_at(q)
+            e[:3, 3] = (-0.007, 0.004, 0.0)
+            if tool[2] - top < 0.1:                       # the hover is 55 mm up, the look 160
+                e[:3, 3] += extra['pick' if (tool - e3) @ self.measured.rank_axis < 0 else 'place']
+            return e
+        self.error = error
+        middle = self.pawn_at('e2', 0.0, 0.0)
+        sizes, fen = pieces()['pieces']['pawn'], '8/8/8/8/8/8/4P3/8 w - - 0 1'
+        self.move('e2e4', fen)
+
+        def really(done, which):
+            arm.use_grip(cm.grip_offset(sizes, which == 'place'))
+            q = done[f'reached_{which}']
+            return (error(q) @ np.append(arm.pinch_at(q), 1.0))[:3]
+        extra['pick'][:], extra['place'][:] = (0.0, -0.0025, 0.0), (0.0, -0.0045, 0.0)
+        heard = len(self.rig.said)
+        second = self.move('e2e4', fen)
+        said = '\n'.join(self.rig.said[heard:])
+        self.assertIn('left for the look down at it', said)
+        self.assertIn('left for the look down there', said)
+        done, planned = second['steps'][0], second['plan'][0]['targets']
+        over, down = done['near_pick']['piece'], done['down_pick']['piece']
+        self.assertTrue(cm.PIECE_KEEP * 1000 < over['aim_off_mm'] < cm.PIECE_KEEP_AIMED * 1000, over)
+        self.assertNotIn('moved_mm', over)
+        self.assertIn('moved_mm', down)
+        off = really(done, 'pick') - middle
+        self.assertLess(np.linalg.norm(off - self.truth.up * float(off @ self.truth.up)) * 1000, 1.0)
+        tries = done['near_place']['tries']
+        self.assertEqual(len(tries), 1, tries)                                       # looked, not moved
+        self.assertTrue(cm.NEAR_KEEP * 1000 < tries[0]['aim_off_mm'] < cm.NEAR_KEEP_AIMED * 1000, tries)
+        down = done['down_place']['tries']
+        self.assertEqual(len(down), 2, down)                                         # moved down there
+        self.assertLess(np.linalg.norm(really(done, 'place') - arm.pinch_at(planned['place'])) * 1000, 1.0)
+        sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].unlink()                          # aimed by the first alone
+        self.balls = ()
+        extra['pick'][:], extra['place'][:] = (0.0, -0.0045, 0.0), (0.0, -0.008, 0.0)
+        third = self.move('e2e4', fen)
+        done, planned = third['steps'][0], third['plan'][0]['targets']
+        for which, keep in (('pick', cm.NEAR_KEEP), ('place', cm.NEAR_KEEP_AIMED)):
+            tries = done[f'near_{which}']['tries']
+            self.assertGreater(tries[0]['aim_off_mm'], keep * 1000, (which, tries))
+            self.assertTrue(len(tries) == 2 or tries[0].get('slant'), (which, tries))   # moved over it
+            self.assertLess(np.linalg.norm(really(done, which) - arm.pinch_at(planned[which])) * 1000, 1.5, which)
 
     def test_down_where_it_lets_go_the_camera_puts_the_piece_on_the_square_where_the_look_over_it_could_not(self):
         # 2026-12-21: the close look over the square left the jaw 1.6-3.6 mm off; down there

@@ -175,6 +175,19 @@ NEAR_RMS = 0.003          # m: close by, the grid is warped less than from the l
 #: it by its tip and lost it on the way. Under NEAR_KEEP it does not move for it at all.
 NEAR_KEEP = 0.003         # m: a jaw no further off than this goes down as planned
 NEAR_TRIES = 1            # corrections at most; one more look after it, for the record
+#: Aimed (Aim), the look over the square checks the aim more than it fine-tunes it. 2026-12-21
+#: 21:42-23:56 on one board measure, b5: what the look over it saw less what the look down at
+#: it then needed wandered up to 4 mm from run to run, a different way each time, while the
+#: looks down needed the grip within 1.5 mm of where they did on average. At 23:56 the look
+#: over b5 moved the grip 4.0 mm for it, and down there the camera saw it 5.2 mm from where
+#: pieces had landed centred: 1.9 had it not moved (over b7 at 23:00 it moved 1.9 mm: 2.1 left
+#: down there, 2.0 had it not). So aimed, the look over the square moves the grip only when it
+#: is clearly off (the board slid, the aim not learned there yet), further than these from
+#: where the aim expected; the look down there moves it for the rest. Not at a pick by the
+#: board's corners (no round top to look at): down there that look does not move the grip, so
+#: over it NEAR_KEEP stays.
+NEAR_KEEP_AIMED = 0.005   # m: over where it lets go
+PIECE_KEEP_AIMED = 0.003  # m: over a pawn's head
 #: Pictures that disagree (the arm still settling, 2026-12-21 16:27: 1.6 mm apart) are
 #: taken again this many times before the look gives up.
 LOOK_AGAIN = 1
@@ -198,9 +211,9 @@ ASIDE_TURN = 0.1
 #: The piece to pick, not its square: a pawn's round head, found in the picture over the square
 #: (board_find.find_head) and down at it, between the jaws. The board's corners close by
 #: wandered 2-4 mm from look to look (2026-12-21 17:08, 17:36); the head was found in each of
-#: six pictures over b7. A grip moved by less than PIECE_KEEP is not moved; over the square by
-#: no more than PIECE_MAX, down at it (the jaws round it) only from PIECE_DOWN_KEEP to
-#: PIECE_DOWN_MAX, once each.
+#: six pictures over b7. A grip moved by less than PIECE_KEEP (aimed: PIECE_KEEP_AIMED) is not
+#: moved; over the square by no more than PIECE_MAX, down at it (the jaws round it) only from
+#: PIECE_DOWN_KEEP to PIECE_DOWN_MAX, once each.
 ROUND_TOPS = ('p',)          # pieces whose top is a ball: the pawn's head
 PIECE_KEEP = 0.0015
 PIECE_MAX = 0.016
@@ -2794,8 +2807,9 @@ class Aim:
     A new pick or place is aimed by the shifts near it, nearest and newest counting most, each
     turned with the arm (along its reach and round its pan axis). The look over it then expects
     what the hover sees to differ from where the grip goes down as before, and the look down at
-    it what the camera sees there to differ from where the pieces landed centred: each moves
-    only for the rest (a board slid, an aim not yet learned). Each difference is learned from
+    it what the camera sees there to differ from where the pieces landed centred. The look over
+    it moves the grip only for a rest clearly off (NEAR_KEEP_AIMED, PIECE_KEEP_AIMED: a board
+    slid, an aim not yet learned), the look down for the rest. Each difference is learned from
     the looks that saw both, so a few looks do not make one up.
     """
 
@@ -3001,15 +3015,18 @@ class NearLooks:
             f'{h:+.1f} toward h, {r8:+.1f} toward 8')
         needed = -gap
         aim = (p.get('aim') or {}).get('pick')
+        keep, most = (PIECE_KEEP, PIECE_MAX) if where == 'over' else (PIECE_DOWN_KEEP, PIECE_DOWN_MAX)
         if aim is not None:
             aim.setdefault('hover' if where == 'over' else 'pinch', aim['shift'] + needed)
             if where == 'over' and aim.get('expect') is not None:
-                # Aimed: the hover sees what the pinch will need less what it saw before.
+                # Aimed: the hover sees what the pinch will need less what it saw before; under
+                # PIECE_KEEP_AIMED the look down at the pawn moves the grip for it.
                 needed = needed + aim['expect']
                 off = float(np.linalg.norm(needed)) * 1000
+                keep = PIECE_KEEP_AIMED
                 seen['aim_off_mm'] = round(off, 1)
-                say(f'    {off:.1f} mm from where the aim expected it')
-        keep, most = (PIECE_KEEP, PIECE_MAX) if where == 'over' else (PIECE_DOWN_KEEP, PIECE_DOWN_MAX)
+                say(f'    {off:.1f} mm from where the aim expected it'
+                    + (f': under {keep * 1000:.0f}, left for the look down at it' if off < keep * 1000 else ''))
         if off < keep * 1000:
             return p, seen
         if off > most * 1000:
@@ -3082,13 +3099,18 @@ class NearLooks:
                           'picture': plain_path(path)})
             say(f'  over {square}, the camera close by ({found["how"]}): the jaw {off:.1f} mm off the '
                 f'square, {h:+.1f} toward h, {r:+.1f} toward 8')
+            keep = NEAR_KEEP
             if expect is not None:
-                # Aimed: the hover sees what the pinch will need less what it saw before.
+                # Aimed: the hover sees what the pinch will need less what it saw before. Where it
+                # lets go, under NEAR_KEEP_AIMED the look down there moves the grip for it.
                 needed = needed + expect
                 off = float(np.linalg.norm(needed)) * 1000
+                keep = NEAR_KEEP_AIMED if which == 'place' else NEAR_KEEP
                 tries[-1]['aim_off_mm'] = round(off, 1)
-                say(f'    {off:.1f} mm from where the aim expected it')
-            if off < NEAR_KEEP * 1000 or attempt == NEAR_TRIES:
+                say(f'    {off:.1f} mm from where the aim expected it'
+                    + (f': under {keep * 1000:.0f}, left for the look down there'
+                       if which == 'place' and off < keep * 1000 else ''))
+            if off < keep * 1000 or attempt == NEAR_TRIES:
                 break
             new = dict(p)
             try:
