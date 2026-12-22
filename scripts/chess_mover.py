@@ -2002,8 +2002,9 @@ def capture_shots(wc, args, count, prompt, folder=None, prefix='shot'):
     servos = bus.Bus(args.port or bus.find_port())
     on = [n for n, t in servos.torque_state().items() if t]
     if on:
-        raise RuntimeError(f'torque is on for {", ".join(on)}. This never moves the arm: release '
-                           'it first (make pick-place-terminal CMD=release).')
+        raise RuntimeError(f'torque is on for {", ".join(on)}: the arm is holding itself (after a move, at '
+                           'its upright rest). This never moves the arm: let it down first, make chess-rest, '
+                           'then run this again holding it.')
     if args.camera is None:
         try:
             number, args.cameras_tried = wrist_camera_number(servos, warm, model)
