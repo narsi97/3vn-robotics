@@ -519,7 +519,11 @@ function recordDetail(t) {
       el('h4', {}, t.replanned ? 'The plan (made again from the look)' : 'The plan'),
       t.plan.length ? el('ul', {}, t.plan.map((p) => el('li', {},
         `${p.piece} ${p.from} → ${p.to}: jaw ${p.pick_tilt_deg}° from straight down, closing ${p.line}; `
-        + `nothing nearer than ${p.clear_mm === null ? 'any piece' : `${p.clear_mm} mm`}`))) : el('p', { class: 'muted' }, 'no plan kept'),
+        + `nothing nearer than ${p.clear_mm === null ? 'any piece' : `${p.clear_mm} mm`}`
+        + (p.place_line && p.place_line !== p.line ? `; put down closing ${p.place_line}` : '')
+        + (p.carry_turn_deg === null || p.carry_turn_deg === undefined ? ''
+          : `; the wrist turns ${Math.round(p.carry_turn_deg)}° while carrying it`
+            + (p.carry_turn_deg > 90 ? ' (more than the 90° the mover now allows)' : ''))))) : el('p', { class: 'muted' }, 'no plan kept'),
       t.steps.length ? el('h4', {}, 'What happened') : null,
       t.steps.length ? el('ul', {}, t.steps.map((s) => el('li', {},
         `${s.piece} ${s.from} → ${s.to}: the jaw stopped at ${s.jaw_closed_deg ?? '?'}° (the piece's width says ${s.jaw_expected_deg ?? '?'}°)`

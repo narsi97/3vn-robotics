@@ -19,6 +19,21 @@ def finite(value):
     return value if isinstance(value, (int, float)) and math.isfinite(value) else None
 
 
+def carry_turn(step):
+    """
+    How far the wrist turns carrying the piece, deg: the mover's own figure, or, in a record
+    from before it kept one (2026-12-22), from the wrist's roll over the two squares.
+    """
+    if isinstance(step.get('carry_turn_deg'), (int, float)):
+        return step['carry_turn_deg']
+    targets = step.get('targets') or {}
+    try:
+        a, b = targets['over_from']['wrist_roll'], targets['over_to']['wrist_roll']
+        return round(abs(math.degrees(b - a)), 1)
+    except (KeyError, TypeError):
+        return None
+
+
 def one(paths, path):
     r = read_yaml(path)
     if r is None:
@@ -37,7 +52,8 @@ def one(paths, path):
         'cycle_s': r.get('cycle_s'), 'stopped_after_s': r.get('stopped_after_s'),
         'plan': [{'piece': p.get('piece'), 'from': p.get('from'), 'to': p.get('to'),
                   'pick_tilt_deg': p.get('pick_tilt_deg'), 'place_tilt_deg': p.get('place_tilt_deg'),
-                  'line': p.get('line'), 'clear_mm': finite(p.get('clear_mm')),
+                  'line': p.get('line'), 'place_line': p.get('place_line'),
+                  'carry_turn_deg': carry_turn(p), 'clear_mm': finite(p.get('clear_mm')),
                   'jaw_open_deg': p.get('jaw_open_deg')} for p in plan],
         'replanned': 'plan_after_look' in r,
         'steps': [{'piece': s.get('piece'), 'from': s.get('from'), 'to': s.get('to'),

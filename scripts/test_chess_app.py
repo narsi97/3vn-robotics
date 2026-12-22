@@ -463,6 +463,20 @@ class SetupSteps(unittest.TestCase):
         self.assertIn('the pawn on b7 was not where', out['trials'][1]['outcome_words'])
         self.assertTrue(out['trials'][0]['planned_only'])
 
+    def test_the_wrists_turn_on_the_carry_from_the_mover_or_from_its_rolls(self):
+        # The mover keeps carry_turn_deg since 2026-12-22; c7c6 at 00:29 (14 -> 191 deg) came before.
+        new = {'piece': 'pawn', 'from': 'd7', 'to': 'd6', 'line': 'along the file toward 8',
+               'place_line': 'along the rank toward h', 'carry_turn_deg': 45.2}
+        old = {'piece': 'pawn', 'from': 'c7', 'to': 'c6', 'line': 'along the file toward 8',
+               'targets': {'over_from': {'wrist_roll': 0.2418}, 'over_to': {'wrist_roll': 3.3334}}}
+        self.assertEqual(records.carry_turn(new), 45.2)
+        self.assertEqual(records.carry_turn(old), 177.1)
+        self.assertIsNone(records.carry_turn({'piece': 'pawn'}))
+        (self.data / 'trials' / 'chess-2026-12-22_002940.yaml').write_text(yaml.safe_dump(
+            {'move': 'c7c6', 'outcome': 'done', 'plan_after_look': [old], 'plan': [new]}))
+        step = records.listing(self.paths)['trials'][0]['plan'][0]
+        self.assertEqual((step['carry_turn_deg'], step['place_line']), (177.1, None), 'the plan after the look')
+
 
 # ------------------------------------------------------------------ the server
 
