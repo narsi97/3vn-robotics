@@ -1208,10 +1208,22 @@ def furthest_mm(a, b):
     return max(float(np.linalg.norm(a.centre_of(n) - b.centre_of(n))) for n in cb.all_squares()) * 1000
 
 
+#: The wrist camera opened now and then gives no first picture (2026-12-21 16:26, 18:12: the
+#: next run's opened fine): it is opened again after a pause, this many times more.
+CAMERA_AGAIN, CAMERA_PAUSE_S = 2, 1.5
+
+
 def open_look_camera(camera, model):
     import camera_host  # noqa: PLC0415
-    return camera_host.open_camera(camera_host.camera_source(camera), model.width, model.height,
-                                   autofocus=False)
+    for again in range(CAMERA_AGAIN + 1):
+        try:
+            return camera_host.open_camera(camera_host.camera_source(camera), model.width, model.height,
+                                           autofocus=False)
+        except RuntimeError as exc:
+            if 'gave no picture' not in str(exc) or again == CAMERA_AGAIN:
+                raise
+            say(f'  {exc}: opening it again')
+            time.sleep(CAMERA_PAUSE_S)
 
 
 class WristCamera:

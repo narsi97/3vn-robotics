@@ -735,6 +735,40 @@ class FakeRig:
         return ''
 
 
+class CameraOpen(unittest.TestCase):
+
+    def test_a_camera_that_gives_no_first_picture_is_opened_again(self):
+        import camera_host
+        tries = []
+
+        def open_camera(source, width, height, autofocus):
+            tries.append(source)
+            if len(tries) < 3:
+                raise RuntimeError(f'camera {source} opened but gave no picture')
+            return 'the camera'
+        model = types.SimpleNamespace(width=640, height=480)
+        said = quiet(self)
+        with mock.patch.object(camera_host, 'open_camera', open_camera), \
+                mock.patch.object(cm.time, 'sleep', lambda _s: None):
+            self.assertEqual(cm.open_look_camera('0', model), 'the camera')
+        self.assertEqual(len(tries), 3)
+        self.assertEqual(sum('opening it again' in s for s in said), 2)
+
+    def test_a_camera_that_does_not_open_is_not_tried_again(self):
+        import camera_host
+        tries = []
+
+        def open_camera(source, width, height, autofocus):
+            tries.append(source)
+            raise RuntimeError(f'camera {source} did not open')
+        model = types.SimpleNamespace(width=640, height=480)
+        quiet(self)
+        with mock.patch.object(camera_host, 'open_camera', open_camera):
+            with self.assertRaises(RuntimeError):
+                cm.open_look_camera('0', model)
+        self.assertEqual(len(tries), 1)
+
+
 class BallTops(unittest.TestCase):
 
     def test_a_pawn_held_by_its_head_is_held_at_the_head_s_middle_not_below_it(self):
