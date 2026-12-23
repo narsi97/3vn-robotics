@@ -63,7 +63,7 @@ jobs:
             -e GALLIUM_DRIVER=llvmpipe \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
             -v "$PWD/src:/ws/src" \
-            -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
+            -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
             -w /ws \
             threevn-robotics-ci:local \
             bash -lc '
@@ -93,7 +93,7 @@ jobs:
             -e THREEVN_PROFILE=so101_follower \
             -v "$PWD/src:/ws/src" \
             -v "$PWD/vendor:/ws/vendor:ro" \
-            -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
+            -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
             -w /ws \
             threevn-robotics-ci:local \
             bash -lc '
@@ -122,7 +122,7 @@ jobs:
             -e THREEVN_GIT_BRANCH \
             -e THREEVN_TARGET=gz \
             -v "$PWD/src:/ws/src" \
-            -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
+            -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
             -v "$PWD/artifacts:/out" \
             -w /ws \
             threevn-robotics-ci:local \
@@ -164,7 +164,7 @@ jobs:
           docker run --rm \
             -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
             -v "$PWD/src:/ws/src" \
-            -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
+            -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
             -w /ws \
             threevn-robotics-ci:local \
             bash -lc '

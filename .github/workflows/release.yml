@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           software="$(tr -d '[:space:]' < VERSION)"
 
-          ctrl=firmware/esp32/include/controller.hpp
+          ctrl=arm/firmware/esp32/include/controller.hpp
           fw_major=$(grep -oP 'kFirmwareMajor\s*=\s*\K\d+' "$ctrl")
           fw_minor=$(grep -oP 'kFirmwareMinor\s*=\s*\K\d+' "$ctrl")
           fw_patch=$(grep -oP 'kFirmwarePatch\s*=\s*\K\d+' "$ctrl")

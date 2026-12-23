@@ -96,7 +96,7 @@ jobs:
       - name: Validate and render the course
         run: |
           pip install --quiet pyyaml==6.0.2 markdown==3.7
-          python3 scripts/build_site.py --root . --out /tmp/site --clean
+          python3 course/builder/build_site.py --root . --out /tmp/site --clean
 
   build-and-test:
     name: build + test (${{ matrix.arch }})
@@ -148,13 +148,13 @@ jobs:
 
       - name: Build the workspace
         run: |
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
             threevn-robotics-ci:local \
             bash -lc 'colcon build --symlink-install --event-handlers console_direct+'
 
       - name: Test (lint + unit, no simulator)
         run: |
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
             threevn-robotics-ci:local \
             bash -lc '
               colcon build --symlink-install > /dev/null &&
@@ -167,7 +167,7 @@ jobs:
         # artifact rather than only as a unit test: a description destined
         # for real hardware must contain no simulator reference at all.
         run: |
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
             threevn-robotics-ci:local \
             bash -lc '
               colcon build --symlink-install > /dev/null
@@ -187,7 +187,7 @@ jobs:
 
       - name: Cross-check every profile with the C++ URDF parser
         run: |
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -v "$PWD/scripts:/ws/scripts:ro" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -v "$PWD/scripts:/ws/scripts:ro" -w /ws \
             threevn-robotics-ci:local \
             bash -lc 'colcon build --symlink-install > /dev/null && source install/setup.bash && bash scripts/check_description.sh'
 
@@ -195,7 +195,7 @@ jobs:
         if: matrix.arch == 'amd64'
         run: |
           mkdir -p artifacts
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -v "$PWD/scripts:/ws/scripts:ro" -v "$PWD/artifacts:/out" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -v "$PWD/scripts:/ws/scripts:ro" -v "$PWD/artifacts:/out" -w /ws \
             threevn-robotics-ci:local \
             bash -lc '
               colcon build --symlink-install > /dev/null
