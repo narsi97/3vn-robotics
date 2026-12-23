@@ -117,7 +117,7 @@ def test_firmware_and_protocol_versions_are_separate_on_purpose(root):
     would hide that, which is the situation the version block is meant
     to expose.
     """
-    controller = (root / 'firmware/esp32/include/controller.hpp').read_text()
+    controller = (root / 'arm/firmware/esp32/include/controller.hpp').read_text()
     assert re.search(r'kFirmwareMajor\s*=\s*\d+', controller)
     assert re.search(r'kFirmwareMinor\s*=\s*\d+', controller)
 

@@ -52,14 +52,15 @@ if(BUILD_TESTING)
 
   # The ESP32 firmware's safety logic, compiled natively.
   #
-  # The include path reaches into firmware/esp32/include. That dependency
+  # The include path reaches into arm/firmware/esp32/include, the arm
+  # component's (docs/decisions/0007-components.md). That dependency
   # is test-only and deliberate: this is where the repository runs C++
   # tests, and the alternative is testing an e-stop by flashing it and
   # trying it on a powered arm.
   # The firmware tree sits beside the ROS workspace, not inside it, so
   # locate it rather than assuming a relative depth.
   get_filename_component(_ws_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
-  set(_firmware_include "${_ws_root}/firmware/esp32/include")
+  set(_firmware_include "${_ws_root}/arm/firmware/esp32/include")
 
   if(EXISTS "${_firmware_include}/controller.hpp")
     ament_add_gmock(test_firmware_logic test/test_firmware_logic.cpp)
