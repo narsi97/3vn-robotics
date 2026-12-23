@@ -45,13 +45,14 @@ robot:
   status: >-
     It runs in simulation as a robot profile, under our own controllers:
     `make sim`. A physical SO-101 has been on the bench since
-    2026-12-08: all six servos answer, most of its zeros and its joint
+    2026-12-08: all six servos answer, its zeros and most of its joint
     ranges are measured (`datasets/calibration/`), and it has moved
     under the course's own Python bus code from a Mac
-    (`make pick-place`, `make arm-range`). The ROS 2 Feetech interface
-    has so far run only against a simulated servo bus
-    (`make fake-bus`); driving the real arm through it is next. Lessons
-    whose code has not yet run on the arm are marked planned.
+    (`make arm-range`, `make chess-move`). Since 2026-12-12 it has also
+    moved through the ROS 2 Feetech interface (`make robot`,
+    `make same-move BACKEND=real`; the recordings are in
+    `datasets/same_move/`). A lesson marked planned says what it is
+    waiting for.
   teaches:
     - Bus servos that report position, load and temperature, so a stalled joint is detectable
     - Integrating a third-party servo protocol, tested against a simulated bus before hardware arrives
