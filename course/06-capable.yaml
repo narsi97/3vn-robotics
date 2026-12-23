@@ -1255,7 +1255,7 @@ lessons:
         expect: LeRobot 0.7.1 in `.venv-policy`, Python 3.12.
       - do: Run the script's tests, which need no arm. They drive a simulated bus packet by packet, and check that recording never moves the arm, that watching sends nothing, and that a run keeps the speed cap, the limits and the floor.
         run: make policy-test
-        expect: '`OK`, with one test skipped: `POLICY_SMOKE=1` also runs LeRobot itself.'
+        expect: '`OK`, with two tests skipped: `POLICY_SMOKE=1` also runs LeRobot itself.'
       - do: Read the arm and the limits the model will be held to. Read-only.
         run: make policy CMD=check
         expect: Six servos, the supply and temperatures, then each joint's limits and where each comes from; `shoulder_pan` narrowed by the clamp's stops.
