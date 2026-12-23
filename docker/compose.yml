@@ -24,7 +24,7 @@ services:
       # 8083/8085/8087/8100/8102/8104 belong to the other 3VN products.
       - "127.0.0.1:8106:8080"          # noVNC
       - "127.0.0.1:8107:8107"          # dashboard
-      # The real camera's frames, pushed in by scripts/camera_host.py on
+      # The real camera's frames, pushed in by vision/camera_host.py on
       # the host to camera_bridge here. Loopback only: a webcam is not
       # something to put on the network (stage 5, who-can-reach-it).
       - "127.0.0.1:6570:6570"
@@ -60,7 +60,12 @@ services:
       GALLIUM_DRIVER: llvmpipe
     volumes:
       - ../src:/ws/src
+      # What runs in here against the stack: the live-stack checks, the
+      # description checks, and the camera mount (vision/camera_mount.py).
+      # The host tools' other components are not mounted: they run on
+      # the host (docs/decisions/0007-components.md).
       - ../scripts:/ws/scripts:ro
+      - ../vision:/ws/vision:ro
       # Parametric CAD. NOT read-only: the exporter writes
       # generated STL and STEP into cad/out/, which is gitignored
       # and wanted on the host so the files can be sliced.
@@ -73,12 +78,12 @@ services:
       # would be invisible from the host, and a dataset nobody can look
       # at or copy is not much of a dataset. Gitignored.
       - ../datasets:/ws/datasets
-      # The ESP32 firmware lives at the repository root, outside the ROS
+      # The ESP32 firmware lives in the arm's folder, outside the ROS
       # workspace, because it is not a ROS package. It is mounted anyway
       # so its safety logic can be compiled and tested natively - the
       # alternative is testing an e-stop by flashing it onto a powered
       # arm. Read-only: nothing in the workspace should write to it.
-      - ../firmware:/ws/firmware:ro
+      - ../arm/firmware:/ws/arm/firmware:ro
       # The single source of the software version. Mounted so
       # test_version_consistency.py can compare the manifests against it
       # -- without this the test silently SKIPS, which is the one

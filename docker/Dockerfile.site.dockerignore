@@ -8,25 +8,24 @@
 # rather than relaxing the dev image's.
 *
 !docs
+# The lessons, and in course/builder/ the site builder: its scripts, the
+# lesson pictures, and every colour on the site (3vn-design's tokens,
+# vendored).
 !course
 !VERSION
-!scripts/build_site.py
 # The nginx server and its security headers.
 !docker/nginx
-# The lab: its builder, its script, the fetches for the meshes and
-# three.js it draws with, and the two files it reads the robot from.
-!scripts/build_lab.py
-!scripts/build_assembly.py
-!scripts/build_flow.py
-!scripts/lab
-# The lesson pictures, and the files the pipeline and layers kinds read.
-!scripts/build_show.py
-!scripts/show_*.py
-!scripts/show
+# The lab: its builders, its scripts, and the fetch for the three.js it
+# draws with.
+!lab/build_lab.py
+!lab/build_flow.py
+!lab/*.js
+!lab/fetch_lab.sh
+# The files the pipeline and layers pictures read.
 !.github/workflows
 !docker/Dockerfile
+# The fetch for the SO-101's meshes, which the lab draws.
 !scripts/fetch_so101.sh
-!scripts/fetch_lab.sh
 # The source tree: the lab reads the robot's profile and the teleop's jog
 # steps from it, and the Code view extracts snippets from anywhere in it
 # (course/traces.yaml names them).
@@ -36,8 +35,6 @@
 !LICENSE
 # Lessons name Make targets; the build checks each one exists.
 !Makefile
-# Every colour on the site: 3vn-design's tokens, vendored.
-!scripts/vendor
 # The robot apps' trial records, which the front page and Robot apps
 # count (chess-*.yaml). .gitkeep keeps datasets/ there before any are.
 !datasets/.gitkeep
