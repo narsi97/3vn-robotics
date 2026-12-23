@@ -395,24 +395,50 @@ def plain_outcome(outcome):
     return plain(outcome) or outcome.removeprefix('stopped: ')
 
 
+#: What the mover says once it has switched the motors on: stopped after that, the arm holds.
+HOLDS = re.compile(r'torque on, holding|Left holding, torque ON|still holding')
+
+
+def without_ctrl_c(lines):
+    """
+    The output less every traceback that ends in KeyboardInterrupt: what Stop (Ctrl-C) leaves in
+    a run that does not catch it, such as the reach map. It says where the run was, not what went
+    wrong. A traceback of anything else stays, whether it came before the Stop or after.
+    """
+    kept, start = [], None
+    for line in lines:
+        kept.append(line)
+        if line.startswith('Traceback (most recent call last)'):
+            start = len(kept) - 1
+        elif start is not None and line.strip() and not line[0].isspace():      # its last line: the error
+            if line.startswith('KeyboardInterrupt'):
+                del kept[start:]
+            start = None
+    return kept
+
+
 def explain(lines, returncode=0, stopped=False):
     """
     What a run's output says went wrong, in words, or None when it ended well. The last
-    failure in it wins (the mover repeats an error as it stops).
+    failure in it wins (the mover repeats an error as it stops). That you stopped it
+    ('Stopped: ...') is said only when nothing had failed.
     """
-    text = '\n'.join(lines or [])
+    lines = lines or []
+    kept = without_ctrl_c(lines)
+    text = '\n'.join(kept)
     if returncode == 0 and 'STOPPED' not in text and 'Traceback' not in text:
         return None
     found = None
-    for line in lines or []:
-        words = plain(line)
-        if words:
-            found = words
-    if found is None and 'Traceback' in text:
-        found = plain('Traceback (most recent call last)')
-    if found is None and stopped:
-        found = 'Stopped: you pressed Stop. The arm held where it was.'
+    by_you = stopped or len(kept) < len(lines)
+    for line in kept:
+        fault = re.match(r'\s*STOPPED: (.+)', line)
+        found = plain(line) or (fault and fault.group(1)) or found
+        by_you = by_you or line.strip() == 'stopped'            # the mover's word for Ctrl-C or a no
+    if found is None and by_you:
+        found = 'Stopped: you pressed Stop' + ('.' if stopped else ' or answered no.')
+        if HOLDS.search(text):
+            found += ' The arm held where it was.'
     if found is None:
-        tail = [ln.strip() for ln in (lines or []) if ln.strip()][-1:]
+        tail = [ln.strip() for ln in kept if ln.strip()][-1:]
         found = 'It did not finish' + (f': {tail[0]}' if tail else '.')
     return found

@@ -71,7 +71,8 @@ main { max-width: 1380px; margin: 0 auto; padding: 20px 20px 40px; display: grid
 /* -- setup */
 .setup { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: start; }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.step { display: flex; gap: 10px; padding: 10px 12px; background: var(--3vn-surface); border: 1px solid var(--3vn-border); border-radius: var(--3vn-radius-md); cursor: pointer; }
+.steps li { display: grid; }
+.step { display: flex; gap: 10px; padding: 10px 12px; text-align: left; font-weight: 400; color: var(--3vn-text); background: var(--3vn-surface); border: 1px solid var(--3vn-border); border-radius: var(--3vn-radius-md); }
 .step:hover { border-color: var(--3vn-accent); }
 .step.current { border-color: var(--3vn-accent); background: var(--3vn-accent-bg); }
 .step .num { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; background: var(--3vn-muted); color: var(--3vn-subtitle); }

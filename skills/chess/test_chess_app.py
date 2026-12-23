@@ -17,6 +17,9 @@ The chess app (skills/chess/app/), offline: no arm, no camera.
 * the setup's steps from the records, and what a failure says, in words;
 * the server: only this computer and the app's own page may press its
   buttons; the camera check; the pieces file checked before it is saved;
+  play waits for the board and its reach map;
+* the page: its own script (app.js), run in node on just enough of a
+  browser, on the app's own state (left out where there is no node);
 * on the fakes (skills/chess/app/fake_mover.py, test_chess.py's FakeRig
   and FakeCamera, the real chess_mover run as the page runs it): the board
   measured from hand-held shots, the arm's first look, then a turn: your
@@ -62,6 +65,7 @@ import setup_flow as sf  # noqa: E402
 
 QUICK = bool(os.environ.get('QUICK'))
 PYTHON = sys.executable
+NODE = shutil.which('node')
 
 
 def perft(position, depth):
@@ -77,6 +81,27 @@ def scratch_world(test):
     test.addCleanup(shutil.rmtree, folder, True)
     fake_mover.make_world(folder)
     return folder
+
+
+def board_record(data, stamp, latest=False, **extra):
+    """A board as `chess_mover board` records it, in brief; `latest`: the one in use."""
+    record = {'white_sits': 'far', 'camera': '0', 'board': {'centre_mm': [289, -12, 25]},
+              'fit': {'apart_mm': [0.5, 0.6], 'colours': {'a1_dark': True}}, 'mean_known_to_mm': 0.4,
+              'tilt_deg': 1.2, 'shots': [{'image': 'datasets/chess/board-x/shot-0.png'}], **extra}
+    path = data / f'calibration/chess-board-{stamp}.yaml'
+    path.write_text(yaml.safe_dump(record))
+    if latest:
+        (data / 'calibration/chess-board-latest.txt').write_text(path.name)
+    return path
+
+
+def reach_record(paths, board, refused=(), stamp='2027-01-01_000000'):
+    """The reach map in use, as `chess_mover reach` records it, in brief (newer than the piece sizes)."""
+    path = paths.records / f'chess-reach-{stamp}.yaml'
+    path.write_text(yaml.safe_dump({'board': paths.plain(board), 'refused': list(refused),
+                                    'capture_spot_mm': [229.0, -185.6, 6.0]}))
+    (paths.records / 'chess-reach-latest.txt').write_text(path.name)
+    return path
 
 
 # ------------------------------------------------------------------ the rules
@@ -492,6 +517,33 @@ class FailureWords(unittest.TestCase):
         last = sf.explain(['  something odd'], 1)
         self.assertIn('something odd', last)
 
+    def test_a_stop_is_said_as_a_stop_and_hides_no_fault_that_came_first(self):
+        # What Ctrl-C leaves in a run that does not catch it (the reach map, 2026-12-22): the page called it an
+        # error. The line of spaces is a blank line of the source.
+        ctrl_c = ['Traceback (most recent call last):', '  File "chess_mover.py", line 2498, in cmd_reach',
+                  '    result[name] = reach_square(planner, board, pieces, name)', '    ', 'KeyboardInterrupt']
+        crash = ['Traceback (most recent call last):', '  File "x"', 'KeyError: 3']
+        during = ['', 'During handling of the above exception, another exception occurred:', '']
+        missed = '  STOPPED: missed the pawn on e7: nothing in the jaw'
+        held = ['  torque on, holding', '', '  stopped', '  Left holding, torque ON.']
+        by_stop = 'Stopped: you pressed Stop.'
+        for why, out, code, stopped, words in (
+                ('the reach map', ['  8 of 64 squares', *ctrl_c], -2, True, by_stop),
+                ('before it wrote anything', [], -2, True, by_stop),
+                ('a move', held, 1, True, by_stop + ' The arm held where it was.'),
+                ('Not now, asked to switch torque on', ['', '  stopped'], 1, False,
+                 'Stopped: you pressed Stop or answered no.'),
+                ('Ctrl-C in the Terminal', ctrl_c, -2, False, 'Stopped: you pressed Stop or answered no.'),
+                ('it ended well all the same', ['  wrote x', 'Exception ignored in: <x>', *ctrl_c], 0, True, None)):
+            self.assertEqual(sf.explain(out, code, stopped), words, why)
+        for why, out, words in (
+                ('a miss, then Stop', [missed, *ctrl_c], 'the pawn on e7 was not where'),
+                ('a fault with no plain words, then Stop at the question it asks',
+                 ['  STOPPED: the lens is fogged', '  Left holding, torque ON.'], 'the lens is fogged'),
+                ('a crash Stop came on top of', [*crash, *during, *ctrl_c], 'stopped with an error'),
+                ('a crash as it stopped', [*ctrl_c, *during, *crash], 'stopped with an error')):
+            self.assertIn(words, sf.explain(out, 1, True), why)
+
 
 # ------------------------------------------------------------------ the setup's steps from the records
 
@@ -506,12 +558,7 @@ class SetupSteps(unittest.TestCase):
         self.paths = sf.Paths(ROOT, self.data)
 
     def board(self, stamp, **extra):
-        record = {'white_sits': 'far', 'camera': '0', 'board': {'centre_mm': [289, -12, 25]},
-                  'fit': {'apart_mm': [0.5, 0.6], 'colours': {'a1_dark': True}}, 'mean_known_to_mm': 0.4,
-                  'tilt_deg': 1.2, 'shots': [{'image': 'datasets/chess/board-x/shot-0.png'}], **extra}
-        path = self.data / f'calibration/chess-board-{stamp}.yaml'
-        path.write_text(yaml.safe_dump(record))
-        return path
+        return board_record(self.data, stamp, **extra)
 
     def test_nothing_measured_yet_says_what_to_do(self):
         step = sf.board_step(self.paths)
@@ -734,14 +781,55 @@ class Server(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('grip_width_mm: 8', self.app.paths.pieces.read_text())
 
+    def test_play_asks_for_the_board_and_its_reach_map_before_your_move(self):
+        # 2026-12-22: with no reach map your move was taken, and the arm's first move then ended in an error.
+        self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
+        self.app.new_game()
+        paths = self.app.paths
+
+        def asks(step, words):
+            needs = json.loads(self.call('/api/state')[1])['game']['needs']
+            self.assertEqual(needs['step'], step)
+            self.assertIn(words, needs['words'])
+            status, body = self.call('/api/game/move', {'move': 'e2e4'})
+            self.assertEqual((status, json.loads(body)['error']), (400, needs['words']))
+            self.assertEqual(self.app.game.moves, [], 'your move is not taken yet')
+        asks('board', 'has not been measured')
+        old = board_record(paths.data, '2026-12-21_150000', latest=True)
+        asks('reach', 'no reach map yet')
+        reach_record(paths, old, ['a1', 'h1'])
+        self.assertIsNone(self.app.game_state()['needs'])
+        self.assertEqual(self.app.game_state()['refused'], ['a1', 'h1'])
+        # The board measured again, as after it was moved: the old map's squares are not this one's.
+        board = board_record(paths.data, '2026-12-21_160000', latest=True)
+        asks('reach', 'measured again since')
+        self.assertEqual(self.app.game_state()['refused'], [])
+        # The arm to move first: nothing started for it either, then its move is chosen by the new map.
+        self.app.new_game({'arm_side': 'w'})
+        status, body = self.call('/api/game/arm/go', {})
+        self.assertEqual(status, 400)
+        self.assertIn('measured again since', json.loads(body)['error'])
+        self.assertIsNone(self.app.runner.job, 'nothing started')
+        reach_record(paths, board, [f + r for f in 'abcdefgh' for r in '1234' if f + r not in ('e2', 'e4')])
+        for waiting, how, held, then, why in (
+                ('a2a3', 'at random', None, 'e2e4', 'the one pawn move in reach'),
+                ('e2e4', 'at random', None, 'e2e4', 'in reach: it stays'),
+                ('a2a3', 'chosen by you', None, 'a2a3', 'yours stays yours'),
+                ('a2a3', 'at random', {'piece': 'pawn', 'from': 'a2', 'to': 'a3'}, 'a2a3', 'its pawn is in the jaw')):
+            self.app.pending, self.app.held = {'uci': waiting, 'how': how}, held
+            self.app._reach_ended(mock.Mock(returncode=0))
+            self.assertEqual(self.app.pending['uci'], then, why)
+
     def test_your_move_is_checked_and_the_arms_is_chosen_from_what_it_can_make(self):
+        reach_record(self.app.paths, board_record(self.app.paths.data, '2026-12-21_150000', latest=True))
         self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
         self.app.new_game()
         status, body = self.call('/api/game/move', {'move': 'e2e5'})
         self.assertEqual(status, 400)
         self.assertIn('not a legal move', json.loads(body)['error'])
-        state = self.app.human_move('e2e4')     # the board not measured: the arm's move cannot start
-        self.assertIn('Measure the board', self.app.last['problem'])
+        with mock.patch.object(self.app, 'start', side_effect=RuntimeError('Letting the arm down is still running')):
+            state = self.app.human_move('e2e4')     # yours stands, though the arm's cannot start
+        self.assertIn('still running', self.app.last['problem'])
         pending = self.app.pending
         self.assertIsNotNone(pending['uci'])
         piece = self.app.game.position.board[chess.index_of(pending['uci'][:2])]
@@ -749,10 +837,15 @@ class Server(unittest.TestCase):
         self.assertTrue(state['arm_turn'])
         self.assertEqual(state['moves'][0]['san'], 'e4')
 
+    def your_move(self, move):
+        """Your move made and the arm's turn come, its move not started (no board is measured here)."""
+        self.app.game.push(move, 'you')
+        self.app.choose_arm_move()
+
     def test_you_can_choose_the_arms_move_and_one_it_cannot_make_is_yours_by_hand(self):
         self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
         self.app.new_game()
-        self.app.human_move('e2e4')
+        self.your_move('e2e4')
         state = json.loads(self.call('/api/game/arm/set', {'move': 'b8c6'})[1])  # no knight in this game
         self.assertIn('not a legal move', state['error'])
         state = json.loads(self.call('/api/game/arm/set', {'move': 'c7c5'})[1])
@@ -761,7 +854,7 @@ class Server(unittest.TestCase):
         # A knight game: the arm is set to move pawns and kings only, so a knight move is refused.
         self.app.set_settings({'kinds': ['p', 'n', 'k']})
         self.app.new_game()
-        self.app.human_move('e2e4')
+        self.your_move('e2e4')
         self.app.set_settings({'kinds': ['p', 'k']})
         state = self.app.set_arm_move('g8f6')
         self.assertIn('not set to move a knight', state['pending']['cannot'])
@@ -780,7 +873,7 @@ class Server(unittest.TestCase):
         # holding it; Try again then planned a fresh pick on c7, from a pose it took for the folded rest.
         self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
         self.app.new_game()
-        self.app.human_move('e2e4')
+        self.your_move('e2e4')
         self.app.set_arm_move('c7c6')
         self.app.paths.trials.mkdir(parents=True, exist_ok=True)
         trial = self.app.paths.trials / f'chess-{time.strftime("%Y-%m-%d_%H%M%S")}.yaml'
@@ -834,6 +927,169 @@ class Server(unittest.TestCase):
         self.app.held = {'piece': 'pawn', 'from': 'd7', 'to': 'd6', 'move': 'd7d6'}
         state = json.loads(self.call('/api/game/held/clear', {})[1])
         self.assertIsNone(state['held'])
+
+
+# ------------------------------------------------------------------ the page's own script
+
+#: Just enough of a browser for app.js: index.html read into elements, the app's answers given to it, and
+#: at the end the value of `look` written out. No layout and no style: what is on the page, and what a
+#: click or the Tab key gets to.
+BROWSER = r'''
+const fs = require('fs'), vm = require('vm');
+const { folder, view, gives, look } = JSON.parse(fs.readFileSync(0, 'utf8'));
+class Element {
+  constructor(tag, text = null) { Object.assign(this, { tag, text, kids: [], attrs: {}, on: {}, dataset: {}, parent: null }); }
+  get className() { return this.attrs.class || ''; }
+  set className(v) { this.attrs.class = v; }
+  get hidden() { return 'hidden' in this.attrs; }
+  set hidden(v) { if (v) this.attrs.hidden = ''; else delete this.attrs.hidden; }
+  get textContent() { return this.text ?? this.kids.map((k) => k.textContent).join(''); }
+  set textContent(v) { this.replaceChildren(new Element('#text', String(v))); }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-(.)/g, (_, c) => c.toUpperCase())] = String(v);
+  }
+  removeAttribute(k) { delete this.attrs[k]; }
+  append(...kids) { for (const k of kids) { k.parent = this; this.kids.push(k); } }
+  replaceChildren(...kids) {
+    if (this !== document.activeElement && this.contains(document.activeElement)) document.activeElement = document.body;
+    this.kids = [];
+    this.append(...kids);
+  }
+  contains(node) { return !!node && (node === this || this.contains(node.parent)); }
+  addEventListener(name, fn) { this.on[name] = fn; }
+  focus() { document.activeElement = this; }
+  click() { for (let n = this; n; n = n.parent) if (n.on.click) n.on.click({ target: this }); }
+  is(sel) {
+    return sel.match(/\[[^\]]+\]|[#.]?[\w-]+/g).every((p) => (p[0] === '#' ? this.attrs.id === p.slice(1)
+      : p[0] === '.' ? this.className.split(' ').includes(p.slice(1))
+      : p[0] === '[' ? this.attrs[p.slice(1).split('=')[0]] === p.slice(1, -1).split('=')[1].replace(/"/g, '') : this.tag === p));
+  }
+  querySelectorAll(sel) {
+    const [first, ...rest] = sel.split(' ');
+    const found = this.kids.flatMap((k) => [...(k.is(first) ? [k] : []), ...k.querySelectorAll(first)]);
+    return rest.length ? found.flatMap((f) => f.querySelectorAll(rest.join(' '))) : found;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+const document = new Element('#document');
+document.createElement = (tag) => new Element(tag);
+document.createTextNode = (text) => new Element('#text', text);
+let at = document;
+for (const [, close, tag, attrs, ends, text] of fs.readFileSync(`${folder}/index.html`, 'utf8').replace(/<!.*?>/gs, '')
+  .matchAll(/<(\/?)([a-z0-9]+)((?:\s+[\w:-]+(?:="[^"]*")?)*)\s*(\/?)>|([^<]+)/gi)) {
+  if (text !== undefined) at.append(new Element('#text', text));
+  else if (close) at = at.parent;
+  else {
+    const node = new Element(tag);
+    for (const [, k, v] of attrs.matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) node.setAttribute(k, v ?? '');
+    at.append(node);
+    if (!ends && !/^(meta|link|input|img|br)$/.test(tag)) at = node;
+  }
+}
+document.body = document.querySelector('body');
+document.activeElement = document.body;
+const posted = [];
+const tabStops = (root) => root.querySelectorAll('button').concat(root.querySelectorAll('a'))
+  .filter((n) => !('disabled' in n.attrs));
+const later = setImmediate;
+Object.assign(globalThis, { document, posted, tabStops, Node: Element, location: { hash: `#${view}` },
+  window: { addEventListener() {}, confirm: () => true }, setInterval() {}, setTimeout() {}, clearTimeout() {},
+  fetch: async (path, how) => {
+    if (how && how.method === 'POST') posted.push([path, JSON.parse(how.body)]);
+    return { ok: true, json: async () => gives[path] || {} };
+  } });
+vm.runInThisContext(fs.readFileSync(`${folder}/app.js`, 'utf8'), { filename: 'app.js' });
+const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((r) => later(r)); };
+globalThis.settle = settle;
+settle().then(() => vm.runInThisContext(`(async () => { ${look} })()`)).then((v) => console.log(JSON.stringify(v)))
+  .catch((err) => { console.error(err); process.exit(1); });
+'''
+
+
+@unittest.skipUnless(NODE, 'no node here to run the page\'s script')
+class Page(unittest.TestCase):
+
+    def setUp(self):
+        world = scratch_world(self)
+        self.app = server.App(sf.Paths(ROOT, world), fake_world=world, seed=1)
+        self.addCleanup(self.app.close)
+        self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
+        self.app.new_game()
+
+    def page(self, view, look, **changes):
+        """What `look` (the body of an async function) returns, on the page as drawn from the app's own state."""
+        gives = {'/api/state': dict(self.app.state(), **changes), '/api/setup': self.app.setup_state()}
+        ran = subprocess.run([NODE, '-e', BROWSER], capture_output=True, text=True, timeout=60,
+                             input=json.dumps({'folder': str(HERE / 'app/static'), 'view': view, 'gives': gives,
+                                               'look': look}, default=str))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return json.loads(ran.stdout)
+
+    def test_the_run_card_and_the_header_say_the_same_in_the_same_colour(self):
+        question = {'id': 1, 'kind': 'go', 'text': 'Switch torque on?', 'buttons': []}
+        job = {'name': 'reach', 'title': 'Working out the reach map', 'meta': {}, 'question': None, 'stopping': None,
+               'stopped': False, 'started': 1.0, 'log': [], 'output': []}
+        ended = {'name': 'reach', 'title': job['title'], 'ok': False, 'stopped': False, 'problem': 'Out of reach.'}
+        look = ('''const [head, card] = [$('#chip-run'), $('#run-state')];
+                   return [head.dataset.tone, card.dataset.tone, card.textContent, $('.value', head).textContent,
+                           $('#run-result').querySelectorAll('.problem').length];''')
+        for changes, tone, words, problems in (
+                ({'busy': True, 'job': job}, 'ok', 'running', 0),
+                ({'busy': True, 'job': dict(job, question=question)}, 'warn', 'waiting for you', 0),
+                ({'busy': True, 'job': dict(job, stopping='sent')}, 'warn', 'stopping…', 0),
+                ({'busy': True, 'job': dict(job, stopping='still')}, 'bad', 'did not stop', 0),
+                ({'busy': False, 'job': job, 'last': dict(ended, ok=True, problem=None)}, 'idle', 'done', 0),
+                ({'busy': False, 'job': job, 'last': ended}, 'bad', 'did not finish', 1),
+                ({'busy': False, 'job': job, 'last': dict(ended, stopped=True, problem='Stopped: you pressed Stop.')},
+                 'idle', 'stopped', 0)):
+            head, card, said, header, shown = self.page('setup', look, **changes)
+            self.assertEqual((head, card, said, shown), (tone, tone, words, problems), words)
+            self.assertEqual(header, job['title'] + ('' if words == 'running' else f': {words}'))
+
+    def test_the_keyboard_reaches_every_setup_step_and_stays_on_the_one_chosen(self):
+        steps, chosen, current, still = self.page('setup', '''
+            const stops = tabStops($('#steps'));
+            const steps = stops.map((b) => b.querySelector('strong').textContent);
+            stops[2].focus();
+            document.activeElement.click();                       // as Enter and Space do on a button
+            const chosen = $('#step-detail').querySelector('h2').textContent;
+            const current = tabStops($('#steps')).filter((b) => b.attrs['aria-current']).map((b) => b.textContent);
+            renderSetup();                                        // drawn again, as when a run ends
+            return [steps, chosen, current, document.activeElement.textContent];''')
+        self.assertEqual(steps, [s['title'] for s in self.app.setup_state()['steps']])
+        self.assertEqual(chosen, '3 · Reach map')
+        self.assertEqual(len(current), 1)
+        self.assertIn('Reach map', current[0])
+        self.assertEqual(still, current[0], 'the next Tab goes on from there, not from the top of the page')
+
+    def test_the_play_page_asks_for_what_is_missing_and_never_says_0_squares(self):
+        look = '''const card = $('#turn-card'), arm = $('#arm-card').textContent;
+                  const open = $('#board-wrap').querySelectorAll('.clickable').length;
+                  const button = tabStops(card)[0];
+                  const said = [card.textContent, button ? button.textContent : null, arm, open];
+                  if (button) button.click();
+                  await settle();
+                  return [...said, posted, location.hash, ui.step];'''
+        card, button, arm, clickable, _, at, step = self.page('play', look)
+        self.assertIn('has not been measured', card)
+        self.assertEqual((button, at, step), ('Measure the board', '#setup', 'board'))
+        self.assertIn('not worked out yet', arm)
+        self.assertEqual(clickable, 0, 'your move waits')
+        board = board_record(self.app.paths.data, '2026-12-21_150000', latest=True)
+        card, button, arm, clickable, posted, at, _ = self.page('play', look)
+        self.assertIn('no reach map yet', card)
+        self.assertEqual((button, posted, at), ('Work out the reach map', [['/api/run', {'kind': 'reach'}]], '#play'))
+        self.assertIn('not worked out yet', arm)
+        self.assertEqual(clickable, 0)
+        for refused, words in ((['a1', 'h1'], '2 squares are out of its reach (hatched).'),
+                               (['a1'], '1 square is out of its reach (hatched).'),
+                               ([], 'Every square is in its reach.')):
+            reach_record(self.app.paths, board, refused)
+            card, _, arm, clickable, *_ = self.page('play', look)
+            self.assertIn('Your move', card)
+            self.assertIn(words, arm)
+            self.assertEqual(clickable, 64)
 
 
 # ------------------------------------------------------------------ on the fakes, the real mover
@@ -890,7 +1146,17 @@ class OnTheFakes(unittest.TestCase):
         self.assertTrue(all(s['url'] for s in board['record']['shots']), 'each shot can be shown')
         self.assertEqual(app.arm['state'], 'limp')
 
-        # 3: the reach map, as `reach` writes it for this board (the real one takes minutes).
+        # 3: the reach map. Stopped while it works, it says so, and is no error.
+        app.run('reach')
+        end = time.monotonic() + 60
+        while 'chess_mover reach' not in '\n'.join(app.runner.job.output()) and time.monotonic() < end:
+            time.sleep(0.05)
+        app.stop()
+        wait_for(self, app, {})
+        self.assertEqual((app.last['problem'], app.last['stopped']), ('Stopped: you pressed Stop.', True))
+        self.assertEqual(sf.reach_step(app.paths)['state'], 'todo', 'no map from a run that was stopped')
+
+        # As `reach` writes it for this board (the real one takes minutes).
         board_path = app.board_path()
         refused = ['a1', 'b1', 'c1', 'd1', 'e1', 'f1', 'g1', 'h1', 'a2', 'a3', 'a4', 'a5', 'h2', 'h3', 'h4', 'h5']
         # Named for now, as `reach` names it: newer than the pieces file and the board.
