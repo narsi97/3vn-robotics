@@ -2,9 +2,15 @@
 <!--
   3VN Robotics dashboard.
 
-  One file, no build step, no framework, no CDN. It is served by a ROS
-  node on the robot itself, so every byte here is one more thing that has
-  to work on a machine you may only reach over SSH.
+  This file and two stylesheets, no build step, no framework, no CDN. It
+  is served by a ROS node on the robot itself, so every byte here is one
+  more thing that has to work on a machine you may only reach over SSH.
+
+  The look is the 3VN Robotics site's: tokens.css (every colour, the type,
+  the spacing) and shell.css (the header, the footer, the status chips),
+  copies kept beside this page because the package ships alone. `make
+  boundary-check` fails when one drifts from its source (components.yaml:
+  copies). Light or dark follows the system setting.
 
   Data arrives over Server-Sent Events from the same origin, which is why
   this needs no CSP exception on the shared 3VN Caddy.
@@ -14,56 +20,54 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>3VN Robotics</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="shell.css">
 <style>
-  :root {
-    --bg: #14161a; --panel: #1c1f25; --line: #2b2f37;
-    --text: #e6e8ec; --muted: #8b93a1;
-    --ok: #3fb950; --warn: #d29922; --bad: #f85149; --accent: #e67e22;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  }
+  :root { --ok: var(--3vn-success); --warn: var(--3vn-warning); --bad: var(--3vn-error);
+          --muted: var(--3vn-subtitle); }
   * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 24px 16px; background: var(--bg); color: var(--text);
-    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-  }
-  .wrap { max-width: 1000px; margin: 0 auto; }
-  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
-           margin-bottom: 20px; }
-  h1 { font-size: 20px; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
-  h1 span { color: var(--accent); }
-  .pill {
-    font: 600 11px/1 var(--mono); text-transform: uppercase; letter-spacing: .08em;
-    padding: 5px 9px; border-radius: 999px; border: 1px solid var(--line);
-  }
-  .pill.ok   { color: var(--ok);   border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
-  .pill.bad  { color: var(--bad);  border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
-  .pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
-  .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
-  .card { background: var(--panel); border: 1px solid var(--line);
-          border-radius: 10px; padding: 14px 16px; }
-  .card h2 { margin: 0 0 10px; font-size: 11px; text-transform: uppercase;
-             letter-spacing: .09em; color: var(--muted); font-weight: 600; }
-  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12.5px; }
+  body { margin: 0; background: var(--3vn-background); color: var(--3vn-text);
+         font: 15px/1.5 var(--3vn-font-sans); }
+  header.site { margin-bottom: 28px; }
+  .states { display: flex; flex-wrap: wrap; gap: 6px; }
+  #target { color: var(--3vn-label); background: var(--3vn-muted); }
+  main, footer.site { max-width: 1040px; margin-left: auto; margin-right: auto;
+                      padding-left: 20px; padding-right: 20px; }
+  footer.site { margin-top: 28px; padding-bottom: 40px; }
+  .grid { display: grid; gap: 14px;
+          grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
+  .card { background: var(--3vn-surface); border: 1px solid var(--3vn-border);
+          border-radius: var(--3vn-radius-md); padding: 16px 20px; min-width: 0; }
+  .card h2 { margin: 0 0 8px; font: 600 18px/1.35 var(--3vn-font-serif); }
+  .card table + h2 { margin-top: 20px; }
+  table { width: 100%; border-collapse: collapse; font: 13.5px/1.5 var(--3vn-font-mono); }
   td { padding: 4px 0; vertical-align: middle; }
-  td.k { color: var(--muted); padding-right: 12px; white-space: nowrap; }
-  td.v { text-align: right; font-variant-numeric: tabular-nums; }
-  .bar { position: relative; height: 5px; background: #272b33; border-radius: 3px; overflow: hidden; }
-  .bar i { position: absolute; top: 0; bottom: 0; background: var(--accent); }
-  .bar u { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--muted); opacity: .55; }
-  .reasons { margin: 8px 0 0; padding-left: 18px; color: var(--bad); font-size: 12.5px; }
-  footer { margin-top: 18px; color: var(--muted); font-size: 12px; }
-  .dim { color: var(--muted); }
+  td.k { color: var(--3vn-subtitle); padding-right: 14px; overflow-wrap: anywhere; }
+  td.v { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #joints td.k { white-space: nowrap; }
+  .bar { position: relative; height: 6px; background: var(--3vn-muted); border-radius: 3px; overflow: hidden; }
+  .bar i { position: absolute; top: 0; bottom: 0; background: var(--3vn-accent); }
+  .bar u { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--3vn-subtitle); }
+  .reasons { margin: 12px 0 0; padding: 10px 14px 10px 32px; border-radius: 10px;
+             background: var(--3vn-error-bg); font-size: 14px; }
+  .reasons li::marker { color: var(--3vn-error); }
+  .dim { color: var(--3vn-subtitle); }
+  @media (max-width: 480px) {
+    .card { padding: 14px 16px; }
+    table { font-size: 12.5px; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <h1>3<span>VN</span> Robotics</h1>
-    <span id="conn" class="pill warn">connecting</span>
-    <span id="ready" class="pill warn">unknown</span>
-    <span id="target" class="pill">&mdash;</span>
-  </header>
-
+<header class="site"><div class="shell-row solo">
+  <div class="brand"><a href="./"><svg viewBox="0 0 260 290" aria-hidden="true"><g fill="none" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"><path stroke="#2563eb" d="M23,25 C23.0,28.3 22.3,38.3 23,45 C23.7,51.7 25.3,58.3 27,65 C28.7,71.7 30.3,78.3 33,85 C35.7,91.7 39.2,98.3 43,105 C46.8,111.7 51.3,118.3 56,125 C60.7,131.7 66.0,138.3 71,145 C76.0,151.7 81.3,158.3 86,165 C90.7,171.7 94.8,178.3 99,185 C103.2,191.7 107.7,198.3 111,205 C114.3,211.7 116.7,218.7 119,225 C121.3,231.3 124.0,240.0 125,243"/><path stroke="#14b8a6" d="M234,25 C233.8,28.3 233.5,38.3 233,45 C232.5,51.7 232.5,58.3 231,65 C229.5,71.7 226.8,78.3 224,85 C221.2,91.7 217.8,98.3 214,105 C210.2,111.7 205.5,118.3 201,125 C196.5,131.7 192.0,138.3 187,145 C182.0,151.7 175.3,158.3 171,165 C166.7,171.7 164.2,178.3 161,185 C157.8,191.7 155.3,198.3 152,205 C148.7,211.7 144.2,218.7 141,225 C137.8,231.3 134.3,240.0 133,243"/><path stroke="#7c3aed" d="M129,15 C128.0,18.3 124.8,28.3 123,35 C121.2,41.7 118.8,48.3 118,55 C117.2,61.7 117.5,68.3 118,75 C118.5,81.7 119.5,88.3 121,95 C122.5,101.7 125.0,108.3 127,115 C129.0,121.7 131.3,128.3 133,135 C134.7,141.7 136.0,148.3 137,155 C138.0,161.7 138.7,168.3 139,175 C139.3,181.7 139.3,188.3 139,195 C138.7,201.7 138.0,208.3 137,215 C136.0,221.7 134.3,229.7 133,235 C131.7,240.3 129.7,245.0 129,247"/></g><circle class="mark-dot" cx="128.5" cy="254" r="18.5"/></svg>3VN Robotics</a><h1 class="screen">Robot dashboard</h1></div>
+  <div class="states">
+    <span id="conn" class="state-chip" data-tone="warn">connecting</span>
+    <span id="ready" class="state-chip" data-tone="warn">unknown</span>
+    <span id="target" class="state-chip">&mdash;</span>
+  </div>
+</div></header>
+<main>
   <div class="grid">
     <div class="card">
       <h2>Joints</h2>
@@ -73,7 +77,7 @@
     <div class="card">
       <h2>Controllers</h2>
       <table id="controllers"><tbody><tr><td class="dim">waiting…</td></tr></tbody></table>
-      <h2 style="margin-top:14px">Hardware</h2>
+      <h2>Hardware</h2>
       <table id="hardware"><tbody><tr><td class="dim">waiting…</td></tr></tbody></table>
     </div>
 
@@ -88,9 +92,8 @@
       <table><tbody id="version"></tbody></table>
     </div>
   </div>
-
-  <footer id="foot"></footer>
-</div>
+</main>
+<footer class="site"><p id="foot"></p></footer>
 
 <script>
 'use strict';
@@ -110,9 +113,11 @@ const $ = (id) => document.getElementById(id);
 const rows = (el, html) => { el.innerHTML = html; };
 const esc = (s) => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 
-function pill(el, text, cls) {
+// A status chip: its word, and a tone (ok, warn, bad) that gives it a
+// colour and a shape. No tone: a plain label.
+function chip(el, text, tone) {
   el.textContent = text;
-  el.className = 'pill' + (cls ? ' ' + cls : '');
+  if (tone) el.dataset.tone = tone; else delete el.dataset.tone;
 }
 
 function jointRow(name, data) {
@@ -189,7 +194,7 @@ function render(s) {
     `<tr><td class="k">${k}</td><td class="v"${colour ? ` style="color:${colour}"` : ''}>${v}</td></tr>`
   ).join(''));
 
-  pill($('ready'), s.ready ? 'ready' : 'not ready', s.ready ? 'ok' : 'bad');
+  chip($('ready'), s.ready ? 'ready' : 'not ready', s.ready ? 'ok' : 'bad');
 
   // Readiness is the interesting signal, so say WHY when it is false.
   fetch('readyz').then(r => r.json()).then(r => {
@@ -210,17 +215,17 @@ fetch('api/version').then(r => r.json()).then(v => {
     return `<tr><td class="k">${k.replace(/_/g, ' ')}</td>` +
            `<td class="v"${unknown ? ' style="color:var(--warn)"' : ''}>${esc(val)}</td></tr>`;
   }).join(''));
-  pill($('target'), v.hardware_target === 'unknown' ? 'target unset' : v.hardware_target, '');
+  chip($('target'), v.hardware_target === 'unknown' ? 'target unset' : v.hardware_target, '');
   $('foot').textContent = `reported ${v.reported_at}`;
 }).catch(() => {});
 
 let source;
 function connect() {
   source = new EventSource('api/stream');
-  source.onopen = () => pill($('conn'), 'live', 'ok');
+  source.onopen = () => chip($('conn'), 'live', 'ok');
   source.onmessage = (e) => { try { render(JSON.parse(e.data)); } catch (_) {} };
   source.onerror = () => {
-    pill($('conn'), 'reconnecting', 'bad');
+    chip($('conn'), 'reconnecting', 'bad');
     // EventSource retries on its own, but only while the server is
     // reachable. An explicit reconnect survives the node restarting,
     // which during development is most of the time.

@@ -31,6 +31,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -521,6 +522,21 @@ class Server(unittest.TestCase):
         status, body = self.call('/')
         self.assertEqual(status, 200)
         self.assertIn(b'Chess with the arm', body)
+
+    def test_the_page_brings_its_look_with_it(self):
+        """The shared tokens and shell, served from here: it is used with no network."""
+        page = self.call('/')[1].decode()
+        sheets = re.findall(r'<link rel="stylesheet" href="([^"]+)">', page)
+        self.assertEqual(sheets, ['/static/tokens.css', '/static/shell.css', '/static/style.css'])
+        css = ''
+        for sheet in sheets:
+            status, body = self.call(sheet)
+            self.assertEqual(status, 200, sheet)
+            css += body.decode()
+        self.assertNotRegex(page + css, r'https?://')
+        used, defined = set(re.findall(r'var\((--[a-z0-9-]+)\)', css)), set(re.findall(r'(--[a-z0-9-]+):', css))
+        self.assertEqual(used - defined, set())
+        self.assertNotIn('data-look', page, 'light or dark is the system setting')
 
     def test_the_camera_check_says_what_is_wrong(self):
         status, body = self.call('/api/camera/open', {'number': '1'})

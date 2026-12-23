@@ -276,15 +276,19 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   which sets `data-look` on `<html>`. Every colour is 3vn-design's
   `robotics` product (2026-12-22), vendored as
   `course/builder/vendor/3vn-design/tokens.css` with the commit it came from.
-  `make site` writes `shell.css`: those tokens, then the shell (the
-  header, the footer and the status chips, every rule scoped to its own
-  class, so the chess app can load the same file). Every page links
+  `make site` writes `shell.css`: those tokens, then the shell
+  (`course/builder/shell.css`: the header, the footer and the status
+  chips, every rule scoped to its own class). Every page links
   it. The course's own rules stay inline and read the tokens through
   short names (`--ink: var(--3vn-text)` and so on), so the lab, which
   reads `--bg` and `--accent`, did not change. To change a colour,
   change `tokens/products/robotics.mjs` in 3vn-design, where its
   contrast gate measures it, then
   `npm run vendor -- robotics <this repo>/course/builder/vendor/3vn-design/tokens.css`.
+  The chess app, the fleet view and the robot dashboard wear the same
+  two files, a copy each, because each ships without this one: after a
+  change to either, `make boundary-check` prints the `cp` lines that
+  bring the copies up to date.
   `course/builder/test_company.py` fails a token the site names that the
   vendored file does not define. The accents are the three strokes of
   the 3VN mark. Headings use the system's serif and code its monospace,

@@ -49,6 +49,30 @@ packages:
   - src/*/threevn_*
   - cad/threevn_*
 
+# The one look (docs/company-site.md): the design tokens, the shell (header,
+# footer, status chips) and the 3VN mark belong to the course and site. Three
+# screens wear it too, and each ships without the rest of this repository: a
+# page a laptop serves with no network, a Go binary, a ROS package. So each
+# keeps its own copy, and the check fails when one differs from its source.
+# Change the source, then copy it over: the check prints the command.
+#
+#   copies   the same file, byte for byte.
+#   inline   pages that hold the source's text within their own.
+copies:
+  course/builder/vendor/3vn-design/tokens.css:
+    - skills/chess/app/static/tokens.css
+    - src/threevn_dashboard/threevn_dashboard/static/tokens.css
+    - vps/fleet/internal/httpapi/static/tokens.css
+  course/builder/shell.css:
+    - skills/chess/app/static/shell.css
+    - src/threevn_dashboard/threevn_dashboard/static/shell.css
+    - vps/fleet/internal/httpapi/static/shell.css
+inline:
+  course/builder/mark.svg:
+    - skills/chess/app/static/index.html
+    - src/threevn_dashboard/threevn_dashboard/static/index.html
+    - vps/fleet/internal/httpapi/page.go
+
 # A change to one of these runs every component's CI job: the Makefile,
 # the workflows and the images are what every job runs on.
 run_all_when:
@@ -212,6 +236,11 @@ components:
       modules: []
       entry_points:
         - the built site (make site)
+      files:
+        # The look, copied into the screens that ship alone (copies, above).
+        - course/builder/vendor/3vn-design/tokens.css
+        - course/builder/shell.css
+        - course/builder/mark.svg
 
   services:
     name: Services

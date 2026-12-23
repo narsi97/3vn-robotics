@@ -214,6 +214,7 @@ func (s *Server) fleetPage(w http.ResponseWriter, r *http.Request) {
 	_ = s.tmpl.Execute(w, map[string]any{
 		"Robots":   s.store.List(),
 		"BasePath": s.basePath,
+		"Style":    template.CSS(tokensCSS + shellCSS + fleetCSS),
 	})
 }
 

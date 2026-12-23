@@ -22,6 +22,7 @@ methods directly.
 """
 
 import json
+import re
 import socket
 import urllib.error
 import urllib.request
@@ -160,6 +161,27 @@ def test_dashboard_page_is_served(base_url):
     assert status == 200
     assert 'text/html' in headers.get('Content-Type', '')
     assert b'3VN' in body
+
+
+def test_the_page_brings_its_look_with_it(base_url):
+    """
+    The page and its stylesheets come from the robot and nowhere else.
+
+    It is opened on networks with no way out, where a stylesheet or a font
+    from the internet would leave the page bare.
+    """
+    look = _get(base_url + '/')[1].decode()
+    sheets = re.findall(r'<link rel="stylesheet" href="([^"]+)">', look)
+    assert sheets == ['tokens.css', 'shell.css']
+    for sheet in sheets:
+        status, body, headers = _get(f'{base_url}/{sheet}')
+        assert status == 200
+        assert headers.get('Content-Type') == 'text/css'
+        look += body.decode()
+    assert 'http://' not in look and 'https://' not in look
+    used = set(re.findall(r'var\((--3vn-[a-z0-9-]+)\)', look))
+    defined = set(re.findall(r'(--3vn-[a-z0-9-]+):', look))
+    assert used and not used - defined
 
 
 def test_unknown_path_is_404(base_url):

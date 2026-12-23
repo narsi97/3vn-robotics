@@ -235,11 +235,23 @@ software. No robot is listed until it runs here: there is no AR4.
   "Distributing it").
 - **One shared stylesheet.** `make site` writes `shell.css`: the tokens,
   the header, the footer and the chips, nothing that styles a bare
-  element. Every page links it. The chess app can load the same file
-  (with `data-look` on `<html>`) without a clash. The course's own rules
-  stay inline, and they read the tokens through the site's short names
+  element. Every page links it. The course's own rules stay inline, and
+  they read the tokens through the site's short names
   (`--ink: var(--3vn-text)` and so on), so the lab, which reads
   `--bg` and `--accent`, keeps working.
+- **Three screens that are not the site's wear it too** (2026-12-23):
+  the chess app, the fleet view and the robot dashboard. Each has the
+  site's header, with its own name where the doors are, and its own
+  chips: a dot, a triangle, a square or a ring for fine, needs a look,
+  stopped and nothing to say. Light or dark is the system setting; they
+  have no switch. Each ships without the rest of this repository and
+  runs with no network, so each keeps a copy of `tokens.css` and
+  `shell.css`, and `make boundary-check` fails when a copy differs
+  from its source (`copies` in `components.yaml`).
+- **What stays the same in both looks on those screens.** The chess
+  app's Stop is one red, solid while a run is going, ringed in the dark
+  so it stands out there as it does on paper. The board is wood, and the
+  marks on it are drawn on wood.
 - **The theme switch** sets `data-look` (light, dark, or none for Auto),
   which is what `tokens.css` answers to.
 - **New parts follow the house rules.** Chips are words and shapes
@@ -257,8 +269,9 @@ software. No robot is listed until it runs here: there is no AR4.
   `CHESS_CONFIRMED` (decision 9). The site image copies
   `datasets/trials/` (`Dockerfile.site`), so once the chess records are
   on main the deployed site counts them too.
-- **The shell.** `shell.css` = the vendored tokens + `SHELL_CSS`
-  (header, footer, chips, every rule scoped). `PAGE` links it with a
+- **The shell.** The site's `shell.css` = the vendored tokens +
+  `course/builder/shell.css` (header, footer, chips, every rule scoped),
+  and the mark is `course/builder/mark.svg`. `PAGE` links it with a
   content hash, so a cached copy is never stale. The doors are
   `doors_html`; `nav.js` makes Learn remember.
 - **Rule 33 reached two old parts.** The dated lists (`ul.arm-status`,
@@ -272,9 +285,10 @@ software. No robot is listed until it runs here: there is no AR4.
   `course/builder/test_topics.py` (the families, read from the vendored
   tokens), both in `make course-check`.
 - **Not done here:** the photo and the chess clip (only the user can
-  shoot them; the pages look right without them), the chess app
-  loading `shell.css`, and the 3vnsystems-homepage sitemap, which lists
-  only the course.
+  shoot them; the pages look right without them), and the
+  3vnsystems-homepage sitemap, which lists only the course. The chess
+  app took `shell.css` on 2026-12-23, with the fleet view and the robot
+  dashboard (above).
 
 ## Done means
 

@@ -1,0 +1,186 @@
+/* --- the shell: the header, the footer and the status chips --- */
+
+/* Every page of the site wears it, and so does each screen that ships on
+   its own: the chess app, the fleet view and the robot dashboard carry a
+   copy of this file and of the tokens it takes every colour from. Change
+   the one in course/builder/, then copy it over: `make boundary-check`
+   fails while a copy differs (components.yaml: copies). */
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.mark-dot { fill: var(--3vn-text); }
+
+/* The header: a band of the surface's tint, no rule under it (DESIGN.md
+   rule 33). The thread across its top is the 3VN mark's three strokes,
+   the logo's own colours, so it is never themed (rule 13). Every
+   control in it is --control tall, so it never moves. */
+header.site { --control: 34px; margin: 0 0 40px; background: var(--3vn-surface);
+              color: var(--3vn-text); font: 16px/1.5 var(--3vn-font-sans); }
+header.site::before { content: ""; display: block; height: 3px;
+                      background: linear-gradient(90deg, #2563eb, #7c3aed 50%, #14b8a6); }
+header.site .shell-row { max-width: 1380px; margin: 0 auto; padding: 14px var(--gutter, 20px) 12px;
+                         display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+header.site .brand { display: flex; align-items: center; min-height: var(--control); }
+header.site .brand a { display: flex; align-items: center; gap: 10px; color: var(--3vn-text);
+                       text-decoration: none; font: 600 19px/1.2 var(--3vn-font-serif); }
+header.site .brand svg { width: 21px; height: 24px; flex: none; }
+
+/* The doors. The one this page is under wears the accent's wash
+   (rule 9: the accent marks where you are). */
+header.site nav.tabs { display: flex; gap: 2px; }
+header.site nav.tabs a { display: block; height: var(--control); line-height: var(--control);
+                         padding: 0 12px; border-radius: 999px; color: var(--3vn-subtitle);
+                         text-decoration: none; font-size: 14.5px; font-weight: 600;
+                         white-space: nowrap; }
+header.site nav.tabs a:hover { color: var(--3vn-text); background: var(--3vn-surface-alt); }
+header.site nav.tabs a[aria-current] { color: var(--3vn-text); background: var(--3vn-accent-bg); }
+header.site a:focus-visible { outline: 2px solid var(--3vn-accent); outline-offset: 2px; }
+
+/* Menu: on a phone, opens the course map (a checkbox's label, because
+   opening a panel without a script takes one). */
+header.site .menu-btn { display: none; align-items: center; gap: 8px; cursor: pointer;
+                        height: var(--control); padding: 0 13px; border-radius: 999px;
+                        border: 1px solid var(--3vn-border); background: var(--3vn-surface);
+                        color: var(--3vn-text); font-size: 14px; font-weight: 600;
+                        user-select: none; }
+header.site .menu-btn i, header.site .menu-btn i::before, header.site .menu-btn i::after {
+  display: block; width: 14px; height: 2px; background: currentColor; border-radius: 2px; }
+header.site .menu-btn i { position: relative; }
+header.site .menu-btn i::before, header.site .menu-btn i::after { content: ""; position: absolute;
+                                                                  left: 0; }
+header.site .menu-btn i::before { top: -5px; }
+header.site .menu-btn i::after { top: 5px; }
+header.site .menu-btn .shut, #menu:checked ~ header.site .menu-btn .open { display: none; }
+#menu:checked ~ header.site .menu-btn .shut { display: inline; }
+#menu:focus-visible ~ header.site .menu-btn { outline: 2px solid var(--3vn-accent); outline-offset: 2px; }
+
+/* The theme switch: Auto, Light, Dark. Three radios. Only theme.js can
+   keep the choice from page to page, so the switch shows only where it
+   ran (it sets data-theme); without it the system setting decides. */
+header.site .theme { display: none; margin: 0 0 0 auto; padding: 2px; min-width: 0;
+                     border: 1px solid var(--3vn-border); border-radius: 999px;
+                     height: var(--control); gap: 2px; background: var(--3vn-surface); }
+:root[data-theme] header.site .theme { display: inline-flex; }
+header.site .theme legend { position: absolute; width: 1px; height: 1px; overflow: hidden;
+                            clip: rect(0 0 0 0); white-space: nowrap; }
+header.site .theme label { display: grid; place-items: center; width: calc(var(--control) - 6px);
+                           border-radius: 999px; color: var(--3vn-subtitle); cursor: pointer; }
+header.site .theme label:hover { color: var(--3vn-text); background: var(--3vn-surface-alt); }
+header.site .theme svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
+                         stroke-width: 1.8; stroke-linecap: round; }
+header.site .theme svg .fill { fill: currentColor; stroke: none; }
+header.site .theme input:checked + label { color: var(--3vn-text); background: var(--3vn-surface-alt);
+                                           box-shadow: inset 0 0 0 1px var(--3vn-border); }
+header.site .theme input:focus-visible + label { outline: 2px solid var(--3vn-accent);
+                                                 outline-offset: 1px; }
+
+/* The account: Sign in with Google, or the learner's menu. Shown only by
+   account.js, and only where the learner service answers. */
+header.site .account[hidden] { display: none; }
+header.site .account { position: relative; margin-left: 8px; display: inline-flex; }
+header.site .account .signin { display: inline-flex; align-items: center; height: var(--control);
+                               padding: 0 14px; border: 1px solid var(--3vn-border);
+                               border-radius: 999px; background: var(--3vn-surface);
+                               color: var(--3vn-text); font-size: 14px; font-weight: 600;
+                               text-decoration: none; white-space: nowrap; }
+header.site .account .signin:hover { border-color: var(--3vn-accent); }
+header.site .account .signin .short { display: none; }
+header.site .account details.acct { border: 0; padding: 0; margin: 0; background: none;
+                                    box-shadow: none; }
+header.site .account details.acct > summary::before { content: none; }
+header.site .account details.acct[open] > summary { margin: 0; }
+header.site .account details.acct > div { padding-bottom: 12px; }
+header.site .account details.acct > summary {
+  list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
+  height: var(--control); padding: 0 12px 0 4px; border: 1px solid var(--3vn-border);
+  border-radius: 999px; background: var(--3vn-surface); font-size: 14px; color: var(--3vn-text); }
+header.site .account details.acct > summary::-webkit-details-marker { display: none; }
+header.site .account .avatar { display: grid; place-items: center; width: calc(var(--control) - 10px);
+                               height: calc(var(--control) - 10px); border-radius: 50%;
+                               background: var(--3vn-accent); color: var(--3vn-accent-text);
+                               font-weight: 700; font-size: 13px; }
+header.site .account .acct-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
+                                  width: 260px; padding: 12px 14px; border-radius: 12px;
+                                  border: 1px solid var(--3vn-border); background: var(--3vn-surface);
+                                  box-shadow: var(--3vn-shadow-overlay); font-size: 14px; }
+header.site .account .acct-menu p { margin: 0 0 6px; overflow-wrap: anywhere; }
+header.site .account .acct-menu .sub { color: var(--3vn-subtitle); font-size: 13px; }
+header.site .account .acct-menu button { font: inherit; font-weight: 600; margin: 6px 12px 0 0;
+                                         padding: 5px 12px; border-radius: 999px; cursor: pointer;
+                                         border: 1px solid var(--3vn-border);
+                                         background: var(--3vn-surface-alt); color: var(--3vn-text); }
+header.site .account .acct-menu a { font-size: 13px; color: var(--3vn-link); }
+
+/* On a phone: two fixed rows, whatever the page has -- the brand, the
+   theme and Menu, then the doors. A page without Menu leaves its cell
+   empty rather than letting the rest move up. */
+@media (max-width: 899px) {
+  header.site .shell-row { display: grid; gap: 10px 12px; align-items: center;
+                           grid-template-columns: auto minmax(0, 1fr) auto auto;
+                           grid-template-areas: "brand theme account menu" "tabs tabs tabs tabs"; }
+  header.site .brand { grid-area: brand; }
+  header.site .theme { grid-area: theme; justify-self: end; }
+  header.site .account { grid-area: account; margin-left: 0; }
+  header.site .account .signin .long, header.site .account .who { display: none; }
+  header.site .account .signin .short { display: inline; }
+  header.site .account details.acct > summary { padding: 0 4px; }
+  header.site nav.tabs { grid-area: tabs; }
+  header.site .menu-btn { grid-area: menu; justify-self: end; display: inline-flex; }
+}
+@media (max-width: 400px) {
+  /* Menu is its icon alone (the word is still read out). */
+  header.site .shell-row { column-gap: 8px; }
+  header.site .menu-btn { padding: 0 11px; }
+  header.site .menu-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden;
+                               clip: rect(0 0 0 0); white-space: nowrap; }
+  header.site .theme label { width: 26px; }
+  header.site nav.tabs a { padding: 0 10px; }
+}
+@media (max-width: 360px) {
+  header.site nav.tabs a { padding: 0 8px; font-size: 14px; }
+  header.site .theme label { width: 22px; }
+}
+
+/* The footer: who makes it, that it is open, and how to reach us. Set
+   apart by its space, not a rule (rule 33). */
+footer.site { display: flex; gap: 12px; margin-top: 64px; padding-top: 22px;
+              color: var(--3vn-subtitle); font: 13.5px/1.6 var(--3vn-font-sans); }
+footer.site > svg { width: 16px; height: 18px; flex: none; margin-top: 3px; }
+footer.site p { margin: 0; color: var(--3vn-subtitle); }
+footer.site a { color: var(--3vn-link); }
+footer.site b { color: var(--3vn-text); font-weight: 600; }
+footer.site .meta { margin-top: 4px; font: 12px/1.6 var(--3vn-font-mono); }
+@media (max-width: 640px) { footer.site { flex-direction: column; } }
+
+/* A status chip: Live, In trials, Taking enquiries or Planned, and the
+   date it took that state. Always its word and its shape (rule 7); the
+   colour only reinforces them. */
+.state-chip { display: inline-flex; align-items: center; gap: 6px; padding: 1px 10px 1px 8px;
+              border-radius: 999px; font: 600 12.5px/1.7 var(--3vn-font-sans);
+              white-space: nowrap; vertical-align: middle; align-self: flex-start;
+              justify-self: start; }
+.state-chip svg { width: 10px; height: 10px; flex: none; }
+.state-chip time { font: 500 11.5px/1.7 var(--3vn-font-mono); color: var(--3vn-subtitle); }
+.state-chip[data-state="live"] { color: var(--3vn-live); background: var(--3vn-live-bg); }
+.state-chip[data-state="trials"] { color: var(--3vn-trials); background: var(--3vn-trials-bg); }
+.state-chip[data-state="enquiries"] { color: var(--3vn-enquiries); background: var(--3vn-enquiries-bg); }
+.state-chip[data-state="planned"] { color: var(--3vn-planned); background: var(--3vn-planned-bg); }
+
+/* The same chip on a screen that watches something. Its tone is how
+   things are now: fine, needs a look, stopped, or nothing to say. A shape
+   goes with each: a dot, a triangle, a square, a ring. */
+.state-chip[data-tone]::before { content: ""; flex: none; box-sizing: border-box;
+                                 width: 9px; height: 9px; background: currentColor; }
+.state-chip[data-tone="ok"] { color: var(--3vn-success); background: var(--3vn-success-bg); }
+.state-chip[data-tone="ok"]::before { border-radius: 50%; }
+.state-chip[data-tone="warn"] { color: var(--3vn-warning); background: var(--3vn-warning-bg); }
+.state-chip[data-tone="warn"]::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.state-chip[data-tone="bad"] { color: var(--3vn-error); background: var(--3vn-error-bg); }
+.state-chip[data-tone="idle"] { color: var(--3vn-planned); background: var(--3vn-planned-bg); }
+.state-chip[data-tone="idle"]::before { border: 2px solid currentColor; border-radius: 50%;
+                                        background: none; }
+
+/* A screen of its own has no doors: beside the brand it says which screen
+   it is, and its row wraps at any width. */
+header.site .shell-row.solo { display: flex; }
+header.site .screen { margin: 0 0 0 16px; color: var(--3vn-kicker); text-transform: uppercase;
+                      font: 600 12px/1.5 var(--3vn-font-mono); letter-spacing: .12em; }

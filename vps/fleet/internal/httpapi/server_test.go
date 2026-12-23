@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -183,6 +184,37 @@ func TestTheEmptyFleetPageExplainsItself(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if !strings.Contains(rec.Body.String(), "THREEVN_FLEET_URL") {
 		t.Error("an empty fleet should say how to enrol a robot")
+	}
+}
+
+func TestThePageBringsItsLookWithIt(t *testing.T) {
+	// The CSP lets it load nothing, so the design tokens and the shell are
+	// in the page itself, both looks of them.
+	h, _ := newServer(t, token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		"@media (prefers-color-scheme: dark)", "header.site .brand", `href="/fleet-abc123/"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page is missing %q", want)
+		}
+	}
+	// ZgotmplZ is what html/template writes in place of what it refused.
+	for _, never := range []string{"ZgotmplZ", "<link", "http://", "https://"} {
+		if strings.Contains(body, never) {
+			t.Errorf("the page has %q in it", never)
+		}
+	}
+	defined := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(--3vn-[a-z0-9-]+):`).FindAllStringSubmatch(body, -1) {
+		defined[m[1]] = true
+	}
+	for _, m := range regexp.MustCompile(`var\((--3vn-[a-z0-9-]+)\)`).FindAllStringSubmatch(body, -1) {
+		if !defined[m[1]] {
+			t.Errorf("%s is named and defined nowhere", m[1])
+		}
 	}
 }
 

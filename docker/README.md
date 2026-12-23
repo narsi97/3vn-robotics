@@ -23,8 +23,9 @@ maintainer ([`.github/CODEOWNERS`](../.github/CODEOWNERS)).
 make boundary-check
 ```
 
-Every file belongs to one component, and no import crosses from one
-component into another outside the other's interface. The workflows are
+Every file belongs to one component, no import crosses from one component
+into another outside the other's interface, and the files one component
+copies from another still match. The workflows are
 the rest of this component's tests: a change here runs every component's
 CI job.
 
