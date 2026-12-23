@@ -2,21 +2,24 @@
 
 This page is for a small-business owner, or the person who looks after
 the technical side, deciding whether a low-cost open robot arm can take
-on a real job. The rest of the course is written for software
-engineers; this page is not. It gives you **yes**, **not yet** or **no**,
-and says how to check the answer on your own task before you rely on it.
+on a real job. Our course is written for software engineers; this page
+is not. It gives you **yes**, **not yet** or **no**, and says how to
+check the answer on your own task before you rely on it.
 
-The arm is the one the course is taught on: TheRobotStudio's **SO-101**,
-an open-source arm with five joints and a jaw, about **US$130–140** in
-parts. One has been on a bench here, driven from a laptop, since
-2026-12-08. That is not long, and this page says plainly what has been
-measured on it and what has not.
+The arm is TheRobotStudio's **SO-101**, an open-source arm with five
+joints and a jaw, about **US$130–140** in parts. Our course is taught on
+it, and our first robot app, the chess player, runs on it. One has been
+on a bench here, driven from a laptop, since 2026-12-08. That is not
+long, and this page says plainly what has been measured on it and what
+has not.
 
-> **Not measured yet.** The figures a business most needs, such as how
-> often a pick succeeds and how long one takes, come from a measured
-> 20-trial pick-and-place run on the real arm, planned for December
-> 2026. Until it has run, those figures are left blank on this page and
-> marked *planned*. None of them is a guess.
+> **Measured so far: chess moves, not your part.** On 2026-12-21 and
+> 2026-12-22 the arm finished 13 of the 41 chess moves it tried. Each of
+> the 13 carried a single pawn, and they took a median of 89 seconds.
+> How often the arm picks and places an ordinary part, and how long that
+> takes, needs a 20-trial pick-and-place run on the real arm, which is
+> still to come. Until then those figures are left blank on this page
+> and marked *planned*. None of them is a guess.
 
 ## The short answer
 
@@ -24,10 +27,10 @@ measured on it and what has not.
 |---|---|
 | Moving light, rigid things from one place on a table to another: parts into bins, samples into racks, sorting by colour or type | **Maybe yes.** Test it on your own parts first (below). |
 | A demonstration piece, a teaching aid, a trial before buying something bigger | **Yes.** Learning and demonstration are what the arm is most widely used for. |
-| The same, but it has to work unattended for hours, or nearly every time | **Not yet.** Nothing here has run unattended, and the success rate is not measured. |
+| The same, but it has to work unattended for hours, or nearly every time | **Not yet.** Nothing here has run unattended, and the arm finished only 13 of the 41 chess moves it tried. |
 | Anything heavy, fast, or needing sub-millimetre placement | **No.** See [what the arm can and cannot do](#what-the-arm-can-and-cannot-do). |
 | Anything where a failure could hurt someone, or that works next to people who are not watching it | **No**, not without guarding and a proper risk assessment. See [safety](#safety-and-responsibility). |
-| Food, medicine or anything regulated | **No.** The arm, the course and its code are not certified for any of it. |
+| Food, medicine or anything regulated | **No.** Neither the arm nor our code is certified for any of it. |
 
 ## What the arm can and cannot do
 
@@ -41,8 +44,8 @@ page should be read as saying it is.
 | **Strength** | Each servo stalls at about 1.9 N·m (19.5 kg·cm). The useful load at the jaw is much less, because the shoulder holds up the whole arm as well. | Servo datasheet (`so101_follower.yaml`) |
 | **Payload** | *Blank: planned.* The heaviest object the jaw lifts reliably, measured on the real arm. Until then, think of small parts: a nut, a bolt, a small tool. | Planned measurement |
 | **Reach** | *Blank: planned.* The real working area on a table, measured with the clamp fitted. The simulator gives a first idea (`make workspace`). | Planned measurement |
-| **How far the base turns** | About ±85° either side of straight ahead, with the table clamp the course uses. The clamp is the stop. | Measured 2026-12-10, `datasets/calibration/` |
-| **Speed** | The course's own code moves at most 0.5 rad/s (about 30° a second), and half that on the way down to a grasp. That is a choice, made for a first arm, not the servos' limit. | `arm/pick_place.py` |
+| **How far the base turns** | About ±85° either side of straight ahead, with the table clamp we use. The clamp is the stop. | Measured 2026-12-10, `datasets/calibration/` |
+| **Speed** | Our code moves at most 0.5 rad/s (about 30° a second), and half that on the way down to a grasp. That is a choice, made for a first arm, not the servos' limit. | `arm/pick_place.py` |
 | **Precision** | The servos read their position in 4,096 steps a turn: about 0.46 mm at 30 cm from the base. Real placement is worse than that, by the play in the gears and the flex of printed plastic, which has not been measured yet. | Calculated; play unmeasured |
 | **Repeatability** | *Blank: planned.* Where the jaw ends up when sent to the same place many times. | Planned measurement |
 
@@ -70,19 +73,19 @@ is time.
 | A laptop | Usually one you already have | Everything in the course runs on an ordinary laptop with no graphics card. A Mac was used here. |
 | A camera | Often nothing | The laptop's own camera or a phone works. A USB webcam is optional (US$8–15 for a basic one, from [the 3VN Arm's parts list](bom-hardware.md)). |
 | Training a learned model (optional) | *Blank: planned* | Only if you go beyond the scripted pick-and-place. The course plans to train one model (ACT) on the laptop; another (SmolVLA) needs a rented graphics card: LeRobot quotes about 4 hours on one A100. |
-| Time to build, wire and calibrate | *Blank: planned* | Measured on the course's own build. |
+| Time to build, wire and calibrate | *Blank: planned* | Measured on our own build. |
 | Upkeep | *Blank: planned* | Hours a month spent re-calibrating, re-tightening and replacing worn parts, once a real arm has run long enough to say. |
 
 A rough allowance of **US$130–200** in money covers the arm, a webcam,
 spare parts and shipping in most cases. That is an allowance, not a
-quote. The time is the larger cost, and the course's measured numbers
-will replace the blanks above.
+quote. The time is the larger cost, and our measured numbers will
+replace the blanks above.
 
 ### What the first week on a real arm taught
 
-These all happened on the course's own arm between 2026-12-08 and
-2026-12-10. None was a fault in the arm's design; all of them are the
-kind of thing your technical person will meet.
+These all happened on our own arm between 2026-12-08 and 2026-12-10.
+None was a fault in the arm's design; all of them are the kind of thing
+your technical person will meet.
 
 - **Settings left over from a previous setup stopped it moving.** The
   servos keep their own limits on how far they may turn. An earlier
@@ -99,12 +102,12 @@ kind of thing your technical person will meet.
   arm that thinks it points 15° to one side picks from the wrong place.
 - **The power supply dips.** The servos run from a 5 V supply. During
   the range tests, single readings dropped well below 5 V on most
-  sweeps. The cause is not known yet. The course's code stops and
-  holds the arm if it sees two low readings in a row.
+  sweeps. The cause is not known yet. Our code stops and holds the arm
+  if it sees two low readings in a row.
 
 The lesson for a business: **budget for setup and calibration, and
 measure on your own arm.** Numbers from someone else's arm, including
-the course's, are a starting point.
+ours, are a starting point.
 
 ## Success rate and cycle time, for your job
 
@@ -121,15 +124,28 @@ Then ask what a failure costs you. A missed nut that a person picks up
 later is cheap. A dropped sample, a broken part or a stopped line is
 not.
 
-### The course's own numbers
+### Our own numbers
 
 | Measure | Value | Provenance |
 |---|---|---|
+| Chess moves finished, of every move tried, 2026-12-21 to 2026-12-22 | 13 of 41 | *measured*: a record for each, `datasets/trials/chess-*.yaml` |
+| Time of a finished chess move, median and slowest | 89 s and 196 s | *measured*: from the same records |
 | Pick-and-place success rate, one object, 20 trials | — | *planned*: from the real 20-trial run |
 | Cycle time per pick, median and slowest | — | *planned*: from the same run |
 | Placement error, in mm | — | *planned*: from the same run |
 | What failed, and how often (missed grasp, dropped, wrong place, stopped itself) | — | *planned*: from the same run |
 | Sorting several kinds of object into bowls (Season 1 capstone) | — | *planned*: stages 7 and 8 are not built yet |
+
+**The chess figures are for chess moves, not for a customer's part.**
+Each finished move took one pawn from one square to another, with a
+person at the arm, and in 12 of the 13 that pawn was the only piece on
+the board. The other 28 tries were stopped by the arm's own checks or by
+a person, some of them before the arm moved. These figures show where one
+robot app stands. They do not say how often the arm would pick up your
+part, or how fast.
+
+**A block has been tried too, by a trained model (ACT).** On 2026-12-13
+it touched the block, and picked it up in 0 of 6 runs.
 
 The one published sorting figure nearby is not ours: the SmolVLA paper
 reports 70% on a sorting task with the SO-100, the SO-101's
@@ -146,15 +162,16 @@ promise.
 3. **Run enough attempts.** Twenty is a minimum, and it does not say
    much. Out of 20, the uncertainty is wide:
 
-   | Result | The true rate is likely between |
-   |---|---|
-   | 20 out of 20 | about 84% and 100% |
-   | 18 out of 20 | about 70% and 97% |
-   | 14 out of 20 | about 48% and 86% |
+    | Result | The true rate is likely between |
+    |---|---|
+    | 20 out of 20 | about 84% and 100% |
+    | 18 out of 20 | about 70% and 97% |
+    | 14 out of 20 | about 48% and 86% |
 
-   These are worked examples of the arithmetic (95% Wilson intervals),
-   not measurements. If you need to know the rate is above 95%, plan on
-   well over 100 attempts.
+    These are worked examples of the arithmetic (95% Wilson intervals),
+    not measurements. If you need to know the rate is above 95%, plan on
+    well over 100 attempts.
+
 4. **Time every attempt** with a clock, not by estimate, and keep the
    slowest as well as the typical one.
 5. **Note every failure and its cause.** Most of what makes an arm
@@ -170,16 +187,16 @@ datasheet or assumed.
 ## Safety and responsibility
 
 The SO-101 is light and its servos are small, but it can pinch a
-finger, knock things off a table and swing faster than you expect. The
-course's own [safety page](safety.md) says it plainly: **software limits
-are not a safety system.**
+finger, knock things off a table and swing faster than you expect. Our
+own [safety page](safety.md) says it plainly: **software limits are not
+a safety system.**
 
-**What the course's layered limits do.** On the course's arm, each
-command is checked several times before it reaches a servo: the servos'
-own stored limits, the measured range with a margin, a speed cap, and
-checks that stop the arm if a joint falls behind, a servo reports a
-fault, or the supply sags. On any of these the arm holds where it is.
-They catch mistakes in programs and settings.
+**What our layered limits do.** On our arm, each command is checked
+several times before it reaches a servo: the servos' own stored limits,
+the measured range with a margin, a speed cap, and checks that stop the
+arm if a joint falls behind, a servo reports a fault, or the supply
+sags. On any of these the arm holds where it is. They catch mistakes in
+programs and settings.
 
 **What they do not protect against.**
 
@@ -206,8 +223,8 @@ They catch mistakes in programs and settings.
   fails on your task.
 - Do not use it where a failure could injure someone, damage something
   valuable, or breach a regulation. Industrial robots are assessed
-  against safety standards (such as ISO 10218). This arm, this course
-  and its code have not been, and are not offered as meeting any.
+  against safety standards (such as ISO 10218). This arm and our code
+  have not been, and are not offered as meeting any.
 
 Whether a robot is safe in your workplace is your decision and your
 responsibility. If in doubt, ask someone qualified in workplace safety
@@ -222,7 +239,7 @@ on it** for a commercial product or service.
 
 | Part | Licence | Commercial use |
 |---|---|---|
-| This course's code | Apache-2.0 | Allowed, with the licence's notice and attribution terms |
+| Our code: the course, the lab and the robot apps | Apache-2.0 | Allowed, with the licence's notice and attribution terms |
 | The SO-101's design (TheRobotStudio) | Apache-2.0 | Allowed, same terms |
 | The table clamp (MakerWorld) | Not recorded here | Check its page before building it into a product |
 | LeRobot (datasets, training) | Apache-2.0 | Allowed |
@@ -235,12 +252,13 @@ on it** for a commercial product or service.
 Two more things to check: **datasets** you download each have their own
 licence, and a model trained on one may be bound by it; and **other arm
 designs** are often non-commercial (EEZYbotARM and the AR4 were both
-rejected for this course for that reason).
+rejected for the course for that reason).
 
 ## The path through the course
 
-The course is long because it is written to make software engineers
-into robot software engineers. A business trial needs less of it.
+Your own technical person can run a trial from the course. It is long
+because it is written to make software engineers into robot software
+engineers, and a business trial needs less of it.
 
 **The owner** can read this page, [the SO-101](so101.md) and
 [safety](safety.md), and skip the rest.
@@ -272,32 +290,43 @@ no simulator and no Docker, using the course's own script.
 
 ## How 3VN can help
 
-3VNSYSTEMS wrote this course and its code, and runs the arm it is
-taught on. What exists today:
+3VN Robotics, part of 3VN Systems, takes enquiries about tasks like
+yours, builds robot apps and teaches the course, all on this arm.
 
-- **The course and its code, free and open.** The course is at
-  [3vnsystems.com/robotics](https://3vnsystems.com/robotics/), every
-  lesson with the SO-101 simulated beside it in the browser. The code is
-  on [GitHub](https://github.com/narsi97/3vn-robotics) under Apache-2.0,
-  so your technical person can use it and change it for your task.
+### Your own task
+
+We have been taking enquiries since 2026-12-22, and no customer task has
+been run yet. [Solutions](https://3vnsystems.com/robotics/solutions/)
+shows the four steps a task goes through and what already exists for
+each. To ask whether an open arm suits your job, email
+[3vnsystems@gmail.com](mailto:3vnsystems@gmail.com). It helps to say:
+
+- what the arm would pick up: size, weight, material, and how many
+  kinds;
+- where it would put them, and how exactly;
+- how many an hour or a day you need;
+- what a failure costs you: a part on the floor, a broken part, a
+  stopped line;
+- who works near where the arm would be.
+
+We reply by email. A first answer may well be "not yet" or "no", for the
+reasons on this page.
+
+### What else is here today
+
+- **The chess player, our first robot app.** It has been in trials on the
+  real arm since 2026-12-21, and
+  [Robot apps](https://3vnsystems.com/robotics/apps/) counts every move it
+  has tried.
+- **The course and its code, free and open.** [The
+  course](https://3vnsystems.com/robotics/robotics-software-engineering/)
+  puts a simulated SO-101 in your browser, with tasks for the lessons.
+  The code is on [GitHub](https://github.com/narsi97/3vn-robotics) under
+  Apache-2.0, so your technical person can use it and change it for your
+  task.
 - **Measured numbers, as they come in.** The blanks on this page are
-  filled in from the course's own arm as each run is done, with the date
-  and how it was measured. Nothing is filled in before it is measured.
+  filled in from our own arm as each run is done, with the date and how
+  it was measured. Nothing is filled in before it is measured.
 - **Questions about the course or the code.** Open an issue on
   [GitHub](https://github.com/narsi97/3vn-robotics/issues). Anyone can
   read the answer, so do not put anything private in it.
-- **Talking about your own task.** 3VNSYSTEMS builds software for small
-    businesses. To ask whether an open arm suits your job, use *Need
-    software for your business?* on [3vnsystems.com](https://3vnsystems.com/),
-    choose *Something else*, or email
-    [3vnsystems@gmail.com](mailto:3vnsystems@gmail.com). It helps to say:
-    - what the arm would pick up: size, weight, material, and how many
-      kinds;
-    - where it would put them, and how exactly;
-    - how many an hour or a day you need;
-    - what a failure costs you: a part on the floor, a broken part, a
-      stopped line;
-    - who works near where the arm would be.
-
-    We reply by email. A first answer may well be "not yet" or "no", for
-    the reasons on this page.

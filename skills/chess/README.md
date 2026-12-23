@@ -1,10 +1,11 @@
 # skills/chess/
 
-The SO-101 plays chess. A scripted mover finds the board with the wrist
-camera, plans each grip and carries a piece from square to square; a
-local web page (`app/`) sets up a game and plays it with the arm. A skill:
-it drives the arm through the arm's own interface and owns nothing of the
-arm ([ADR-0007](../../docs/decisions/0007-components.md)).
+The SO-101 makes chess moves on a real board, one at a time. A scripted
+mover finds the board with the wrist camera, plans each grip and carries a
+piece from square to square; a local web page (`app/`) sets up a game and
+sends its moves to the arm. A skill: it drives the arm through the arm's
+own interface and owns nothing of the arm
+([ADR-0007](../../docs/decisions/0007-components.md)).
 
 ## Test it alone
 
