@@ -26,7 +26,7 @@ and refuses a lab it cannot build.
 | `capture.js` | The recorder's picture encoder, a worker |
 | `flow.js` | The build-up panel |
 | `fetch_lab.sh` | three.js, pinned and checksummed (`make lab-fetch`; `make site` runs it) |
-| `test_flow.py` | The suite `make lab-test` runs |
+| `test_flow.py`, `test_tasks.py` | The suites `make lab-test` runs: the build-up page, and the lessons' tasks |
 
 ## Interface
 

@@ -95,9 +95,9 @@ lessons:
         - do: Predict which way a positive `shoulder_pan` swings the arm. Then drag it to its upper limit.
           hint: Look at where its blue axis points before you drag.
           check: {joint: shoulder_pan, at: upper}
-        - do: Bend the elbow as far as it goes one way.
+        - do: Bend the elbow to its lower limit, −97°.
           check: {joint: elbow_flex, at: lower}
-        - do: Now as far as it goes the other way. It bends both ways.
+        - do: Now to its upper limit, +97°. It bends as far both ways.
           check: {joint: elbow_flex, at: upper}
         - do: Roll the wrist to its lower limit. Its range is not symmetric.
           check: {joint: wrist_roll, at: lower}

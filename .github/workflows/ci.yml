@@ -152,6 +152,10 @@ jobs:
         run: |
           pip install --quiet pyyaml==6.0.2 markdown==3.7
           python3 course/builder/build_site.py --root . --out /tmp/site --clean
+      - name: Every glossary term has a keep-or-translate decision
+        run: python3 course/recordings/check_terms.py
+      - name: A lab task that passes at one limit says which
+        run: python3 lab/test_tasks.py
 
   # The host tools: Python on the runner, as on the Mac, never in the
   # container. The venv is made here with OpenCV's headless build, so the
