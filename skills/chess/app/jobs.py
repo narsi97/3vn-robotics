@@ -13,7 +13,11 @@ questions changes: the same words, the same answers, the same refusals.
 
 Stop is Ctrl-C: SIGINT, which the mover takes as the person at the arm
 stopping it (it holds the arm where it is, saves the record, and asks
-before letting the arm go limp).
+before letting the arm go limp). It works however the app was started
+(HEAR_STOP). A run that has not taken it after STOP_LATE s is late, and
+the page says so and what to do: cut the arm's power, or answer the
+question the run still waits at. The app does not kill a late run: it
+would then neither save its record nor ask before letting the arm go.
 
 Only one program at a time: the servo board's port, and the camera, take
 one user.
@@ -24,6 +28,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -55,6 +60,28 @@ KINDS = (
 
 WHITE_PAIR = re.compile(r'seen from the arm: (\w+) or (\w+)')
 
+#: Every run starts as these lines, which give Ctrl-C back its default and then become the mover (exec: the
+#: same process). A child inherits Ctrl-C ignored or blocked, and Python then leaves it so: in an app started
+#: as a script's background job (`server.py ... &`: the shell has it ignore Ctrl-C) Stop did nothing, and the
+#: arm went on (2026-12-23). Here, not in the server, so it holds for whatever starts a run; and not by
+#: preexec_fn, which can hang in a program with threads.
+HEAR_STOP = '''\
+import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+os.execvp(sys.argv[1], sys.argv[1:])
+'''
+#: s: a run that has not taken a Stop by then is late. It takes well under one, a second or two if a camera is
+#: just opening.
+STOP_LATE = 3.0
+#: What the mover writes once it has stopped, the arm holding where it is.
+HAS_STOPPED = re.compile(r'\s*(stopped|STOPPED)\b')
+#: The answers that stop a run or leave the arm holding.
+STOP_ANSWERS = ('no', 'stop', 'q', 'keep')
+#: The runs that never move the arm: late, they are no reason to cut its power (it may be holding itself up).
+#: One that comes to move it has to leave this list.
+NEVER_MOVE = ('board', 'reach', 'look')
+
 
 def classify(text):
     """(kind, the question without its keyboard hint, buttons or None for a typed answer)."""
@@ -80,6 +107,12 @@ def classify(text):
     return 'other', text.strip(), None
 
 
+def only_stops(question):
+    """The question after a Stop: only its answers that stop (one without any: q, which the mover takes as stop)."""
+    left = [b for b in question['buttons'] or [] if b['answer'] in STOP_ANSWERS]
+    return dict(question, buttons=left or [{'label': 'Stop', 'answer': 'q', 'style': 'danger'}])
+
+
 class Job:
     """One run of a program whose questions the page answers."""
 
@@ -98,6 +131,7 @@ class Job:
         self.started = self.ended = None
         self.returncode = None
         self.stopped = False
+        self.stop_at = None         # when Stop was pressed (monotonic), until the run has taken it
         self.proc = None
         self.lock = threading.Lock()
         self.done = threading.Event()
@@ -107,8 +141,9 @@ class Job:
         if self.log_path is not None and os.path.exists(self.log_path):
             self.log_start = os.path.getsize(self.log_path)
         self.started = time.time()
-        self.proc = subprocess.Popen(self.argv, cwd=self.cwd, env=self.env, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        self.proc = subprocess.Popen([sys.executable, '-I', '-S', '-c', HEAR_STOP, *self.argv], cwd=self.cwd,
+                                     env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, bufsize=0)
         threading.Thread(target=self._read, name=f'job-{self.name}', daemon=True).start()
         return self
 
@@ -129,7 +164,7 @@ class Job:
             if self.partial:
                 self.lines.append(self.partial)
                 self.partial = ''
-            self.question = None
+            self.question = self.stop_at = None
             self.returncode = self.proc.returncode
             self.ended = time.time()
             for pipe in (self.proc.stdin, self.proc.stdout):
@@ -157,25 +192,34 @@ class Job:
             *whole, self.partial = text.split('\n')
             self.lines.extend(whole)
             del self.lines[:-KEEP_LINES]
+            if any(HAS_STOPPED.match(line) for line in whole):
+                self.stop_at = None
             m = PROMPT.match('\n' + self.partial) if self.partial.startswith('>>> ') else None
             if m:
                 kind, shown, buttons = classify(m.group(1))
+                if kind == 'release':           # it has stopped: it asks before letting go
+                    self.stop_at = None
                 self.asked += 1
                 self.question = {'id': self.asked, 'kind': kind, 'text': shown, 'raw': m.group(1),
                                  'buttons': [{'label': b[0], 'answer': b[1], 'style': b[2]}
                                              for b in buttons] if buttons else None}
+                if self.stop_at is not None:    # the run missed the Stop, and went on to this
+                    self.question = only_stops(self.question)
             else:
                 self.question = None
 
     # -- the page
     def answer(self, text, question_id=None):
         with self.lock:
-            if self.question is None or self.proc is None or self.proc.poll() is not None:
+            if (self.question is None or self._stopping() == 'sent' or self.proc is None
+                    or self.proc.poll() is not None):
                 raise RuntimeError('nothing is waiting for an answer')
             if question_id is not None and int(question_id) != self.question['id']:
                 raise RuntimeError('that question has been answered already')
             self.answers.append({'question': self.question['raw'], 'answer': text})
             self.question = None
+            if self.stop_at is not None:        # an answer that stops it: it has as long again to do so
+                self.stop_at = time.monotonic()
             self.lines.append(self.partial + text)
             self.partial = ''
             try:
@@ -189,12 +233,29 @@ class Job:
         if self.proc is None or self.proc.poll() is not None:
             return False
         with self.lock:
-            # The question on the page goes at once: a late click on it must not answer the
-            # next one (after a stop, whether to let the arm go limp).
-            self.question = None
             self.stopped = True
+            if self.stop_at is None:            # pressed again, a late Stop is still as late
+                self.stop_at = time.monotonic()
+            if self.question is not None:
+                # The question goes off the page at once: a late click on it must not answer the next
+                # one (after a stop, whether to let the arm go limp). A run that missed the Stop still
+                # waits at it, so once late it comes back: under a new number, with only what stops.
+                self.asked += 1
+                self.question = only_stops(dict(self.question, id=self.asked))
         self.proc.send_signal(signal.SIGINT)
         return True
+
+    def _stopping(self):
+        """
+        A Stop the run has not taken yet: None if there is none; 'sent' while it has time to, no question
+        shown; then late, by where the run stands, for the page's words: 'waiting' at a question, 'still'
+        if it is one that never moves the arm, else 'moving' (it may be). Called with the lock held.
+        """
+        if self.stop_at is None or self.ended is not None:
+            return None
+        if time.monotonic() - self.stop_at < STOP_LATE:
+            return 'sent'
+        return 'waiting' if self.question is not None else 'still' if self.name in NEVER_MOVE else 'moving'
 
     def kill(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -219,9 +280,10 @@ class Job:
 
     def state(self, with_output=True):
         with self.lock:
+            stopping = self._stopping()
             out = {'name': self.name, 'title': self.title, 'meta': self.meta, 'running': self.running,
-                   'question': self.question, 'returncode': self.returncode, 'stopped': self.stopped,
-                   'started': self.started, 'ended': self.ended}
+                   'question': None if stopping == 'sent' else self.question, 'returncode': self.returncode,
+                   'stopped': self.stopped, 'stopping': stopping, 'started': self.started, 'ended': self.ended}
         if with_output:
             out['log'] = self.log_lines()
             out['output'] = self.output()[-300:]

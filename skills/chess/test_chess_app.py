@@ -12,7 +12,8 @@ The chess app (skills/chess/app/), offline: no arm, no camera.
 * the opponents: random moves, a pretend Stockfish speaking UCI, held to
   the moves the arm can make;
 * chess_mover's questions read from its output and answered, Stop as
-  Ctrl-C (a pretend mover that asks with pick_place's own words);
+  Ctrl-C (a pretend mover that asks with pick_place's own words), however
+  the app was started, and what the page is told when a run does not take it;
 * the setup's steps from the records, and what a failure says, in words;
 * the server: only this computer and the app's own page may press its
   buttons; the camera check; the pieces file checked before it is saved;
@@ -32,6 +33,9 @@ import math
 import os
 import pathlib
 import shutil
+import signal
+import socket
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -40,6 +44,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 import numpy as np
 import yaml
@@ -200,20 +205,27 @@ class Opponents(unittest.TestCase):
 # ------------------------------------------------------------------ the mover's questions
 
 PRETEND_MOVER = textwrap.dedent('''\
+    import signal
     import sys
+    import time
     sys.path.insert(0, {arm!r})
     import pick_place as pp
     import so101_bus as bus
+    if {deaf}:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)      # Ctrl-C lost here, whatever the app does
     try:
         if pp.ask('Type go to switch torque on:') != 'go':
             raise KeyboardInterrupt
         print('  torque on, holding', flush=True)
         pp.wait('A piece will be put down off the board: is that spot clear?')
         pp.go_on('Go over the pawn on e7')
+        print('  move over e7', flush=True)
+        time.sleep({motion})
         pp.go_on('Down to it')
         print('  done', flush=True)
     except KeyboardInterrupt:
         print('  stopped', flush=True)
+        time.sleep({closing})                             # its cameras closed, its record saved
         try:
             answer = input('\\n>>> Support the arm with a hand (the jaw lets go of anything it holds), then '
                            'press Enter on an empty line to release torque; anything else keeps it holding. ')
@@ -226,12 +238,12 @@ PRETEND_MOVER = textwrap.dedent('''\
 
 class Questions(unittest.TestCase):
 
-    def mover(self):
+    def mover(self, name='move', deaf=False, motion=0.0, closing=0.0):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix='chess_app_mover_'))
         self.addCleanup(shutil.rmtree, tmp, True)
         script = tmp / 'mover.py'
-        script.write_text(PRETEND_MOVER.format(arm=str(ROOT / 'arm')))
-        job = jobs.Job('move', [PYTHON, '-I', str(script)], cwd=str(ROOT), title='a pretend move')
+        script.write_text(PRETEND_MOVER.format(arm=str(ROOT / 'arm'), deaf=deaf, motion=motion, closing=closing))
+        job = jobs.Job(name, [PYTHON, '-I', str(script)], cwd=str(ROOT), title='a pretend move')
         self.addCleanup(job.kill)
         return job.start()
 
@@ -245,6 +257,25 @@ class Questions(unittest.TestCase):
                 self.fail('the run ended without asking: ' + '\n'.join(job.output()))
             time.sleep(0.02)
         self.fail('no question: ' + '\n'.join(job.output()))
+
+    def into_the_motion(self, job):
+        """Its questions answered up to the pretend arm moving. The last question's number."""
+        n = 0
+        for answer in ('go', '', ''):
+            n = self.question(job, after=n)['id']
+            job.answer(answer, n)
+        self.until(job, lambda: '  move over e7' in job.output(), 'the arm never moved')
+        return n
+
+    def until(self, job, true, why, timeout=10):
+        end = time.monotonic() + timeout
+        while not true():
+            if time.monotonic() > end:
+                self.fail(f'{why}: {job.state(with_output=False)}\n' + '\n'.join(job.output()))
+            time.sleep(0.02)
+
+    def stopping(self, job):
+        return job.state(with_output=False)['stopping']
 
     def test_the_movers_board_and_landing_questions_get_their_own_buttons(self):
         # As chess_mover asks them (its board: the camera by its fingers, white by the pieces; its look).
@@ -306,6 +337,107 @@ class Questions(unittest.TestCase):
         self.assertEqual(job.returncode, 1)
         self.assertIn('  Left holding, torque ON.', job.output())
         self.assertIn('Stopped', sf.explain(job.output(), job.returncode, job.stopped))
+
+    def test_stop_works_in_an_app_that_was_started_deaf_to_ctrl_c(self):
+        # A shell starts a script's background job (`server.py ... &`) with Ctrl-C ignored, and some
+        # programs start theirs with signals blocked. A child inherits either: on 2026-12-23 Stop answered
+        # "ok" in an app started so, and the (pretend) arm made 11 more motions.
+        def ignored():
+            return signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+        def blocked():
+            return signal.pthread_sigmask, signal.SIG_SETMASK, signal.pthread_sigmask(signal.SIG_BLOCK,
+                                                                                       {signal.SIGINT})
+        for start in (ignored, blocked):
+            with self.subTest(start.__name__):
+                undo, *was = start()
+                try:
+                    job = self.mover(motion=30)
+                finally:
+                    undo(*was)
+                n = self.into_the_motion(job)
+                self.assertTrue(job.stop())
+                q = self.question(job, timeout=5, after=n)
+                self.assertEqual(q['kind'], 'release', 'it stopped where it was, and asks before letting go')
+                job.answer('keep', q['id'])
+                self.assertTrue(job.wait(20))
+                self.assertIn('  stopped', job.output())
+                self.assertNotIn('  done', job.output())
+
+    def test_a_run_that_goes_on_after_stop_is_not_shown_as_normal(self):
+        job = self.mover(deaf=True, motion=2.0)
+        with mock.patch.object(jobs, 'STOP_LATE', 0.5):
+            n = self.into_the_motion(job)
+            self.assertIsNone(self.stopping(job))
+            job.stop()
+            self.assertEqual(self.stopping(job), 'sent')
+            self.until(job, lambda: self.stopping(job) != 'sent', 'the page was never told')
+            self.assertEqual(self.stopping(job), 'moving', 'cut the power')
+            job.stop()                             # pressed again and again: that must not hide it
+            self.assertEqual(self.stopping(job), 'moving')
+            # It comes to its next question: the arm waits there, and nothing on the page moves it on.
+            q = self.question(job, after=n)
+            self.assertEqual(self.stopping(job), 'waiting')
+            self.assertEqual((q['kind'], q['text']), ('step', 'Down to it'))
+            self.assertEqual([b['answer'] for b in q['buttons']], ['stop'])
+            job.answer('stop', q['id'])
+            q = self.question(job, after=q['id'])
+            self.assertIsNone(self.stopping(job), 'it has stopped')
+            self.assertEqual((q['kind'], [b['answer'] for b in q['buttons']]), ('release', ['', 'keep']))
+
+    def test_a_question_comes_back_if_the_run_did_not_take_the_stop(self):
+        # Stop takes the question off the page at once. A run that missed the Stop still waits at it: with
+        # nothing left to answer it waited forever.
+        job = self.mover(deaf=True)
+        with mock.patch.object(jobs, 'STOP_LATE', 0.5):
+            job.answer('go', self.question(job)['id'])
+            asked = self.question(job, after=1)
+            self.assertEqual([b['answer'] for b in asked['buttons']], ['', 'q'])
+            job.stop()
+            self.assertIsNone(job.state(with_output=False)['question'])
+            back = self.question(job, after=asked['id'])
+            self.assertEqual(self.stopping(job), 'waiting')
+            self.assertEqual((back['kind'], back['text']), (asked['kind'], asked['text']))
+            self.assertEqual([b['answer'] for b in back['buttons']], ['q'], 'only what stops it')
+            with self.assertRaises(RuntimeError):
+                job.answer('', asked['id'])        # a click on the question as it was: too late
+            job.answer('q', back['id'])
+            self.assertEqual(self.question(job, after=back['id'])['kind'], 'release')
+
+    def test_a_stop_the_run_took_is_never_called_late(self):
+        # Told to cut the power, the person would drop an arm that holds itself: not while a run that has
+        # stopped closes its cameras, however long that takes.
+        job = self.mover(motion=30, closing=2.5)
+        with mock.patch.object(jobs, 'STOP_LATE', 1.0):
+            n = self.into_the_motion(job)
+            job.stop()
+            told = set()
+            self.until(job, lambda: told.add(self.stopping(job)) or job.state(with_output=False)['question'],
+                       'it never asked')
+            self.assertLessEqual(told, {'sent', None})
+            self.assertEqual(self.question(job, after=n)['kind'], 'release')
+
+    def test_a_run_that_never_moves_the_arm_is_no_reason_to_cut_its_power(self):
+        job = self.mover(name='reach', deaf=True, motion=30)
+        with mock.patch.object(jobs, 'STOP_LATE', 0.1):
+            self.into_the_motion(job)
+            job.stop()
+            self.until(job, lambda: self.stopping(job) != 'sent', 'the page was never told')
+            self.assertEqual(self.stopping(job), 'still')
+
+    def test_after_a_stop_every_question_offers_only_what_stops(self):
+        for asked, answers in (
+                ('Type go to switch torque on:', ['no']),
+                ('Down to it [Enter goes on; anything else stops]', ['stop']),
+                ('Is that spot clear? [Enter; q quits]', ['q']),
+                ('Support the arm with a hand, then press Enter on an empty line to release torque; anything '
+                 'else keeps it holding.', ['keep']),
+                ('No click. Measured by hand? Type how far it is off, or Enter to skip:', ['q']),
+                ('Something the page has no buttons for', ['q'])):
+            kind, _, buttons = jobs.classify(asked)
+            left = jobs.only_stops({'kind': kind, 'buttons': [{'label': b[0], 'answer': b[1], 'style': b[2]}
+                                                              for b in buttons] if buttons else None})
+            self.assertEqual([b['answer'] for b in left['buttons']], answers, asked)
 
     def test_the_app_closing_leaves_the_arm_holding(self):
         runner = jobs.Runner()
@@ -534,6 +666,47 @@ class Server(unittest.TestCase):
         self.assertEqual((status, frame[:2]), (200, b'\xff\xd8'))
         steps = json.loads(self.call('/api/setup')[1])['steps']
         self.assertEqual(steps[0]['state'], 'done')
+
+    @unittest.skipIf(QUICK, 'QUICK: the runs on the fakes are left out')
+    def test_stop_in_an_app_a_script_started_in_the_background(self):
+        # The whole of it: the server started by a shell as `server.py ... &`, the real chess_mover (on the
+        # fakes) at its question, Stop pressed on the page.
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        shell = subprocess.Popen(['/bin/sh', '-c', '"$@" > /dev/null & echo $!; wait', 'sh', PYTHON, '-I',
+                                  str(HERE / 'app/server.py'), '--fake', str(scratch_world(self)), '--port',
+                                  str(port), '--no-browser'], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(shell.wait, 30)
+        self.addCleanup(shell.stdout.close)
+        self.addCleanup(os.kill, int(shell.stdout.readline()), signal.SIGTERM)
+        self.base = f'http://127.0.0.1:{port}'
+
+        def until(true, why):
+            end = time.monotonic() + 20
+            while time.monotonic() < end:
+                try:
+                    state = json.loads(self.call('/api/state')[1])
+                except OSError:                    # not listening yet
+                    state = None
+                if state and true(state):
+                    return state
+                time.sleep(0.1)
+            self.fail(f'{why}: {state and state["job"]}')
+        self.assertEqual(until(lambda s: True, 'the app did not start')['mode'], 'fake')
+        self.assertEqual(self.call('/api/run', {'kind': 'rest'})[0], 200)
+        until(lambda s: s['job'] and s['job']['question'], 'Rest never asked')
+        self.assertEqual(self.call('/api/stop', {})[0], 200)
+        state = until(lambda s: not s['busy'], 'still running after Stop')
+        self.assertEqual(state['arm']['state'], 'holding', 'and the arm was not let go')
+
+    def test_the_page_says_when_a_stop_did_not_work(self):
+        page, script = (self.call(p)[1].decode() for p in ('/', '/static/app.js'))
+        self.assertIn('id="not-stopped"', page)
+        words = script.split('const NOT_STOPPED = {')[1].split('\n};')[0]
+        for stands in ('moving', 'waiting', 'still'):
+            self.assertIn(f'\n  {stands}: [', words)
+        self.assertIn('Switch the arm\\\'s power off now', words.split('moving: [')[1].split('],')[0])
 
     def test_a_bad_pieces_file_is_not_saved(self):
         before = self.app.paths.pieces.read_text()
