@@ -218,6 +218,29 @@ jobs:
         run: ./scripts/fetch_so101.sh
       - run: make ${{ matrix.suite }}
 
+  # The policy skill (LeRobot's ACT and SmolVLA, from the Mac) on the host
+  # tools' terms: no arm, no camera, a simulated servo bus. Not make
+  # policy-test: its policy-setup installs LeRobot and torch (about
+  # 1.3 GB), which only the POLICY_SMOKE tests run and one more test
+  # imports; without them those skip.
+  policy:
+    name: policy skill (without LeRobot)
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'policy')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: The policy venv, without LeRobot
+        run: |
+          python3 -m venv .venv-policy
+          .venv-policy/bin/pip install --quiet numpy pyyaml pyarrow pillow pandas opencv-python-headless pyserial
+      - name: Upstream's SO-101 description (pinned; a test measures its meshes)
+        run: ./scripts/fetch_so101.sh
+      - run: .venv-policy/bin/python -I skills/policy/test_policy_arm.py
+
   lab:
     name: lab
     needs: changes
