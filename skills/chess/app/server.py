@@ -34,10 +34,9 @@ import webbrowser
 import yaml
 
 HERE = pathlib.Path(__file__).resolve().parent
-SCRIPTS = HERE.parent
-ROOT = SCRIPTS.parent
-sys.path.insert(0, str(SCRIPTS))
-sys.path.insert(0, str(HERE))
+CHESS = HERE.parent          # skills/chess: the mover
+ROOT = HERE.parents[2]
+sys.path[:0] = [str(HERE), str(CHESS), str(ROOT / 'arm'), str(ROOT / 'vision')]
 import camera as cam  # noqa: E402
 import engine  # noqa: E402
 import game as chess  # noqa: E402
@@ -124,7 +123,7 @@ class App:
         if self.fake:
             return [self.python, '-I', str(HERE / 'fake_mover.py'), '--world', str(self.fake_world),
                     '--pace', str(self.pace), '--', *(['first-look'] if first_look else []), *args]
-        script = HERE / 'first_look.py' if first_look else SCRIPTS / 'chess_mover.py'
+        script = HERE / 'first_look.py' if first_look else CHESS / 'chess_mover.py'
         return [self.python, '-I', str(script), *args]
 
     def ports(self):

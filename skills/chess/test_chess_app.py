@@ -45,9 +45,8 @@ import numpy as np
 import yaml
 
 HERE = pathlib.Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE / 'chess_app'))
+ROOT = HERE.parents[1]
+sys.path[:0] = [str(HERE / 'app'), str(HERE), str(ROOT / 'arm'), str(ROOT / 'vision')]
 import engine  # noqa: E402
 import game as chess  # noqa: E402
 import jobs  # noqa: E402
@@ -202,7 +201,7 @@ class Opponents(unittest.TestCase):
 
 PRETEND_MOVER = textwrap.dedent('''\
     import sys
-    sys.path.insert(0, {scripts!r})
+    sys.path.insert(0, {arm!r})
     import pick_place as pp
     import so101_bus as bus
     try:
@@ -231,7 +230,7 @@ class Questions(unittest.TestCase):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix='chess_app_mover_'))
         self.addCleanup(shutil.rmtree, tmp, True)
         script = tmp / 'mover.py'
-        script.write_text(PRETEND_MOVER.format(scripts=str(HERE)))
+        script.write_text(PRETEND_MOVER.format(arm=str(ROOT / 'arm')))
         job = jobs.Job('move', [PYTHON, '-I', str(script)], cwd=str(ROOT), title='a pretend move')
         self.addCleanup(job.kill)
         return job.start()

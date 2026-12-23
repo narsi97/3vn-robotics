@@ -32,7 +32,8 @@ import cv2
 import numpy as np
 import yaml
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / 'arm'), str(HERE.parents[1] / 'vision')]
 import chess_mover as cm  # noqa: E402
 import keep_clear  # noqa: E402
 import wrist_camera as wc  # noqa: E402

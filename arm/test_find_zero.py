@@ -10,6 +10,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / 'lab'))  # build_lab
 import find_zero as fz  # noqa: E402
 import servo_ids as si  # noqa: E402
 

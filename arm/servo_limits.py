@@ -30,7 +30,7 @@ import sys
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'arm'))
 import servo_ids as si  # noqa: E402
 import so101_bus as bus  # noqa: E402  (reads, read-back writes, the rest pose, the kinematics)
 from so101_bus import FOLDED, read  # noqa: E402,F401

@@ -91,8 +91,8 @@ import time
 import numpy as np
 import yaml
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'arm'))
 import keep_clear  # noqa: E402  (the wrist camera mount kept clear of the arm)
 import pick_place as pp  # noqa: E402  (Arm, the prompts, check, show_state, arm_with_go)
 import so101_bus as bus  # noqa: E402  (the bus, the speed cap and every stop)
@@ -276,7 +276,7 @@ class LatestFrame:
 
     @classmethod
     def open(cls, index):
-        camera_host = bus.load('camera_host', ROOT / 'scripts/camera_host.py')
+        camera_host = bus.load('camera_host', ROOT / 'vision/camera_host.py')
         return cls(camera_host.open_camera(index, 640, 480, autofocus=True))
 
     def _loop(self):

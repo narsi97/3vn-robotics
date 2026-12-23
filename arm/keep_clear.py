@@ -29,7 +29,7 @@ import sys
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'lab'))   # build_lab: the URDF as the lab reads it
 import build_lab  # noqa: E402  (parse_urdf, mesh_path, VENDOR: what the lab is built from)
 
 

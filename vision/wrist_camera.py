@@ -58,8 +58,8 @@ import yaml
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(ROOT / 'src' / 'threevn_perception'))
+sys.path[:0] = [str(HERE), str(ROOT / 'arm'), str(ROOT / 'lab'),
+                str(ROOT / 'src' / 'threevn_perception')]
 import build_lab  # noqa: E402  (parse_urdf: the arm as the lab and keep_clear read it)
 import camera_host  # noqa: E402  (find_corners, open_camera, camera_source, PATTERN)
 from keep_clear import _about, _frame  # noqa: E402

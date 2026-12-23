@@ -151,7 +151,7 @@ def collect(args, provenance):
     from threevn_perception.detector import as_rgb, colour_mask, largest_blob
     # The cube's centre in the tool frame when the jaws are closed on it,
     # measured for the grasp lesson.
-    sys.path.insert(0, HERE)
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'scripts'))
     from verify_so101_grasp import PINCH
 
     class Watch(Node):

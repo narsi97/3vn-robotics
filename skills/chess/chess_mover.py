@@ -101,8 +101,9 @@ import time
 import numpy as np
 import yaml
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path[:0] = [str(HERE), str(ROOT / 'arm'), str(ROOT / 'vision')]
 import chess_board as cb  # noqa: E402
 import keep_clear  # noqa: E402
 import pick_place as pp  # noqa: E402

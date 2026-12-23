@@ -44,7 +44,7 @@ import pathlib
 import numpy as np
 import yaml
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 RECORDS = ROOT / 'datasets/calibration'
 PIECES = RECORDS / 'chess-pieces.yaml'
 BOARD_LATEST = RECORDS / 'chess-board-latest.txt'

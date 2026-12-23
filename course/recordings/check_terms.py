@@ -35,8 +35,8 @@ import sys
 
 import yaml
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-TERMS = ROOT / 'recordings' / 'terms.yaml'
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+TERMS = ROOT / 'course' / 'recordings' / 'terms.yaml'
 LISTS = ('never_translate', 'keep_in_english', 'translate')
 
 

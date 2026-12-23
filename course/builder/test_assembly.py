@@ -13,14 +13,15 @@ import copy
 import datetime
 import math
 import pathlib
+import sys
 import unittest
 
 import yaml
 
-import build_assembly as ba
-import build_lab
-
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(1, str(ROOT / 'lab'))
+import build_assembly as ba  # noqa: E402
+import build_lab  # noqa: E402
 PROFILE = 'so101_follower'
 REAL = ba.load(ROOT, PROFILE)
 ROBOT = yaml.safe_load((ROOT / 'src/threevn_robot_description/config' /

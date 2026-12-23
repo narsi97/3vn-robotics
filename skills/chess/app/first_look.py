@@ -30,7 +30,7 @@ import types
 import yaml
 
 HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+sys.path[:0] = [str(HERE.parent), str(HERE.parents[2] / 'arm'), str(HERE.parents[2] / 'vision')]
 import chess_board as cb  # noqa: E402
 import chess_mover as cm  # noqa: E402
 import pick_place as pp  # noqa: E402

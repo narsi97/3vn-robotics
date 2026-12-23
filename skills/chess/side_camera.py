@@ -102,8 +102,8 @@ import numpy as np
 import yaml
 
 HERE = pathlib.Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(HERE))
+ROOT = HERE.parents[1]
+sys.path[:0] = [str(HERE), str(ROOT / 'vision')]
 import board_find as bf  # noqa: E402
 import chess_board as cb  # noqa: E402
 

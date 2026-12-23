@@ -46,7 +46,7 @@ import xml.etree.ElementTree as ET
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'arm'))
 import servo_ids  # noqa: E402  (encode, parse, Link, read, write: the wire)
 
 

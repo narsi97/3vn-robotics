@@ -86,7 +86,7 @@ import numpy as np
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'arm'))
 import so101_bus as bus  # noqa: E402  (the servos, the calibration, every stop)
 from so101_bus import (  # noqa: E402,F401  (pick_place's own names for them)
     FOLD_ABOVE, FOLDED, GRIP_TORQUE, MARGIN, PROFILE, RAD_PER_COUNT, REG_MODE, SETUP_MARGIN, SPEED,
@@ -396,7 +396,7 @@ class Arm(bus.Bus):
 class Camera:
     def __init__(self, index, window):
         import cv2  # noqa: PLC0415
-        camera_host = _load('camera_host', ROOT / 'scripts/camera_host.py')
+        camera_host = _load('camera_host', ROOT / 'vision/camera_host.py')
         self.cv2 = cv2
         try:
             self.capture = camera_host.open_camera(index, 640, 480, autofocus=True)

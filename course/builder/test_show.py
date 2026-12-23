@@ -13,7 +13,7 @@ import unittest
 import build_show as bs
 import show_terminal
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 STEPS = [{'do': 'one', 'run': 'make a', 'expect': 'ok'},
          {'do': 'two', 'run': 'make b\nmake c'}]
 

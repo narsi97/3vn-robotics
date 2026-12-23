@@ -125,10 +125,12 @@ import urllib.parse
 
 import yaml
 
-import build_assembly
-import build_flow
-import build_lab
-import build_show
+# The lab's builders are the lab's (lab/): its interface to this one.
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[2] / 'lab'))
+import build_assembly  # noqa: E402
+import build_flow  # noqa: E402
+import build_lab  # noqa: E402
+import build_show  # noqa: E402
 
 #: The reading order for the reference section. Anything in docs/ not
 #: named here is still rendered, under "Everything else" -- so adding a

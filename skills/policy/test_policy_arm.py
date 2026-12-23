@@ -33,7 +33,7 @@ import numpy as np
 import yaml
 
 HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / 'arm')]
 import pick_place as pp  # noqa: E402
 import policy_arm as pa  # noqa: E402
 import so101_bus as sb  # noqa: E402

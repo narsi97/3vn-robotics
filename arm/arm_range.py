@@ -59,7 +59,7 @@ import numpy as np
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'arm'))
 import pick_place as pp  # noqa: E402  (the Arm and its planning, the fold, the prompts)
 import servo_ids as si  # noqa: E402
 import so101_bus as bus  # noqa: E402  (the bus, its registers and every stop)
