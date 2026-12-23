@@ -205,19 +205,29 @@ function render(s) {
   }).catch(() => {});
 }
 
-fetch('api/version').then(r => r.json()).then(v => {
-  const order = ['robot_id', 'software_version', 'git_commit', 'robot_model',
-                 'config_profile', 'hardware_target', 'firmware_version',
-                 'deployed_at'];
-  rows($('version'), order.map(k => {
-    const val = v[k] ?? 'unknown';
-    const unknown = val === 'unknown';
-    return `<tr><td class="k">${k.replace(/_/g, ' ')}</td>` +
-           `<td class="v"${unknown ? ' style="color:var(--warn)"' : ''}>${esc(val)}</td></tr>`;
-  }).join(''));
-  chip($('target'), v.hardware_target === 'unknown' ? 'target unset' : v.hardware_target, '');
-  $('foot').textContent = `reported ${v.reported_at}`;
-}).catch(() => {});
+// Which robot this is, and what runs it, the robot says itself, and it may
+// be started, or changed for another, after this page was opened. So ask
+// again, and redraw only what changed: a commit can still be selected.
+const RUN_BY = { gz: 'simulator (Gazebo)', unknown: 'target unknown' };
+let versionShown = '';
+function showVersion() {
+  fetch('api/version').then(r => r.json()).then(v => {
+    const order = ['robot_id', 'software_version', 'git_commit', 'robot_model',
+                   'config_profile', 'hardware_target', 'firmware_version',
+                   'deployed_at'];
+    const table = order.map(k => {
+      const val = v[k] ?? 'unknown';
+      const unknown = val === 'unknown';
+      return `<tr><td class="k">${k.replace(/_/g, ' ')}</td>` +
+             `<td class="v"${unknown ? ' style="color:var(--warn)"' : ''}>${esc(val)}</td></tr>`;
+    }).join('');
+    if (table !== versionShown) rows($('version'), versionShown = table);
+    chip($('target'), RUN_BY[v.hardware_target] || v.hardware_target, '');
+    $('foot').textContent = `reported ${v.reported_at}`;
+  }).catch(() => {});
+}
+showVersion();
+setInterval(showVersion, 5000);
 
 let source;
 function connect() {

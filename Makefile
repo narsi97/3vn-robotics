@@ -1067,15 +1067,16 @@ endif
 # without killing them.
 #
 # THREEVN_GIT_COMMIT is passed through so the version block is real rather
-# than "unknown"; in production CI injects it at image build time.
+# than "unknown"; in production CI injects it at image build time. Which
+# robot is running, and on what, is not passed: this cannot know, and the
+# robot says so itself. PROFILE and TARGET here called the arm in Gazebo,
+# and the real one, `mock`.
 dash: build
 	@echo ""
 	@echo "  dashboard -> $(DASH)"
 	@echo ""
 	$(RUN_TTY) "THREEVN_GIT_COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown) \
 	            THREEVN_GIT_BRANCH=$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown) \
-	            THREEVN_TARGET=$(TARGET) \
-	            THREEVN_PROFILE=$(PROFILE) \
 	            ros2 launch threevn_dashboard dashboard.launch.py"
 
 # The full end-to-end acceptance run (spec section 50). Needs a robot
