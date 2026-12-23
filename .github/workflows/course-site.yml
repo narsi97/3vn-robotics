@@ -3,7 +3,7 @@
 #   pull request / merge to main  →  course-check → site → docker build
 #                                    (nothing pushed, no secrets, GitHub's runners)
 #
-# The course site: docs/ and course/ rendered by scripts/build_site.py and
+# The course site: docs/ and course/ rendered by course/builder/build_site.py and
 # served by nginx on the shared host, at 3vnsystems.com/robotics/. Robot
 # releases are release.yml.
 #
@@ -31,21 +31,13 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      # The course and its site builder (course/builder/: the builder, the
+      # show, their tests and the tokens every colour comes from).
       - 'course/**'
-      - 'scripts/build_site.py'
-      - 'scripts/build_lab.py'
-      - 'scripts/build_assembly.py'
-      - 'scripts/build_flow.py'
-      - 'scripts/test_flow.py'
-      - 'scripts/test_assembly.py'
-      - 'scripts/build_show.py'
-      - 'scripts/show_*.py'
-      - 'scripts/test_show*.py'
-      - 'scripts/show/**'
+      # The browser lab: its builders, scripts and the three.js fetch.
+      - 'lab/**'
       - '.github/workflows/**'
       - 'docker/Dockerfile'
-      - 'scripts/lab/**'
-      - 'scripts/fetch_lab.sh'
       - 'scripts/fetch_so101.sh'
       # The lab reads the profile and the teleop, and its Code view
       # extracts snippets from anywhere in the source.
@@ -56,30 +48,18 @@ on:
       - 'docker/Dockerfile.site.dockerignore'
       - 'docker/nginx/**'
       - '.github/workflows/course-site.yml'
-      # The tokens every colour comes from, and the records the company
-      # pages count.
-      - 'scripts/vendor/**'
-      - 'scripts/test_topics.py'
-      - 'scripts/test_company.py'
+      # The records the company pages count.
       - 'datasets/trials/**'
   pull_request:
     paths:
       - 'docs/**'
+      # The course and its site builder (course/builder/: the builder, the
+      # show, their tests and the tokens every colour comes from).
       - 'course/**'
-      - 'scripts/build_site.py'
-      - 'scripts/build_lab.py'
-      - 'scripts/build_assembly.py'
-      - 'scripts/build_flow.py'
-      - 'scripts/test_flow.py'
-      - 'scripts/test_assembly.py'
-      - 'scripts/build_show.py'
-      - 'scripts/show_*.py'
-      - 'scripts/test_show*.py'
-      - 'scripts/show/**'
+      # The browser lab: its builders, scripts and the three.js fetch.
+      - 'lab/**'
       - '.github/workflows/**'
       - 'docker/Dockerfile'
-      - 'scripts/lab/**'
-      - 'scripts/fetch_lab.sh'
       - 'scripts/fetch_so101.sh'
       # The lab reads the profile and the teleop, and its Code view
       # extracts snippets from anywhere in the source.
@@ -90,11 +70,7 @@ on:
       - 'docker/Dockerfile.site.dockerignore'
       - 'docker/nginx/**'
       - '.github/workflows/course-site.yml'
-      # The tokens every colour comes from, and the records the company
-      # pages count.
-      - 'scripts/vendor/**'
-      - 'scripts/test_topics.py'
-      - 'scripts/test_company.py'
+      # The records the company pages count.
       - 'datasets/trials/**'
 
 permissions:

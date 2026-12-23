@@ -81,13 +81,13 @@ namespace reg
 {
 constexpr uint8_t kId = 5;                   // 1 byte, EEPROM
 // The four below were checked on the real servos, 2026-12-09/10, by the
-// Mac's own bus code (scripts/servo_limits.py, scripts/pick_place.py),
+// Mac's own bus code (arm/servo_limits.py, arm/pick_place.py),
 // not by this file: 9 and 11 read back the limits that script wrote,
 // 33 read 0 on all six, 48 read 1000 and took 500 on the jaw.
 constexpr uint8_t kMinPositionLimit = 9;     // 2 bytes, EEPROM: every goal is clamped to it
 constexpr uint8_t kMaxPositionLimit = 11;    // 2 bytes, EEPROM
 // The position loop's P gain, and the EEPROM lock. Read on the real
-// servos 2026-12-12 (scripts/gain_test.py): P 16, the value LeRobot's
+// servos 2026-12-12 (arm/gain_test.py): P 16, the value LeRobot's
 // so_follower configure() writes (the factory's is 32), lock 1. With the
 // lock shut, a gain written lasts until power-off: RAM only.
 constexpr uint8_t kPositionP = 21;           // 1 byte, EEPROM area
@@ -116,7 +116,7 @@ constexpr uint8_t kAngleSensor = 0x02;
 constexpr uint8_t kOverheat = 0x04;
 constexpr uint8_t kOvercurrent = 0x08;
 constexpr uint8_t kOverload = 0x20;
-/// The flags that stop the arm. The same set scripts/pick_place.py stops on.
+/// The flags that stop the arm. The same set arm/pick_place.py stops on.
 constexpr uint8_t kStop = kAngleSensor | kOverheat | kOvercurrent | kOverload;
 }  // namespace fault
 

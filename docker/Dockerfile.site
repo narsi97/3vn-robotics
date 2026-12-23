@@ -18,25 +18,25 @@ WORKDIR /src
 # fetch_lab.sh pins a three.js release and checks every file's. A build
 # that cannot get the pinned bytes fails here, and the site already being
 # served stays up.
-COPY scripts/fetch_so101.sh scripts/fetch_lab.sh ./scripts/
-RUN ./scripts/fetch_so101.sh && ./scripts/fetch_lab.sh
+COPY scripts/fetch_so101.sh ./scripts/
+COPY lab/fetch_lab.sh ./lab/
+RUN ./scripts/fetch_so101.sh && ./lab/fetch_lab.sh
 COPY docs ./docs
 COPY VERSION ./
+# The lessons, and in course/builder/ the site builder itself: its
+# scripts, the lesson pictures (`show:`: the registry, each kind's module
+# and script) and every colour on every page, 3vn-design's tokens for 3VN
+# Robotics, vendored with the commit they came from (shell.css starts
+# with them).
 COPY course ./course
-COPY scripts/build_site.py scripts/build_lab.py scripts/build_assembly.py scripts/build_flow.py ./scripts/
-COPY scripts/lab ./scripts/lab
-# Every colour on every page: 3vn-design's tokens for 3VN Robotics,
-# vendored with the commit they came from. shell.css starts with them.
-COPY scripts/vendor ./scripts/vendor
+# The lab and the build-up page: their builders and their scripts.
+COPY lab/build_lab.py lab/build_flow.py lab/lab.js lab/serial.js lab/capture.js lab/flow.js ./lab/
 # The robot apps' trial records (datasets/trials/), which the front page
 # and Robot apps count. Only those pass the .dockerignore; datasets/
 # itself is always there (.gitkeep), so this holds before any record is.
 COPY datasets ./datasets
-# The lesson pictures (`show:`): the registry, each kind's module and
-# script, and the files the pipeline and layers kinds draw from, which
-# they read at build.
-COPY scripts/build_show.py scripts/show_*.py ./scripts/
-COPY scripts/show ./scripts/show
+# The files the pipeline and layers pictures draw from, which they read
+# at build.
 COPY .github/workflows ./.github/workflows
 COPY docker/Dockerfile ./docker/Dockerfile
 # The lab reads the robot from its profile and its jog steps from the
@@ -54,7 +54,7 @@ COPY Makefile ./
 # a published footer is worse than no footer.
 ARG THREEVN_GIT_COMMIT=unknown
 ENV THREEVN_GIT_COMMIT=${THREEVN_GIT_COMMIT}
-RUN python3 scripts/build_site.py --root /src --out /site --clean
+RUN python3 course/builder/build_site.py --root /src --out /site --clean
 
 # The stable line, pinned: an unpinned tag changes under a rebuild.
 FROM nginx:1.30-alpine

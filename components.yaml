@@ -1,0 +1,255 @@
+# The components of this repository (docs/decisions/0007-components.md).
+#
+# A component is a set of paths with an owner, a README, tests that run on
+# their own and an interface: what other components may use. The rest of
+# it is its own business. This file is the one list of them. Two programs
+# read it:
+#
+#   .github/components/check_boundaries.py   the boundary check (make boundary-check, CI)
+#   .github/components/changed.py            which CI jobs a change needs
+#
+# and .github/CODEOWNERS follows it, one section per component (the
+# boundary check holds every path here to a line there).
+#
+# Per component:
+#
+#   paths       what it holds: a folder (ending in /), a file, or a glob. A
+#               file belongs to the component with the most specific claim.
+#   readme      what it is for, how to test it alone, its interface.
+#   test        the make target that runs its tests alone.
+#   uses        the components it imports from (the check holds this true),
+#               so a change to one of those runs this one's CI job too.
+#   watches     paths outside it whose change runs its CI job as well:
+#               files it reads, not code it imports.
+#   interface   modules: what other components may import from it.
+#               test_modules: test helpers other components' TESTS may import.
+#               files, entry_points: for people; nothing checks them.
+#   maintainer_only: changes are the maintainer's to review, whoever else
+#               helps with the rest (see .github/CODEOWNERS).
+#
+# Widening an interface is a decision, not a fix: "an interface that grows
+# every time a change needs to cross it is no boundary" (ADR-0007).
+
+# The folders the host tools put on sys.path. Each .py file directly in one
+# is a module, imported by its bare name, so module names are unique across
+# all of them.
+python_path:
+  - arm
+  - vision
+  - skills/chess
+  - skills/chess/app
+  - skills/policy
+  - lab
+  - course/builder
+  - course/recordings
+  - scripts
+
+# Python packages: the ROS packages' own, and the CAD library.
+packages:
+  - src/*/threevn_*
+  - cad/threevn_*
+
+# A change to one of these runs every component's CI job: the Makefile,
+# the workflows and the images are what every job runs on.
+run_all_when:
+  - build
+
+components:
+  description:
+    name: Robot description
+    readme: src/threevn_robot_description/README.md
+    paths:
+      - src/threevn_robot_description/
+      - cad/
+      - scripts/check_description.sh
+      - scripts/profile_entry.py
+      - scripts/fetch_so101.sh
+    test: description-test
+    uses: []
+    interface:
+      modules:
+        - threevn_robot_description.describe   # the profile, read and expanded
+      entry_points:
+        - scripts/profile_entry.py      # which xacro a profile belongs to
+        - scripts/check_description.sh  # every profile through the C++ URDF parser
+      files:
+        - src/threevn_robot_description/config/   # the robot profiles (ADR-0005)
+        - src/threevn_robot_description/urdf/
+        - src/threevn_robot_description/meshes/
+        - vendor/so101/   # upstream's SO-101 URDF and meshes, from scripts/fetch_so101.sh
+
+  arm:
+    name: Arm (drivers and, later, the robot agent)
+    readme: arm/README.md
+    maintainer_only: true    # the arm, its limits and the keep-clear rules
+    paths:
+      - arm/
+      - datasets/calibration/
+      - datasets/trials/      # pick and place runs (the chess skill's moves are its own)
+    test: arm-test
+    # lab: the URDF reader and the profile's calibration (build_lab).
+    # vision: pick_place finds the object with camera_host; pick_place
+    #   is a skill kept here for now, and takes this with it when it moves.
+    # ros: the kinematics, one copy for the stack and the host tools.
+    uses: [lab, vision, ros]
+    interface:
+      modules:
+        - so101_bus      # the bus: registers, the calibration, every stop, the kinematics
+        - servo_ids      # the wire: encode, parse, Link, find_ports
+        - keep_clear     # the keep-clear rules: what the arm must not touch
+        - pick_place     # the Arm the skills drive: planning, the fold, the prompts
+        - fake_arm       # the real SO-101's bus, simulated
+      test_modules:
+        - test_pick_place   # the simulated servo bus every arm test runs on
+        - test_gain_test    # a clock and a link over fake_arm
+        - test_keep_clear   # whether the fetched meshes are there
+      files:
+        - arm/firmware/esp32/include/   # the ESP32's safety logic, compiled by threevn_hardware's tests
+        - datasets/calibration/
+        - datasets/trials/   # pick and place runs, one record each; the site counts them
+
+  ros:
+    name: ROS stack
+    readme: src/README.md
+    paths:
+      - src/
+      - scripts/
+      - datasets/same_move/
+    test: test
+    uses: [description]
+    watches:
+      - arm/firmware/     # threevn_hardware's tests compile its safety logic
+    interface:
+      modules:
+        # The camera model and the cube detector, shared with the host tools.
+        - threevn_perception.camera_model
+        - threevn_perception.frames
+        - threevn_perception.mount
+        - threevn_perception.detector
+        # The arm's kinematics: the stack plans with it, and the host tools
+        # load the same file, so the two cannot disagree.
+        - threevn_control.kinematics
+        # The keyboard teleop's JOG_STEPS, which the lab reads from its
+        # source so the browser jogs as the teleop does.
+        - threevn_control.teleop
+        # PINCH, where the jaws close, measured here (2026-11-30). It belongs
+        # in the robot profile; until it is there, the camera mount reads it.
+        - verify_so101_grasp
+      entry_points:
+        - ROS topics, services and actions
+        - the ros2_control hardware seam (docs/decisions/0003-hardware-seam.md)
+
+  vision:
+    name: Vision
+    readme: vision/README.md
+    paths:
+      - vision/
+    test: vision-test
+    uses: [arm, lab, ros]
+    interface:
+      modules:
+        - camera_host    # open a camera, find a checkerboard, calibrate, send frames
+        - wrist_camera   # where the wrist camera sits on the arm, and its picture
+      entry_points:
+        - vision/camera_mount.py (make camera-mount, in the container)
+
+  chess:
+    name: Chess (a skill)
+    readme: skills/chess/README.md
+    paths:
+      - skills/chess/
+      - datasets/trials/chess-*   # one record per move, beside the arm's own trials
+    test: chess-skill-test
+    uses: [arm, vision, ros]
+    interface:
+      modules: []
+      entry_points:
+        - skills/chess/chess_mover.py (make chess-board, chess-move, chess-look, chess-rest)
+        - skills/chess/app/server.py (make chess-app)
+      files:
+        - datasets/trials/chess-*.yaml   # one record per move; the site counts them
+
+  policy:
+    name: Policy (a skill)
+    readme: skills/policy/README.md
+    paths:
+      - skills/policy/
+    test: policy-test
+    uses: [arm, vision]
+    interface:
+      modules: []
+      entry_points:
+        - skills/policy/policy_arm.py (make policy, policy-train, policy-import)
+
+  lab:
+    name: Lab
+    readme: lab/README.md
+    paths:
+      - lab/
+    test: lab-test
+    uses: [ros]   # reads JOG_STEPS from threevn_control/teleop.py's source
+    watches:
+      - src/   # the profile it draws, and the Code view's snippets
+    interface:
+      modules:
+        - build_lab    # the lab's pages and checks, and its URDF reader
+        - build_flow   # the build-up page (flow.html)
+      files:
+        - lab/lab.js   # the browser's model of the arm, and lab.flowApi
+
+  course:
+    name: Course and site
+    readme: course/README.md
+    paths:
+      - course/
+      - docs/
+    test: course-check
+    uses: [lab]
+    watches:
+      - src/              # traces.yaml and the lessons quote it
+      - datasets/trials/  # the company pages count the trials and the chess moves
+    interface:
+      modules: []
+      entry_points:
+        - the built site (make site)
+
+  services:
+    name: Services
+    readme: vps/README.md
+    paths:
+      - vps/
+    test: services-test
+    uses: []
+    interface:
+      modules: []
+      entry_points:
+        - vps/learner's HTTP API (sign-in, lab progress)
+        - vps/fleet's HTTP API (robots push their status out)
+
+  build:
+    name: Build and release
+    readme: docker/README.md
+    maintainer_only: true
+    paths:
+      - .github/
+      - .claude/
+      - docker/
+      - deploy/
+      - monitoring/
+      - Makefile
+      - run-local.sh
+      - components.yaml
+      - datasets/.gitkeep
+      - README.md
+      - LICENSE
+      - THIRD_PARTY.md
+      - VERSION
+      - .gitignore
+      - .dockerignore
+      - .editorconfig
+    test: boundary-check
+    uses: []
+    interface:
+      modules: []
+      entry_points:
+        - the make targets

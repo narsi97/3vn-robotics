@@ -5,7 +5,7 @@ Three version numbers, deliberately independent, all reported together.
 | Number | Source of truth | Changes when |
 |---|---|---|
 | **software** | [`VERSION`](../VERSION) | any release of the ROS packages |
-| **firmware** | `firmware/esp32/include/controller.hpp` | the ESP32 image changes |
+| **firmware** | `arm/firmware/esp32/include/controller.hpp` | the ESP32 image changes |
 | **protocol** | `src/threevn_hardware/include/threevn_hardware/protocol.hpp` | the wire format changes incompatibly |
 
 They are separate because they are separate artifacts with separate

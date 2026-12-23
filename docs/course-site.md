@@ -187,7 +187,7 @@ contact address. The course's pages sit in a frame of three columns:
   marked. Planned lessons are greyed (a screen reader hears "planned").
   Under the stages: the lab, topics, glossary, the robot, and the reference. On
   a reference page the map is the reference itself, in the reading
-  order of `CURRICULUM` in `scripts/build_site.py`, then any doc it does
+  order of `CURRICULUM` in `course/builder/build_site.py`, then any doc it does
   not name, then the decisions, with a link back to the course. The
   front page has no map: it is the site's, not the course's, and reads
   at reading width.
@@ -275,7 +275,7 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   `prefers-color-scheme` unless they pick one with the switch (above),
   which sets `data-look` on `<html>`. Every colour is 3vn-design's
   `robotics` product (2026-12-22), vendored as
-  `scripts/vendor/3vn-design/tokens.css` with the commit it came from.
+  `course/builder/vendor/3vn-design/tokens.css` with the commit it came from.
   `make site` writes `shell.css`: those tokens, then the shell (the
   header, the footer and the status chips, every rule scoped to its own
   class, so the chess app can load the same file). Every page links
@@ -284,8 +284,8 @@ It sits behind the shared 3VNSYSTEMS Caddy, at a public path,
   reads `--bg` and `--accent`, did not change. To change a colour,
   change `tokens/products/robotics.mjs` in 3vn-design, where its
   contrast gate measures it, then
-  `npm run vendor -- robotics <this repo>/scripts/vendor/3vn-design/tokens.css`.
-  `scripts/test_company.py` fails a token the site names that the
+  `npm run vendor -- robotics <this repo>/course/builder/vendor/3vn-design/tokens.css`.
+  `course/builder/test_company.py` fails a token the site names that the
   vendored file does not define. The accents are the three strokes of
   the 3VN mark. Headings use the system's serif and code its monospace,
   so no font is downloaded. The robot's drawing (`ROBOT_ART`) is inline SVG
@@ -430,8 +430,8 @@ cells is refused, and one that does not goes ahead, so a pose already
 in contact can be left. The lab builds the grids a link at a time after
 it loads (most of a second on a laptop) and checks every motion (about
 2 ms a pose), every goal it sends the real arm (which does not follow
-the sim's path), and the poses Reach draws. `scripts/keep_clear.py` is
-the same rule for `policy_arm.py run`; `scripts/test_keep_clear.py`
+the sim's path), and the poses Reach draws. `arm/keep_clear.py` is
+the same rule for `policy_arm.py run`; `arm/test_keep_clear.py`
 holds it to known poses, and the lab's answers (`flowApi.keepClear`)
 were compared with it by hand. The ROS stack does not read it yet.
 
@@ -503,7 +503,7 @@ outside lets go.
 
 What is in it:
 
-- **Upstream's meshes on upstream's joints.** `scripts/build_lab.py`
+- **Upstream's meshes on upstream's joints.** `lab/build_lab.py`
   reads `vendor/so101/so101.urdf` for links, origins, axes and position
   limits, and packs each STL into an indexed mesh with 16-bit positions:
   16.1 MB of STL becomes 2.9 MB.
@@ -691,7 +691,7 @@ robot writes its own.
 The Lab page has an **Arm** panel: connect a real SO-101's bus adapter
 over USB, in Chrome or Edge on a computer (Web Serial; it needs HTTPS or
 localhost). It speaks the same packets as the C++ driver
-(`scripts/lab/serial.js` against `feetech_protocol.hpp`, byte for byte),
+(`lab/serial.js` against `feetech_protocol.hpp`, byte for byte),
 at the profile's baud, and is loaded only when the panel connects.
 Lessons never show it.
 
@@ -749,7 +749,7 @@ pin (an edit to the script) is fetched on the next build.
 `scripts/fetch_so101.sh` pins one upstream commit, checks the URDF's
 checksum, and moves the URDF into place only after every mesh it names,
 so a fetch cut off part-way leaves nothing that looks finished.
-`scripts/fetch_lab.sh` pins three.js r170 and checks the checksum of
+`lab/fetch_lab.sh` pins three.js r170 and checks the checksum of
 each file it takes, and records the release it fetched, so a changed
 version is downloaded and checked rather than skipped. The build
 rewrites the orbit controls' `from 'three'` to a relative path, because
@@ -812,7 +812,7 @@ then.
 
 A robot can carry a wiring and assembly guide,
 `course/assembly/<profile>.yaml`, named after the course robot's profile.
-The builder (`scripts/build_assembly.py`) makes `build.html` (status,
+The builder (`course/builder/build_assembly.py`) makes `build.html` (status,
 steps, parts, wiring) and one `build-<step>.html` per step, and links
 them from the course map. A robot without the file has no such pages.
 Nothing in the schema is about one arm.
@@ -842,7 +842,7 @@ Nothing in the schema is about one arm.
   or a step on hold carries anything to follow;
 - a step says `verified: built` without a dated note from whoever built it.
 
-It then runs `scripts/test_assembly.py`, which breaks the real file one
+It then runs `course/builder/test_assembly.py`, which breaks the real file one
 way at a time and expects each break to be refused.
 
 **On hold.** An unanswered question goes in `questions`, with
@@ -880,11 +880,11 @@ not. Files named by a `show:` must sit under `.github/workflows/`,
 `docker/` or `src/` (the site image copies exactly those), with no `..`.
 `make course-check` refuses an unknown kind or key, a missing file, a
 terminal with fewer than two steps that have a `run`, and a planned lesson
-with any kind but `robot`; `scripts/test_show*.py` break each rule once.
+with any kind but `robot`; `course/builder/test_show*.py` break each rule once.
 
-A kind is `scripts/show_<kind>.py` (`KEYS`, `validate`, `render`, `STYLE`,
-optional `SCRIPT` and `caption`; see `scripts/build_show.py`) plus
-`scripts/show/<kind>.js`, imported only when a lesson uses it, so adding
+A kind is `course/builder/show_<kind>.py` (`KEYS`, `validate`, `render`, `STYLE`,
+optional `SCRIPT` and `caption`; see `course/builder/build_show.py`) plus
+`course/builder/show/<kind>.js`, imported only when a lesson uses it, so adding
 one is new files, not edits.
 
 ## Colour follows the topic: families
@@ -910,7 +910,7 @@ A family overrides `--accent` and `--violet` (links, markers, numbers,
 terms) in both themes, so the page is still this site in another colour.
 The values are the tokens' `family<Name>` roles (3vn-design's robotics
 product), whose gate holds each at 4.5:1 on the page, a card and the
-sunken well. `scripts/test_topics.py` measures the vendored copy again
+sunken well. `course/builder/test_topics.py` measures the vendored copy again
 and fails any below 4.5:1 against `--bg`, `--panel` and `--sunken`, in
 light and dark. `make course-check`
 refuses a topic with no family, or one that is not defined.

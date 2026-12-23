@@ -42,7 +42,7 @@ page should be read as saying it is.
 | **Payload** | *Blank: planned.* The heaviest object the jaw lifts reliably, measured on the real arm. Until then, think of small parts: a nut, a bolt, a small tool. | Planned measurement |
 | **Reach** | *Blank: planned.* The real working area on a table, measured with the clamp fitted. The simulator gives a first idea (`make workspace`). | Planned measurement |
 | **How far the base turns** | About ±85° either side of straight ahead, with the table clamp the course uses. The clamp is the stop. | Measured 2026-12-10, `datasets/calibration/` |
-| **Speed** | The course's own code moves at most 0.5 rad/s (about 30° a second), and half that on the way down to a grasp. That is a choice, made for a first arm, not the servos' limit. | `scripts/pick_place.py` |
+| **Speed** | The course's own code moves at most 0.5 rad/s (about 30° a second), and half that on the way down to a grasp. That is a choice, made for a first arm, not the servos' limit. | `arm/pick_place.py` |
 | **Precision** | The servos read their position in 4,096 steps a turn: about 0.46 mm at 30 cm from the base. Real placement is worse than that, by the play in the gears and the flex of printed plastic, which has not been measured yet. | Calculated; play unmeasured |
 | **Repeatability** | *Blank: planned.* Where the jaw ends up when sent to the same place many times. | Planned measurement |
 

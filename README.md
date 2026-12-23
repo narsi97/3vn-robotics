@@ -136,18 +136,34 @@ the tests are the same files for both. See
 
 ## Repository layout
 
-| Path | What |
-|---|---|
-| `src/threevn_robot_description` | URDF/Xacro + the YAML that drives it |
-| `src/threevn_bringup` | Launch + controllers. **Never depends on Gazebo.** |
-| `src/threevn_sim` | Gazebo. Depends on bringup, not the reverse. |
-| `docker/` | The one image everything runs in |
-| `docs/decisions/` | ADRs — why things are the way they are |
-| `scripts/` | `doctor.sh`, description checks |
+The repository is divided into components
+([ADR-0007](docs/decisions/0007-components.md)). Each has its folders, a
+README, tests that run on their own, and an interface: what the others
+may use. [`components.yaml`](components.yaml) lists them;
+`make boundary-check` fails on an import that crosses into another
+component outside its interface, and [`.github/CODEOWNERS`](.github/CODEOWNERS)
+says who reviews each.
 
-Only three ROS packages exist. Packages for later phases are listed in
-[`docs/roadmap.md`](docs/roadmap.md) and deliberately **not** scaffolded —
-an empty package is a liability, not a head start.
+| Component | Where | What | Its tests alone |
+|---|---|---|---|
+| Robot description | [`src/threevn_robot_description/`](src/threevn_robot_description/README.md), `cad/` | The robot profiles (one YAML holds every physical number), the URDF/Xacro that reads them, the printed parts | `make description-test` |
+| Arm | [`arm/`](arm/README.md) | The SO-101 from a Mac over USB: the bus, calibration, limits, keep-clear rules. The 3VN Arm 1's ESP32 firmware | `make arm-test` |
+| ROS stack | [`src/`](src/README.md), `scripts/` | Bringup, control, the hardware interfaces, perception, simulation, the dashboard | `make test` |
+| Vision | [`vision/`](vision/README.md) | Cameras on the host: calibration, the wrist camera, a fixed camera's place | `make vision-test` |
+| Skills | [`skills/chess/`](skills/chess/README.md), [`skills/policy/`](skills/policy/README.md) | What the arm does: chess, and open robot models with LeRobot | `make chess-skill-test`, `make policy-test` |
+| Lab | [`lab/`](lab/README.md) | The browser lab: the arm in a page, and over Web Serial | `make lab-test` |
+| Course and site | [`course/`](course/README.md), `docs/` | The lessons, the docs, and the builder that renders the site | `make course-check` |
+| Services | [`vps/`](vps/README.md) | The fleet view and the learner service, in Go | `make services-test` |
+| Build and release | [`docker/`](docker/README.md), `.github/`, `deploy/`, `monitoring/` | The images, CI, the deploy fragments, monitoring | `make boundary-check` |
+
+`datasets/` is split by who writes it: `calibration/` and `trials/` are
+the arm's, except the chess skill's moves (`trials/chess-*`), and
+`same_move/` is the ROS stack's. Why things are
+the way they are: [`docs/decisions/`](docs/decisions/).
+
+ROS packages for later phases are listed in [`docs/roadmap.md`](docs/roadmap.md)
+and deliberately **not** scaffolded — an empty package is a liability, not
+a head start.
 
 ### Why `threevn_` and not `3vn_`
 

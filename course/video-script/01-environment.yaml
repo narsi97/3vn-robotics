@@ -165,7 +165,7 @@ lessons:
           not start with a black box. See ADR-0002.
     exercise:
       task: >-
-        Before reading `scripts/doctor.sh`, write down the five things you
+        Before reading `docker/doctor.sh`, write down the five things you
         would expect to go wrong with a robotics environment on a laptop.
         Then read the script and compare. Which of yours does it not check,
         and is that an omission or something that cannot be checked in

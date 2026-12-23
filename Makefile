@@ -69,6 +69,17 @@ help:
 	@echo "  make test-sim  Gazebo integration tests           (slow)"
 	@echo "  make lint      ament linters + check_urdf on every profile"
 	@echo ""
+	@echo "  Each component's tests on their own (components.yaml; the ROS stack's is make test):"
+	@echo "  make description-test  Robot description: its package, every profile, the CAD"
+	@echo "  make arm-test          Arm: the host tools, on a simulated bus (on the host)"
+	@echo "  make vision-test       Vision: cameras, the wrist camera, the mount (on the host)"
+	@echo "  make chess-skill-test  Chess: the mover, the side camera, the app (on the host, ~11 min)"
+	@echo "  make policy-test       Policy: open robot models, LeRobot in .venv-policy (on the host)"
+	@echo "  make lab-test          Lab: the build-up page"
+	@echo "  make course-check      Course and site: the lessons, and the site builder's suites"
+	@echo "  make services-test     Services: the Go services"
+	@echo "  make boundary-check    No import crosses into a component outside its interface"
+	@echo ""
 	@echo "  make urdf      Expand the xacro and print the URDF"
 	@echo "  make workspace Where the gripper can reach (PITCH=90 for side-on)"
 	@echo "  make grasp     Grasp the cube and prove it (needs WORLD=so101_bench)"
@@ -119,7 +130,7 @@ help:
 	@echo ""
 
 doctor:
-	@bash scripts/doctor.sh
+	@bash docker/doctor.sh
 
 setup: doctor
 	TVN_UID=$$(id -u) $(COMPOSE) build
@@ -235,40 +246,77 @@ urdf: up
 # is fetched on the next `make site` without anyone remembering to.
 # fetch_so101.sh writes the URDF last, after every mesh. fetch_lab.sh may
 # find nothing to download, so the file is touched to record the check.
-# See scripts/build_lab.py.
+# See lab/build_lab.py.
 LAB_INPUTS := vendor/so101/so101.urdf vendor/three/three.module.min.js
 
 vendor/so101/so101.urdf: scripts/fetch_so101.sh
 	@./scripts/fetch_so101.sh
 
-vendor/three/three.module.min.js: scripts/fetch_lab.sh
-	@./scripts/fetch_lab.sh && touch $@
+vendor/three/three.module.min.js: lab/fetch_lab.sh
+	@./lab/fetch_lab.sh && touch $@
 
 lab-fetch:
-	@./scripts/fetch_lab.sh
+	@./lab/fetch_lab.sh
 
 site: $(LAB_INPUTS)
 	@docker run --rm -v "$(PWD)":/src -w /src \
 	  -e THREEVN_GIT_COMMIT=$(GIT_COMMIT) python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check markdown==3.7 pyyaml==6.0.2 && \
-	   python3 scripts/build_site.py --root /src --out /src/site --clean"
+	   python3 course/builder/build_site.py --root /src --out /src/site --clean"
 
 course-check:
 	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
-	   python3 scripts/build_site.py --root /src --check && \
-	   PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_assembly.py && \
-	   for t in scripts/test_show*.py scripts/test_topics.py scripts/test_company.py scripts/test_flow.py scripts/test_servo_ids.py scripts/test_find_zero.py scripts/test_serial_relay.py scripts/test_fake_arm.py scripts/test_bonus.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
+	   python3 course/builder/build_site.py --root /src --check && \
+	   PYTHONDONTWRITEBYTECODE=1 python3 course/builder/test_assembly.py && \
+	   for t in course/builder/test_show*.py course/builder/test_topics.py course/builder/test_company.py course/builder/test_bonus.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
 
 # Recordings are dubbed and subtitled into other languages, and
-# recordings/terms.yaml says which words stay in English when they are.
+# course/recordings/terms.yaml says which words stay in English when they are.
 # This checks that it decides every term in the course glossary, once:
 # a lesson that adds a term fails here until somebody has decided how a
 # dubbed recording should say it.
 terms-check:
 	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
-	   python3 recordings/check_terms.py"
+	   python3 course/recordings/check_terms.py"
+
+# Each component's tests on their own (components.yaml,
+# docs/decisions/0007-components.md). The others sit with their tools:
+# arm-test, camera-host-test, chess-test, side-test, chess-app-test,
+# policy-test, course-check, and `test` for the ROS stack.
+.PHONY: vision-test chess-skill-test lab-test description-test services-test boundary-check
+
+vision-test: camera-host-test
+
+chess-skill-test: chess-test side-test chess-app-test
+
+lab-test:
+	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
+	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
+	   PYTHONDONTWRITEBYTECODE=1 python3 lab/test_flow.py"
+
+# The robot description: its package's tests, every profile through the
+# C++ URDF parser (as lint does), and the CAD checks. The rm is the one in
+# `test`, for this package: the summary describes THIS run.
+description-test: build cad-test
+	$(RUN) "rm -rf /ws/build/threevn_robot_description/test_results /ws/build/threevn_robot_description/Testing ; colcon test --packages-select threevn_robot_description --event-handlers console_direct+ && colcon test-result --test-result-base build/threevn_robot_description --verbose"
+	$(RUN) "bash /ws/scripts/check_description.sh"
+
+# The Go services, as CI tests them but without -race: that needs cgo, and
+# the alpine image has no C compiler.
+services-test:
+	@for d in vps/fleet vps/learner; do \
+	  echo "  $$d"; \
+	  docker run --rm -v "$(PWD)/$$d":/src:ro -w /src golang:1.23-alpine go test ./... -count=1 || exit 1; \
+	done
+
+# Every file belongs to one component, and no import crosses into another
+# component outside its interface (.github/components/check_boundaries.py).
+boundary-check:
+	@test -x $(HOST_PY) || python3 -m venv .venv-host
+	@$(HOST_PY) -c "import yaml" 2>/dev/null || .venv-host/bin/pip -q install pyyaml
+	$(HOST_PY) -I .github/components/check_boundaries.py
 
 site-serve: site
 	@echo ""
@@ -330,30 +378,30 @@ camera-host:
 	  .venv-host/bin/pip -q install opencv-python numpy pyyaml
 
 camera-board: camera-host
-	$(HOST_PY) -I scripts/camera_host.py board --square-mm $(SQUARE_MM)
+	$(HOST_PY) -I vision/camera_host.py board --square-mm $(SQUARE_MM)
 
 camera-list: camera-host
-	$(HOST_PY) -I scripts/camera_host.py list
+	$(HOST_PY) -I vision/camera_host.py list
 
 camera-capture: camera-host
-	$(HOST_PY) -I scripts/camera_host.py capture --camera $(CAMERA)
+	$(HOST_PY) -I vision/camera_host.py capture --camera $(CAMERA)
 
 camera-calibrate: camera-host
-	$(HOST_PY) -I scripts/camera_host.py calibrate --square-mm $(SQUARE_MM) $(ARGS)
+	$(HOST_PY) -I vision/camera_host.py calibrate --square-mm $(SQUARE_MM) $(ARGS)
 
 camera-send: camera-host
-	$(HOST_PY) -I scripts/camera_host.py send --camera $(CAMERA)
+	$(HOST_PY) -I vision/camera_host.py send --camera $(CAMERA)
 
 # The host tools' tests: photographs drawn through a known lens, and a
 # saved mount session from a stand 1 deg out. No camera, no arm.
 camera-host-test: camera-host
-	$(HOST_PY) -I scripts/test_camera_host.py
-	$(HOST_PY) -I scripts/test_camera_mount.py
-	$(HOST_PY) -I scripts/test_wrist_camera.py
+	$(HOST_PY) -I vision/test_camera_host.py
+	$(HOST_PY) -I vision/test_camera_mount.py
+	$(HOST_PY) -I vision/test_wrist_camera.py
 
 # -- the wrist camera on the arm ---------------------------------------
 #
-# Its lens, then where it really sits on the arm (scripts/wrist_camera.py):
+# Its lens, then where it really sits on the arm (vision/wrist_camera.py):
 # the profile's fitted: wrist_cam: camera: is read off the mount's mesh,
 # with the lens's distance and the board's way up assumed. The camera
 # steps open in Terminal.app (only it can have camera permission).
@@ -374,33 +422,33 @@ WRIST_SHOTS := datasets/camera-calibration/wrist
 WRIST_LENS  := src/threevn_robot_description/config/so101_wrist_camera.yaml
 wrist-cam-lens-capture: camera-host
 	@f=$${TMPDIR:-/tmp}/3vn-wrist-lens.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/camera_host.py capture --auto --camera %s --shots %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I vision/camera_host.py capture --auto --camera %s --shots %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(or $(WRIST_CAMERA),1)" "$(WRIST_SHOTS)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 wrist-cam-lens: camera-host
-	$(HOST_PY) -I scripts/camera_host.py calibrate --square-mm $(SQUARE_MM) \
+	$(HOST_PY) -I vision/camera_host.py calibrate --square-mm $(SQUARE_MM) \
 	  --shots $(WRIST_SHOTS) --out $(WRIST_LENS) --name so101_wrist \
 	  --title 'wrist camera' --hfov-deg 80 --free-board $(ARGS)
 
 wrist-cam-poses: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-wrist-poses.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/wrist_camera.py capture --camera %s --square-mm %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I vision/wrist_camera.py capture --camera %s --square-mm %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(or $(WRIST_CAMERA),1)" "$(SQUARE_MM)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 wrist-cam-solve: camera-host
-	$(HOST_PY) -I scripts/wrist_camera.py solve $(ARGS)
+	$(HOST_PY) -I vision/wrist_camera.py solve $(ARGS)
 
 wrist-cam-test: camera-host
-	$(HOST_PY) -I scripts/test_wrist_camera.py
+	$(HOST_PY) -I vision/test_wrist_camera.py
 
 camera-bridge: build
 	$(RUN_TTY) "ros2 run threevn_perception camera_bridge --ros-args -p profile:=$(PROFILE)"
 
 camera-mount: build
-	$(RUN_TTY) "python3 /ws/scripts/camera_mount.py --profile $(PROFILE) $(ARGS)"
+	$(RUN_TTY) "python3 /ws/vision/camera_mount.py --profile $(PROFILE) $(ARGS)"
 
 # Pure geometry from the URDF: no simulator, no robot, nothing running.
 # PROFILE chooses the arm. The 3VN Arm 1 fits the closed-form IK; the
@@ -475,7 +523,7 @@ HW_LAUNCH := $(if $(TRANSPORT),transport:=$(TRANSPORT),) $(if $(ENDPOINT),endpoi
 #   make servo-ids CMD=scan PORT=/dev/cu.usbmodem...
 servo-ids:
 	@test -x .venv-host/bin/python || (python3 -m venv .venv-host && .venv-host/bin/pip -q install pyserial)
-	.venv-host/bin/python -I scripts/servo_ids.py $(or $(CMD),setup) $(PORT)
+	.venv-host/bin/python -I arm/servo_ids.py $(or $(CMD),setup) $(PORT)
 
 # Joint calibration, by hand and read-only: pose the limp arm at zero,
 # then turn each joint a little. It refuses an arm with torque on.
@@ -485,7 +533,7 @@ servo-ids:
 find-zero:
 	@test -x .venv-host/bin/python || python3 -m venv .venv-host
 	@.venv-host/bin/python -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
-	.venv-host/bin/python -I scripts/find_zero.py $(PORT) $(ARGS)
+	.venv-host/bin/python -I arm/find_zero.py $(PORT) $(ARGS)
 
 # The arm's serial port as a TCP port on 127.0.0.1:6560, for a Mac,
 # whose Docker cannot open USB. Leave it running, then in the container:
@@ -493,7 +541,7 @@ find-zero:
 serial-relay:
 	@test -x .venv-host/bin/python || python3 -m venv .venv-host
 	@.venv-host/bin/python -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
-	.venv-host/bin/python -I scripts/serial_relay.py $(PORT) $(ARGS)
+	.venv-host/bin/python -I arm/serial_relay.py $(PORT) $(ARGS)
 
 # The real SO-101's servo bus, simulated ON THE MAC behind a serial device
 # (a pseudo-terminal), for rehearsing the real path end to end: this, then
@@ -503,7 +551,7 @@ serial-relay:
 # drops 1% of replies. ARGS="--dip 30:1:4.0" dips the supply; --help for more.
 # It never opens a real serial port.
 fake-arm:
-	python3 -I scripts/fake_arm.py $(ARGS)
+	python3 -I arm/fake_arm.py $(ARGS)
 
 # The first real make robot, step by step: the checklist in docs/so101.md.
 robot-first-run:
@@ -532,17 +580,17 @@ IN_TERMINAL = if [ "$$(uname)" = Darwin ]; then open -a Terminal $$f; echo "  op
 	  else sh $$f; fi
 
 # Pick what the laptop camera sees and place it, on the real SO-101, from
-# the Mac (scripts/pick_place.py). CMD: check | wiggle | teach | run.
+# the Mac (arm/pick_place.py). CMD: check | wiggle | teach | run.
 # teach and run open the camera, which macOS allows only to an app with
 # camera permission: pick-place-terminal runs it in Terminal.app.
 pick-place: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
-	$(HOST_PY) -I scripts/pick_place.py $(or $(CMD),check) $(PORT) $(ARGS)
+	$(HOST_PY) -I arm/pick_place.py $(or $(CMD),check) $(PORT) $(ARGS)
 
 pick-place-terminal: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-pick-place.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/pick_place.py %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I arm/pick_place.py %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(or $(CMD),session)" "$(PORT)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
@@ -550,8 +598,10 @@ pick-place-terminal: camera-host
 # for how it went (s success, m missed grasp, d dropped, w wrong place,
 # a aborted), everything measured in datasets/trials/<date>_<time>.yaml.
 # Needs a teach first (CMD=session or CMD=teach). Opens the camera, so it
-# runs in Terminal.app. arm-test is the host-side arm code's tests: the
-# bus module, the trials, the range test, pick and place. No arm, no camera.
+# runs in Terminal.app. arm-test is the arm component's tests (arm/): the
+# bus, the trials, the range test, pick and place, the gain test, the
+# keep-clear rules, numbering the servos, the zeros, the relay and the
+# simulated arm. No arm, no camera.
 #   make pick-place-trials           20 attempts
 #   make pick-place-trials N=3       a short rehearsal first
 .PHONY: pick-place-trials arm-test
@@ -560,13 +610,19 @@ pick-place-trials:
 	@$(MAKE) --no-print-directory pick-place-terminal CMD=trials ARGS="--n $(N) $(ARGS)"
 
 arm-test: camera-host
-	$(HOST_PY) -I scripts/test_so101_bus.py
-	$(HOST_PY) -I scripts/test_trials.py
-	$(HOST_PY) -I scripts/test_arm_range.py
-	$(HOST_PY) -I scripts/test_pick_place.py
-	$(HOST_PY) -I scripts/test_gain_test.py
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
+	$(HOST_PY) -I arm/test_so101_bus.py
+	$(HOST_PY) -I arm/test_trials.py
+	$(HOST_PY) -I arm/test_arm_range.py
+	$(HOST_PY) -I arm/test_pick_place.py
+	$(HOST_PY) -I arm/test_gain_test.py
+	$(HOST_PY) -I arm/test_keep_clear.py
+	$(HOST_PY) -I arm/test_servo_ids.py
+	$(HOST_PY) -I arm/test_find_zero.py
+	$(HOST_PY) -I arm/test_serial_relay.py
+	$(HOST_PY) -I arm/test_fake_arm.py
 
-# The scripted chess mover (scripts/chess_mover.py): the real SO-101 moves
+# The scripted chess mover (skills/chess/chess_mover.py): the real SO-101 moves
 # one piece on the wooden board, from the board's geometry, no trained model.
 # The camera steps run in Terminal.app (camera permission, as above).
 #   make chess-board                 the board's place: hold the limp arm over the EMPTY
@@ -597,21 +653,21 @@ arm-test: camera-host
 chess-board: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-chess-board-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py board %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/chess_mover.py board %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(if $(WHITE),--white $(WHITE))" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-reach: camera-host
-	$(HOST_PY) -I scripts/chess_mover.py reach $(ARGS)
+	$(HOST_PY) -I skills/chess/chess_mover.py reach $(ARGS)
 
 chess-fingers: camera-host
-	$(HOST_PY) -I scripts/wrist_fingers.py $(ARGS)
+	$(HOST_PY) -I skills/chess/wrist_fingers.py $(ARGS)
 
 chess-move: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(MOVE)" || { echo "  MOVE=e2e4: the move, as its two squares"; exit 1; }
 	@f=$${TMPDIR:-/tmp}/3vn-chess-move-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py move %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/chess_mover.py move %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(MOVE)" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
@@ -619,21 +675,21 @@ chess-look: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(SQUARE)" || { echo "  SQUARE=e4: the square the piece was put on"; exit 1; }
 	@f=$${TMPDIR:-/tmp}/3vn-chess-look-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/chess_mover.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-rest: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-chess-rest-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_mover.py rest %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/chess_mover.py rest %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(if $(PORT),--port $(PORT))" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-test: camera-host
-	$(HOST_PY) -I scripts/test_chess.py
+	$(HOST_PY) -I skills/chess/test_chess.py
 
-# The chess player app (scripts/chess_app/): a page on this Mac that sets up,
+# The chess player app (skills/chess/app/): a page on this Mac that sets up,
 # plays and measures the arm's chess. It runs chess_mover as the Terminal
 # would; the mover's questions (switch torque on, is the table clear, hold
 # the arm before it goes limp) are buttons on the page. Its server runs in
@@ -649,14 +705,14 @@ CHESS_APP_PORT ?= 8754
 chess-app: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-chess-app.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/chess_app/server.py --port %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/app/server.py --port %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(CHESS_APP_PORT)" "$(if $(FAKE),--fake datasets/chess-app-demo)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-app-test: camera-host
-	$(if $(QUICK),QUICK=1 )$(HOST_PY) -I scripts/test_chess_app.py
+	$(if $(QUICK),QUICK=1 )$(HOST_PY) -I skills/chess/test_chess_app.py
 
-# The laptop's own camera, set fixed beside the chess board (scripts/side_camera.py):
+# The laptop's own camera, set fixed beside the chess board (skills/chess/side_camera.py):
 # where a piece landed after a move, with no one holding the arm. Its steps run in
 # Terminal.app (camera permission, as above). SIDE_CAMERA is its number (make
 # camera-list): on this Mac the FaceTime HD camera is 1, the wrist camera 0.
@@ -679,12 +735,12 @@ SIDE_WIDTH  ?= 1280
 SIDE_HEIGHT ?= 720
 side-cam-lens-capture: camera-host
 	@f=$${TMPDIR:-/tmp}/3vn-side-lens-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/camera_host.py capture --auto --camera %s --shots %s --cols 7 --rows 7 --width %s --height %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I vision/camera_host.py capture --auto --camera %s --shots %s --cols 7 --rows 7 --width %s --height %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(or $(SIDE_CAMERA),1)" "$(SIDE_SHOTS)" "$(SIDE_WIDTH)" "$(SIDE_HEIGHT)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 side-cam-lens: camera-host
-	$(HOST_PY) -I scripts/camera_host.py calibrate --square-mm 25.4 --cols 7 --rows 7 \
+	$(HOST_PY) -I vision/camera_host.py calibrate --square-mm 25.4 --cols 7 --rows 7 \
 	  --width $(SIDE_WIDTH) --height $(SIDE_HEIGHT) --shots $(SIDE_SHOTS) --out $(SIDE_LENS) \
 	  --name mac_side --title 'laptop camera (FaceTime HD), beside the chess board' \
 	  --hfov-deg 65 --free-board $(ARGS)
@@ -692,36 +748,36 @@ side-cam-lens: camera-host
 side-place: camera-host
 	@test -n "$(WHITE)" || { echo "  WHITE=near|far|left|right: where white sits, as the laptop camera sees it"; exit 1; }
 	@f=$${TMPDIR:-/tmp}/3vn-side-place-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py place --white %s --camera %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/side_camera.py place --white %s --camera %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(WHITE)" "$(or $(SIDE_CAMERA),1)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 side-check: camera-host
 	@f=$${TMPDIR:-/tmp}/3vn-side-check-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py check %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/side_camera.py check %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(if $(SIDE_CAMERA),--camera $(SIDE_CAMERA))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 side-look: camera-host
 	@test -n "$(SQUARE)" || { echo "  SQUARE=b5: the square the piece was put on"; exit 1; }
 	@f=$${TMPDIR:-/tmp}/3vn-side-look-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/side_camera.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/side_camera.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(if $(SIDE_CAMERA),--camera $(SIDE_CAMERA))" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 side-test: camera-host
-	$(HOST_PY) -I scripts/test_side_camera.py
+	$(HOST_PY) -I skills/chess/test_side_camera.py
 
 # Where each joint of the real arm really stops: a slow, low-torque sweep of
 # each joint, planned through the kinematics first. Prompts for go, so Terminal.
 arm-range:
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
-	$(HOST_PY) -I scripts/arm_range.py $(PORT) $(ARGS)
+	$(HOST_PY) -I arm/arm_range.py $(PORT) $(ARGS)
 
 arm-range-terminal:
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-arm-range.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I scripts/arm_range.py %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && %s -I arm/arm_range.py %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(PORT)" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
@@ -735,10 +791,10 @@ arm-range-terminal:
 .PHONY: gain-test
 gain-test:
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
-	$(HOST_PY) -I scripts/gain_test.py $(PORT) $(ARGS)
+	$(HOST_PY) -I arm/gain_test.py $(PORT) $(ARGS)
 
 # An open robot model (LeRobot's ACT or SmolVLA) on the real SO-101, from
-# the Mac (scripts/policy_arm.py). LeRobot lives in its own .venv-policy
+# the Mac (skills/policy/policy_arm.py). LeRobot lives in its own .venv-policy
 # (Python 3.12, about 1.3 GB) and drives nothing itself: the arm goes
 # through pick_place's bus code. CMD: check | record | watch | run.
 # record, watch and run open the camera: policy-terminal runs them in
@@ -757,24 +813,24 @@ policy-setup:
 	  uv pip install --python $(POLICY_PY) "$(LEROBOT)" pyserial pyyaml
 
 policy: policy-setup
-	TASK='$(TASK)' $(POLICY_PY) -I scripts/policy_arm.py $(or $(CMD),check) $(PORT) $(POLICY_CAMS) $(ARGS)
+	TASK='$(TASK)' $(POLICY_PY) -I skills/policy/policy_arm.py $(or $(CMD),check) $(PORT) $(POLICY_CAMS) $(ARGS)
 
 policy-terminal: policy-setup
 	@f=$${TMPDIR:-/tmp}/3vn-policy.command; \
-	  printf '#!/bin/sh\ncd "%s" && TASK=%s %s -I scripts/policy_arm.py %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	  printf '#!/bin/sh\ncd "%s" && TASK=%s %s -I skills/policy/policy_arm.py %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "'$(TASK)'" "$(POLICY_PY)" "$(or $(CMD),record)" "$(PORT)" "$(POLICY_CAMS) $(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 # The browser lab's recorded episodes (Arm panel, step 4) into a dataset:
 #   make policy-import NAME=teleop-blocks
 policy-import: policy-setup
-	$(POLICY_PY) -I scripts/policy_arm.py import --name $(or $(NAME),teleop) $(ARGS)
+	$(POLICY_PY) -I skills/policy/policy_arm.py import --name $(or $(NAME),teleop) $(ARGS)
 
 policy-train: policy-setup
-	$(POLICY_PY) -I scripts/policy_arm.py train $(ARGS)
+	$(POLICY_PY) -I skills/policy/policy_arm.py train $(ARGS)
 
 policy-test: policy-setup
-	$(POLICY_PY) -I scripts/test_policy_arm.py
+	$(POLICY_PY) -I skills/policy/test_policy_arm.py
 
 fake-bus: build
 	@echo ""
@@ -1054,7 +1110,7 @@ runtime:
 # then proves it can actually start the control stack. Small and clean
 # but unable to run would be worse than large and working.
 runtime-verify: runtime
-	@bash scripts/verify_runtime.sh
+	@bash docker/verify_runtime.sh
 
 
 # Asked first, then told. SIGINT lets the controller manager deactivate

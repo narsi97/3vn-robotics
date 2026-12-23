@@ -9,7 +9,7 @@ only, and business content stays off it).
 ## Where it stands (2026-12-22)
 
 - **The front page is the course's.** `/robotics/` is `home_html` in
-  `scripts/build_site.py`: the h1 "The software that brings a robot to
+  `course/builder/build_site.py`: the h1 "The software that brings a robot to
   life", one course card, the seasons, and "Built in the open". The
   course page `/robotics/robotics-software-engineering/` holds the lab
   and the real arm's dated status. Live build: `0d87a32`, deployed
@@ -229,7 +229,7 @@ software. No robot is listed until it runs here: there is no AR4.
   the four topic families, and the chips (`live`, `trials`, `planned`,
   each with a wash). The gate holds each family and chip at 4.5:1.
 - **Vendored, not linked.** `npm run vendor -- robotics
-  <this repo>/scripts/vendor/3vn-design/tokens.css` copies the built
+  <this repo>/course/builder/vendor/3vn-design/tokens.css` copies the built
   file here, with the commit it came from. The site builds in Docker
   from this repo alone, as the other products do (3vn-design's README,
   "Distributing it").
@@ -250,7 +250,7 @@ software. No robot is listed until it runs here: there is no AR4.
 ## Built (2026-12-22)
 
 - **The pages.** `company_html` (the front page), `learn_html`,
-  `apps_html` and `solutions_html` in `scripts/build_site.py`. What each
+  `apps_html` and `solutions_html` in `course/builder/build_site.py`. What each
   door offers, and its state and date, is `OFFERS`; a chip is `chip()`.
   The chess figures are `chess_facts()`: counted from
   `datasets/trials/chess-*.yaml` when they are in the checkout, else
@@ -267,9 +267,9 @@ software. No robot is listed until it runs here: there is no AR4.
   old amber was below 3:1 on Paper.
 - **The link preview** keeps its h1; its second line is now "Courses,
   robot apps and solutions, on open robots."
-- **Checks.** `scripts/test_company.py` (chips, offers, chess counts,
+- **Checks.** `course/builder/test_company.py` (chips, offers, chess counts,
   the shell's scoping, every token named is defined) and
-  `scripts/test_topics.py` (the families, read from the vendored
+  `course/builder/test_topics.py` (the families, read from the vendored
   tokens), both in `make course-check`.
 - **Not done here:** the photo and the chess clip (only the user can
   shoot them; the pages look right without them), the chess app

@@ -120,7 +120,7 @@ poses:
   # Tucked back over the base, gripper tilted down at the work area.
   ready: [0.0, -0.6, 0.8, 0.5, 0.0]
   # ready with the jaw 45 mm higher: the lift and elbow carry the forearm
-  # out, so a weak P gain shows as a shortfall here (scripts/gain_test.py,
+  # out, so a weak P gain shows as a shortfall here (arm/gain_test.py,
   # 2026-12-12: 3-5 deg at P 16, 1.4-2.4 deg at 32). Ran on the real arm.
   raised: [0.0, -0.8, 0.55, 0.5, 0.0]
   # Reaching down and to one side, tool a few centimetres off the bench.
@@ -231,17 +231,17 @@ joints:
   # torque_limit, of 1000, is written to the servo's RAM every time the
   # hardware interface starts. The jaw squeezes at half: it grips, it
   # does not crush, and a stalled jaw at full torque overheats (LeRobot
-  # and scripts/pick_place.py use the same 500). Every other joint: 1000.
+  # and arm/pick_place.py use the same 500). Every other joint: 1000.
   #
   # p_gain is the servo's position P (register 21), written every start
   # with the EEPROM lock shut, so RAM only, and read back, by the
-  # hardware interface and by scripts/so101_bus.py. A joint without one
+  # hardware interface and by arm/so101_bus.py. A joint without one
   # keeps the servo's own. The servos held P 16, LeRobot's so_follower
   # value (the factory's is 32), and at 16 the lift and elbow stopped
   # 3-6 deg short of a raise with their load under 25 %: too little push
   # for a small error, not too little torque. 32 halved it (lift 3.1 ->
   # 1.4 deg, elbow 5.0 -> 2.4) and held steady (0.0 deg spread over 2 s;
-  # "very smooth" by hand). measured: scripts/gain_test.py, 2026-12-12,
+  # "very smooth" by hand). measured: arm/gain_test.py, 2026-12-12,
   # datasets/calibration/gain-test-2026-12-12_212653.yaml.
   #
   # range_rad, [lower, upper], is where THIS arm turns a joint, in place of
@@ -259,7 +259,7 @@ joints:
   shoulder_lift: {servo: sts3215, id: 2, zero_count: 2088, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   elbow_flex:    {servo: sts3215, id: 3, zero_count: 2037, direction: 1, p_gain: 32}  # measured 2026-12-08; P 2026-12-12
   wrist_flex:    {servo: sts3215, id: 4, zero_count: 2061, direction: 1}  # measured 2026-12-08
-  wrist_roll:    {servo: sts3215, id: 5, zero_count: 1105, direction: 1, range_rad: [-1.6950, 4.3633]}  # range 2026-12-17: -97.1 .. +250 deg; 2026-12-16: by the wrist camera (scripts/wrist_camera.py: the camera solved 86.5 deg round this axis, the jaws in its picture where the mount puts them; datasets/calibration/wrist-roll-zero-2026-12-16.yaml); by eye it read 2089 on 12-08, 3136 (direction -1) on 12-10
+  wrist_roll:    {servo: sts3215, id: 5, zero_count: 1105, direction: 1, range_rad: [-1.6950, 4.3633]}  # range 2026-12-17: -97.1 .. +250 deg; 2026-12-16: by the wrist camera (vision/wrist_camera.py: the camera solved 86.5 deg round this axis, the jaws in its picture where the mount puts them; datasets/calibration/wrist-roll-zero-2026-12-16.yaml); by eye it read 2089 on 12-08, 3136 (direction -1) on 12-10
   gripper:       {servo: sts3215, id: 6, zero_count: 2046, direction: 1, torque_limit: 500}  # measured 2026-12-08
 
 # Where the twelve numbers above came from. `assumed` until an arm is
@@ -382,7 +382,7 @@ hardware:
     response_timeout_ms: 10
     # A servo whose reply went missing is asked again, alone, in the same
     # cycle. The real arm drops one now and then: the Mac's bus code
-    # (scripts/pick_place.py) retries every read, and needed to.
+    # (arm/pick_place.py) retries every read, and needed to.
     read_retries: 1
     # rad/s: the fastest a goal sent to a servo may move, whatever the
     # controllers ask. 0.5 is what the real arm has moved at, in
@@ -402,12 +402,12 @@ hardware:
     stop_margin_rad: 0.10
     # Where the real arm RESTS: folded, limp, on its own stops, as its
     # servos read it on 2026-12-17 with the wrist camera mount on
-    # (datasets/calibration/rest-2026-12-17.yaml; scripts/so101_bus.py
-    # FOLDED; scripts/servo_limits.py, whose EEPROM limits include it).
+    # (datasets/calibration/rest-2026-12-17.yaml; arm/so101_bus.py
+    # FOLDED; arm/servo_limits.py, whose EEPROM limits include it).
     # The lift and the elbow rest on their stops. The rest of 2026-12-09,
     # with the stock gripper, puts the mount into the shoulder. The lift
     # rests past upstream's lower limit of -1.745. Found by rehearsing
-    # the first `make robot` against scripts/fake_arm.py: ros2_control's
+    # the first `make robot` against arm/fake_arm.py: ros2_control's
     # joint limiter found the lift out of bounds and took arm_controller
     # out of service as it started. describe() widens a description limit
     # to take in this pose plus slack_rad, for THIS target only, and no
@@ -417,7 +417,7 @@ hardware:
       date: 2026-12-17
       pose: {shoulder_lift: -1.827, elbow_flex: 1.569, wrist_flex: 1.341, wrist_roll: 1.582}
       # 35 counts: down to the lift servo's own goal limit (862, which
-      # scripts/servo_limits.py set 20 counts below the 12-09 rest, 882),
+      # arm/servo_limits.py set 20 counts below the 12-09 rest, 882),
       # so the description's limit and the servo's coincide, and a lift
       # resting as low as it did on 12-09 is inside both.
       slack_rad: 0.0537
@@ -426,7 +426,7 @@ hardware:
 # description is upstream's and stays untouched: describe.py adds no part
 # of this block to it. It reads only each part's measured stops, for the
 # feetech target, and keeps the real arm's goals stop_margin_rad clear of
-# them (hardware: above). The course lab (scripts/build_lab.py) draws each part, works
+# them (hardware: above). The course lab (lab/build_lab.py) draws each part, works
 # out from the meshes where it stops the arm, and `make site` fails if
 # that is more than `within_deg` from where the real arm stopped.
 fitted:
@@ -560,7 +560,7 @@ fitted:
     # after it (the mount, its camera, the gripper's servo, the moving
     # jaw) must stay `clearance_mm` away from each link in `of`: a move
     # that brings them closer is refused, in the lab, on the real arm the
-    # lab drives, and in policy_arm.py's runs (scripts/keep_clear.py).
+    # lab drives, and in policy_arm.py's runs (arm/keep_clear.py).
     # wrist_link, the next link up, is left out: the gripper turns on it.
     # Its clearance is assumed: servos lag their goals by a degree or so.
     keep_clear:

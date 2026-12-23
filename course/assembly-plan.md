@@ -2,7 +2,7 @@
 
 A working note (2026-11-30), not a lesson. **Phase 1 is built**: the data
 file (`course/assembly/so101_follower.yaml`), the checker and pages
-(`scripts/build_assembly.py`) and its tests; the rules are in
+(`course/builder/build_assembly.py`) and its tests; the rules are in
 `docs/course-site.md`. Phases 2 to 5 are not. The guide is linked from the
 course map; whether it also becomes a side track is still open. This note
 lives in `course/` because the site builder reads only `*.yaml` from here.

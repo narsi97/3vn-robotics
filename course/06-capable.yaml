@@ -528,7 +528,7 @@ lessons:
       **Getting the picture into the container.** Docker on macOS cannot
       pass a USB device into a container, which is the same problem the
       servo bus has. So the webcam is opened on the host, by
-      `scripts/camera_host.py` with OpenCV in `.venv-host`, and its frames
+      `vision/camera_host.py` with OpenCV in `.venv-host`, and its frames
       are pushed over a socket into `camera_bridge` in the container. The
       same path is used on Linux. The bridge publishes `/camera/image_raw`
       and `/camera/camera_info` in `camera_optical_frame`, exactly as Gazebo
@@ -683,7 +683,7 @@ lessons:
     pitfalls:
       - symptom: '`make camera-capture` says camera 0 did not open.'
         cause: On macOS, the terminal running it has no camera permission, or the webcam is another number.
-        fix: Allow the terminal under System Settings, Privacy & Security, Camera; `.venv-host/bin/python scripts/camera_host.py list` shows which numbers open.
+        fix: Allow the terminal under System Settings, Privacy & Security, Camera; `.venv-host/bin/python vision/camera_host.py list` shows which numbers open.
       - symptom: Calibrate refuses, saying the boards never reached part of the picture.
         cause: The cells marked `!` have too few corners, usually the picture's corners, where the board is hardest to hold whole in view.
         fix: Photograph there, closer or tilted, until the capture grid is green everywhere. Every inner corner must be in the picture for a photograph to count.
@@ -783,7 +783,7 @@ lessons:
       pose, can still be moved out. Checking a pose takes about 2 ms.
 
       **Where the rule holds.** The same rule is written twice, once in the
-      lab (`lab.js`) and once in `scripts/keep_clear.py`, and the two agree
+      lab (`lab.js`) and once in `arm/keep_clear.py`, and the two agree
       to within a few points at the same poses.
       - **The lab** applies it to every motion: keys, sliders, the
         controller, a replay and the sorting policy.

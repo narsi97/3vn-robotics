@@ -5,6 +5,12 @@
 # so a green tick here means the thing you ran on your machine passed --
 # not a parallel pipeline that happens to agree.
 #
+# Each job tests one component (docs/decisions/0007-components.md) and, on
+# a pull request, runs only when that component or one it uses changed:
+# the `changes` job decides, from components.yaml. A push to main runs
+# them all. Every job is on GitHub's runners with a read-only token and no
+# secrets, so a pull request from a fork runs exactly what a branch does.
+#
 # Gazebo integration tests are NOT here. They arrive in Phase 2 as
 # simulation-tests.yml, where the simulation itself is the deliverable.
 name: CI
@@ -26,11 +32,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which components a change touches (components.yaml), so that each job
+  # below runs only when its component, or one it uses, has changed. A
+  # push to main and a manual run test everything.
+  changes:
+    name: which components changed
+    runs-on: ubuntu-24.04
+    outputs:
+      components: ${{ steps.which.outputs.components }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # A pull request is checked out as its merge commit, whose first
+          # parent is the base branch: HEAD^1..HEAD is the pull request.
+          fetch-depth: 2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - id: which
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          pip install --quiet pyyaml==6.0.2
+          if [ "$EVENT" = pull_request ]; then
+            python3 .github/components/changed.py --base HEAD^1 --head HEAD
+          else
+            python3 .github/components/changed.py --all
+          fi
+
+  # Every file belongs to one component, no import crosses into another
+  # component outside its interface, and CODEOWNERS covers every
+  # component (docs/decisions/0007-components.md). Seconds, so it runs
+  # on every change.
+  boundaries:
+    name: component boundaries
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Check the boundaries
+        run: |
+          pip install --quiet pyyaml==6.0.2
+          python3 .github/components/check_boundaries.py
+
   # The VPS fleet view is Go, not ROS, so it builds and tests on its own
   # rather than inside the ROS image. It is the only part of this project
   # that runs on the shared 3VN VPS, where the house default is Go.
   fleet:
     name: fleet view (Go)
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'services')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -87,6 +140,8 @@ jobs:
   # site rendered, on every push. Needs no ROS: PyYAML and markdown only.
   course:
     name: course curriculum
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'course')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -96,10 +151,87 @@ jobs:
       - name: Validate and render the course
         run: |
           pip install --quiet pyyaml==6.0.2 markdown==3.7
-          python3 scripts/build_site.py --root . --out /tmp/site --clean
+          python3 course/builder/build_site.py --root . --out /tmp/site --clean
+
+  # The host tools: Python on the runner, as on the Mac, never in the
+  # container. The venv is made here with OpenCV's headless build, so the
+  # Makefile's own install (the GUI build, for a Mac's camera windows) is
+  # skipped. No arm and no camera: the suites run on a simulated servo bus
+  # and on pictures they make.
+  arm:
+    name: arm (host tools)
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'arm')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: The host venv
+        run: |
+          python3 -m venv .venv-host
+          .venv-host/bin/pip install --quiet opencv-python-headless numpy pyyaml pyserial
+      - name: Upstream's SO-101 description (pinned; the suites measure its meshes)
+        run: ./scripts/fetch_so101.sh
+      - run: make arm-test
+
+  vision:
+    name: vision (host tools)
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'vision')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: The host venv
+        run: |
+          python3 -m venv .venv-host
+          .venv-host/bin/pip install --quiet opencv-python-headless numpy pyyaml pyserial
+      - name: Upstream's SO-101 description (pinned; the suites measure its meshes)
+        run: ./scripts/fetch_so101.sh
+      - run: make vision-test
+
+  chess:
+    name: chess skill (${{ matrix.suite }})
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'chess')
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # make chess-skill-test runs these one after another (about 11
+        # minutes on a Mac); here they run side by side.
+        suite: [chess-test, side-test, chess-app-test]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: The host venv
+        run: |
+          python3 -m venv .venv-host
+          .venv-host/bin/pip install --quiet opencv-python-headless numpy pyyaml pyserial
+      - name: Upstream's SO-101 description (pinned; the suites measure its meshes)
+        run: ./scripts/fetch_so101.sh
+      - run: make ${{ matrix.suite }}
+
+  lab:
+    name: lab
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'lab')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/docker-hub-mirror
+      - run: make lab-test
 
   build-and-test:
     name: build + test (${{ matrix.arch }})
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'ros')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -148,13 +280,13 @@ jobs:
 
       - name: Build the workspace
         run: |
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
             threevn-robotics-ci:local \
             bash -lc 'colcon build --symlink-install --event-handlers console_direct+'
 
       - name: Test (lint + unit, no simulator)
         run: |
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
             threevn-robotics-ci:local \
             bash -lc '
               colcon build --symlink-install > /dev/null &&
@@ -167,7 +299,7 @@ jobs:
         # artifact rather than only as a unit test: a description destined
         # for real hardware must contain no simulator reference at all.
         run: |
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -w /ws \
             threevn-robotics-ci:local \
             bash -lc '
               colcon build --symlink-install > /dev/null
@@ -187,7 +319,7 @@ jobs:
 
       - name: Cross-check every profile with the C++ URDF parser
         run: |
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -v "$PWD/scripts:/ws/scripts:ro" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -v "$PWD/scripts:/ws/scripts:ro" -w /ws \
             threevn-robotics-ci:local \
             bash -lc 'colcon build --symlink-install > /dev/null && source install/setup.bash && bash scripts/check_description.sh'
 
@@ -195,7 +327,7 @@ jobs:
         if: matrix.arch == 'amd64'
         run: |
           mkdir -p artifacts
-          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/firmware:/ws/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -v "$PWD/scripts:/ws/scripts:ro" -v "$PWD/artifacts:/out" -w /ws \
+          docker run --rm -v "$PWD/src:/ws/src" -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" -v "$PWD/scripts:/ws/scripts:ro" -v "$PWD/artifacts:/out" -w /ws \
             threevn-robotics-ci:local \
             bash -lc '
               colcon build --symlink-install > /dev/null
@@ -222,6 +354,8 @@ jobs:
 
   cad:
     name: parametric CAD
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.components), 'description')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

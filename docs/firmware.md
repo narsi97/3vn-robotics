@@ -9,7 +9,7 @@
 > (`PROFILE=threevn_arm_v1`); see `course/archive/README.md`.
 
 ```
-firmware/esp32/
+arm/firmware/esp32/
 ├── platformio.ini
 ├── include/joint_limits.hpp    compiled-in limits, the last line of defence
 ├── include/controller.hpp      heartbeat, e-stop, clamping - no Arduino
@@ -91,7 +91,7 @@ argument for feedback servos when the budget allows — see
 ## Building and flashing
 
 ```bash
-cd firmware/esp32
+cd arm/firmware/esp32
 pio run                 # build
 pio run -t upload       # flash
 ```

@@ -1,0 +1,38 @@
+# skills/chess/
+
+The SO-101 plays chess. A scripted mover finds the board with the wrist
+camera, plans each grip and carries a piece from square to square; a
+local web page (`app/`) sets up a game and plays it with the arm. A skill:
+it drives the arm through the arm's own interface and owns nothing of the
+arm ([ADR-0007](../../docs/decisions/0007-components.md)).
+
+## Test it alone
+
+```bash
+make chess-skill-test   # make chess-test, side-test and chess-app-test (about 11 minutes on a Mac)
+```
+
+On the host, in `.venv-host`. The mover runs on `fake_arm`'s simulated bus
+and on pictures the tests make, so no arm and no camera.
+
+## What is here
+
+| File | What |
+|---|---|
+| `chess_mover.py` | The mover: `board`, `reach`, `move`, `look`, `rest`, `landed` (`make chess-board`, `chess-reach`, `chess-move`, `chess-look`, `chess-rest`) |
+| `chess_board.py` | The board as the arm sees it: where each square is and what stands on it. No arm, no camera |
+| `board_find.py` | The board found again in a picture, near where it was |
+| `side_camera.py` | A laptop camera beside the board (`make side-place`, `side-check`, `side-look`) |
+| `wrist_fingers.py` | Where the wrist camera sits against the gripper's fingers (`make chess-fingers`) |
+| `app/` | The chess app: `server.py` (`make chess-app`; `FAKE=1` without an arm), the game and the page |
+| `test_*.py` | The suites `make chess-skill-test` runs |
+
+Every move the arm makes is recorded in `datasets/trials/`
+(`chess-*.yaml`), which is this skill's; the site counts them.
+
+## Interface
+
+Nothing here is imported by another component. What it offers is the make
+targets above. It uses the arm (`so101_bus`, `pick_place`, `keep_clear`,
+`servo_ids`, `fake_arm`), vision (`camera_host`, `wrist_camera`) and the
+ROS stack (`threevn_perception`'s camera model).

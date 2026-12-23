@@ -674,7 +674,7 @@ TEST(Link, RecoversWhenTheServoComesBack)
 
 TEST(Servo, AGoalIsKeptInsideTheServosOwnLimits)
 {
-  // The limits in each servo's EEPROM (scripts/servo_limits.py). The
+  // The limits in each servo's EEPROM (arm/servo_limits.py). The
   // servo would clamp the goal anyway; clamping first means the goal the
   // interface remembers, and checks the joint against, is the one the
   // servo has.

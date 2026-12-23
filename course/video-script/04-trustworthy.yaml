@@ -759,7 +759,7 @@ lessons:
       hint: >-
         A good decision check fails in one line with the actual cause. The
         course curriculum is checked this way: `python3
-        scripts/build_site.py --check` fails a pull request whose lessons
+        course/builder/build_site.py --check` fails a pull request whose lessons
         point at a Make target or a document that does not exist.
     read:
       - cicd.md

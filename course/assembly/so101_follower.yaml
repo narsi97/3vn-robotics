@@ -1,5 +1,5 @@
 # How to wire and assemble the SO-101 follower, as data. The site builder
-# (scripts/build_assembly.py) draws the parts list, the wiring diagram and
+# (course/builder/build_assembly.py) draws the parts list, the wiring diagram and
 # the step pages from this file, and `make course-check` refuses it if the
 # parts do not add up or the wiring cannot be right. The schema is not
 # about this arm: another robot is another file here. docs/course-site.md

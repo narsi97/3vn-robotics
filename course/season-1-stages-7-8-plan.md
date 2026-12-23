@@ -20,7 +20,7 @@ is that run. Everything in M1–M3 can be built before it, in simulation.
 
 | Need | Exists today | Missing |
 |---|---|---|
-| A scene with things to sort | Stage 6's `sort` scene: 26 mm blocks, two colours, two trays, keyword parser and DLS solver in `scripts/lab/lab.js` (`makeSorter`, `parsePrompt`); `FEATURES`, `COLOURS`, `SIDES` in `scripts/build_lab.py` | Object classes, bowls, prompts beyond red/blue/left/right; the parser exists only in JavaScript |
+| A scene with things to sort | Stage 6's `sort` scene: 26 mm blocks, two colours, two trays, keyword parser and DLS solver in `lab/lab.js` (`makeSorter`, `parsePrompt`); `FEATURES`, `COLOURS`, `SIDES` in `lab/build_lab.py` | Object classes, bowls, prompts beyond red/blue/left/right; the parser exists only in JavaScript |
 | Seeing objects | `threevn_perception/detector.py`: colour blob, `pixel_ray`, `ray_onto_plane`; `camera_model.py`, `mount.py` (PnP, `leave_one_out`), `camera_bridge.py` | A detector with classes, a dataset, a model file, a detections topic |
 | Reaching and grasping | `kinematics.solve()` (DLS, `pointing`), `scripts/verify_so101_grasp.py` (holding = jaw stops more than `HOLD_SHARE` = 10% of travel short of closed; lifted = more than 2 cm) | Per-object grasps; the gripper's opening in mm (the profile has `open: 1.4` rad only) |
 | Learning and shipping models | `threevn_data` (episode split, manifest), `threevn_ml` (geometric baseline, ridge), `threevn_mlops` (registry, `beats_baseline`, `no_regression`, `feature_contract`, drift, serve) | Any SO-101 dataset or model; stage 6's `datasets`, `beats-geometry`, `mlops`, `serve-and-watch` lessons are `planned` waiting for exactly that |
@@ -251,7 +251,7 @@ measured task set:
    the models and the dataset format only; the arm is driven through
    `pick_place.py`'s bus code, never LeRobot's SO-101 driver, which keeps
    a calibration of its own and writes it to the servos. Tooling:
-   `scripts/policy_arm.py` (`make policy`, `policy-terminal`,
+   `skills/policy/policy_arm.py` (`make policy`, `policy-terminal`,
    `policy-train`, `policy-test`), taught first in stage 6's
    `learn-from-demonstration`, which stays planned until it has run on
    the real arm. Stage 8 reuses it with the sorting task and the
@@ -395,7 +395,7 @@ rather than choosing a threshold afterwards.
 
 **Not yet:** every value here waits on stages 7 and 8 running on the
 real arm (M5 and M7). The first real figures are the single-object
-20-trial pick-and-place run with `scripts/pick_place.py`; the business page
+20-trial pick-and-place run with `arm/pick_place.py`; the business page
 leaves its blanks marked `planned` until then.
 
 ## 6. Bonus: the conveyor belt demo

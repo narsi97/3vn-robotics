@@ -18,7 +18,7 @@
 /// It lives in this package because this is where the repository runs
 /// C++ tests, and because the alternative - testing firmware only by
 /// flashing it - means discovering an e-stop bug with a powered arm on
-/// the desk. The include path reaches into firmware/esp32/include; the
+/// the desk. The include path reaches into arm/firmware/esp32/include; the
 /// dependency is test-only and deliberate.
 ///
 /// These assertions cover the layer that survives a host crash. Nothing
