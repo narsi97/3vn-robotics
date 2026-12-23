@@ -14,9 +14,14 @@ folder: it writes a small dataset through policy_arm, trains ACT on it for
 a few steps with the same command `make policy-train` runs, and loads the
 checkpoint with policy_arm's Model. About a minute on an M1.
 
+CI runs the suite without LeRobot installed (the policy job in
+.github/workflows/ci.yml): there the one other test that imports it is
+skipped too.
+
 Nothing here opens a serial port or a camera, or writes to datasets/.
 """
 
+import importlib.util
 import io
 import json
 import math
@@ -42,6 +47,7 @@ import test_pick_place as tpp  # noqa: E402
 
 NAMES = tpp.NAMES
 COUNT = tpp.COUNT
+HAVE_LEROBOT = importlib.util.find_spec('lerobot') is not None
 
 
 class FakeCamera:
@@ -758,7 +764,6 @@ class Training(unittest.TestCase):
             self.assertEqual(pa.latest_model('cube').parent.parent.parent.name, 'cube-act-3')
 
 
-@unittest.skipUnless(os.environ.get('POLICY_SMOKE'), 'POLICY_SMOKE=1 runs LeRobot for real')
 class Zeros(unittest.TestCase):
     """
     Degrees are counts through the zeros in use when they were written: the
@@ -835,6 +840,8 @@ class Zeros(unittest.TestCase):
         np.testing.assert_allclose(np.stack(pq.read_table(root / 'data/chunk-000/file-000.parquet')
                                             .column(pa.STATE).to_pylist()), want, atol=1e-4)
 
+    # open_dataset imports LeRobot before it reads the zeros.
+    @unittest.skipUnless(HAVE_LEROBOT, 'needs LeRobot (make policy-setup)')
     def test_a_dataset_through_other_zeros_is_not_added_to_or_trained_on(self):
         rig = Rig(self)
         old = dict(self.profile(), wrist_roll=[2089, 1])
@@ -872,6 +879,7 @@ class Zeros(unittest.TestCase):
                 pa.load_model(rig.args(model=str(model), device='cpu'), cal)
 
 
+@unittest.skipUnless(os.environ.get('POLICY_SMOKE'), 'POLICY_SMOKE=1 runs LeRobot for real')
 class LeRobotSmoke(unittest.TestCase):
     """The whole software chain with LeRobot itself: dataset, training, loading, acting."""
 
