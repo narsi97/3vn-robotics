@@ -6,9 +6,10 @@ The company's pages and the shared shell (docs/company-site.md).
 What it holds: every state a chip can show has a word and a shape, not
 a colour alone; every offer is dated; the chess player's figures are
 counted from its records, or are the ones the user confirmed; the shell
-styles nothing outside its own header, footer and chips, so another app
-(the chess app) can load it; and every token the site names is one the
-vendored tokens define.
+styles nothing outside its own header, footer and chips, so a screen that
+is not the site's (the chess app, the fleet view, the robot dashboard)
+can load it; and every token the site names is one the vendored tokens
+define.
 """
 
 import pathlib

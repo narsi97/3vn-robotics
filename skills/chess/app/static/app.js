@@ -904,7 +904,9 @@ function showView() {
   const view = (location.hash || '#setup').slice(1);
   ui.view = ['setup', 'play', 'records'].includes(view) ? view : 'setup';
   for (const v of ['setup', 'play', 'records']) $(`#view-${v}`).hidden = v !== ui.view;
-  document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === ui.view));
+  document.querySelectorAll('nav a').forEach((a) => {
+    if (a.dataset.view === ui.view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
   if (ui.view === 'setup') loadSetup(true);
   if (ui.view === 'records') loadRecords();
   if (ui.view === 'play') renderPlay();

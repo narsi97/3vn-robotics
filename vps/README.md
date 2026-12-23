@@ -5,7 +5,7 @@ The services that run on the shared 3VN VPS, in Go. A component of its own
 
 | Folder | What |
 |---|---|
-| `fleet/` | The fleet view: robots push their status to it, and it shows them |
+| `fleet/` | The fleet view: robots push their status to it, and it shows them. The CSS in `internal/httpapi/static/` is the course site's look, copied: change it there |
 | `learner/` | Sign-in and saved lab progress for the course site |
 
 [`deploy/`](../deploy/README.md) has how they are deployed beside the

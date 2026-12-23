@@ -22,7 +22,10 @@ It fails, naming the file and line, on:
   * an import from a component the importer does not list under `uses`,
     which is what tells CI that a change to one must test the other;
   * a component with no README, or a path of one with no line in
-    .github/CODEOWNERS.
+    .github/CODEOWNERS;
+  * a copy that has drifted from its source: the files under `copies` in
+    components.yaml (the design tokens and the shell, which each screen
+    that ships alone carries), and the text under `inline`.
 
 --list prints every import across a boundary, then checks as usual.
 Standard library and PyYAML only.
@@ -168,6 +171,26 @@ def codeowners_problems(spec, root):
             if p not in patterns]
 
 
+def copy_problems(spec, root):
+    """Every copy components.yaml lists still matches the file it is a copy of."""
+    def read(path):
+        path = pathlib.Path(root) / path
+        return path.read_bytes() if path.is_file() else None
+
+    out = []
+    for source, places in spec.get('copies', {}).items():
+        for path in places:
+            if read(path) is None or read(path) != read(source):
+                out.append(f'{path}: not the same as {source}, which it is a copy of. '
+                           f'Change that one, then: cp {source} {path}')
+    for source, places in spec.get('inline', {}).items():
+        text = read(source)
+        for path in places:
+            if not text or text.strip() not in (read(path) or b''):
+                out.append(f'{path}: does not hold the text of {source} as it is now')
+    return out
+
+
 def check(root, show=False):
     spec = components.load(root)
     files = components.tracked(root)
@@ -189,6 +212,7 @@ def check(root, show=False):
             if used not in comps:
                 problems.append(f'components.yaml: {cid} uses {used!r}, which is not a component')
     problems += codeowners_problems(spec, root)
+    problems += copy_problems(spec, root)
 
     index, by_path, dupes = module_index(spec, files)
     problems += dupes
@@ -244,8 +268,8 @@ def main(argv=None):
         print(f'\nboundary check: {len(problems)} problem(s). See components.yaml and '
               f'docs/decisions/0007-components.md.')
         return 1
-    print('boundary check: every file has one component, and every import across '
-          'a boundary is in an interface')
+    print('boundary check: every file has one component, every import across a '
+          'boundary is in an interface, and every copy matches its source')
     return 0
 
 

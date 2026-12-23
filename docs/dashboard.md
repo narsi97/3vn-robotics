@@ -15,11 +15,19 @@ tell you the arm is fine is a dashboard that lies during an outage.
 | Path | Purpose |
 |---|---|
 | `/` | The dashboard page |
+| `/tokens.css`, `/shell.css` | Its look: the 3VN Robotics colours and type, and the site's header and chips |
 | `/healthz` | **Liveness** — is this process able to answer? |
 | `/readyz` | **Readiness** — is the *robot* usable? 503 when not |
 | `/api/state` | Current snapshot |
 | `/api/stream` | Server-Sent Events, ~5 Hz |
 | `/api/version` | The deployment version block |
+
+The page and its two stylesheets are all it needs, and the robot serves
+all three: no font, script or style comes from the internet. The look is
+the course site's, light or dark as the system is set. The stylesheets
+are copies (`copies` in `components.yaml`), so change the originals in
+`course/builder/` and copy them over; `make boundary-check` says when
+that is due.
 
 ## Liveness and readiness are not the same question
 

@@ -41,6 +41,12 @@ import time
 
 STATIC_DIR = pathlib.Path(__file__).parent / 'static'
 
+#: What the page links beside itself: the 3VN Robotics design tokens and
+#: the site's shell (header, footer, status chips). Copies of the course
+#: component's files, held to them by `make boundary-check`
+#: (components.yaml: copies), so the page needs nothing off the robot.
+STYLESHEETS = ('/tokens.css', '/shell.css')
+
 #: Interval between SSE frames. 5 Hz is far below the 50 Hz control loop
 #: and still well past what a human eye resolves in a browser; pushing
 #: every control cycle would burn CPU redrawing text nobody can read.
@@ -100,6 +106,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if route == '/':
             self._send_static('index.html')
+
+        elif route in STYLESHEETS:
+            self._send_static(route[1:])
 
         elif route == '/healthz':
             # LIVENESS. This process is running and can answer. It says

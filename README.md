@@ -141,7 +141,8 @@ The repository is divided into components
 README, tests that run on their own, and an interface: what the others
 may use. [`components.yaml`](components.yaml) lists them;
 `make boundary-check` fails on an import that crosses into another
-component outside its interface, and [`.github/CODEOWNERS`](.github/CODEOWNERS)
+component outside its interface and on a copied file that has drifted from
+its original, and [`.github/CODEOWNERS`](.github/CODEOWNERS)
 says who reviews each.
 
 | Component | Where | What | Its tests alone |

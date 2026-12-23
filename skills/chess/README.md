@@ -24,7 +24,7 @@ and on pictures the tests make, so no arm and no camera.
 | `board_find.py` | The board found again in a picture, near where it was |
 | `side_camera.py` | A laptop camera beside the board (`make side-place`, `side-check`, `side-look`) |
 | `wrist_fingers.py` | Where the wrist camera sits against the gripper's fingers (`make chess-fingers`) |
-| `app/` | The chess app: `server.py` (`make chess-app`; `FAKE=1` without an arm), the game and the page |
+| `app/` | The chess app: `server.py` (`make chess-app`; `FAKE=1` without an arm), the game and the page. `static/tokens.css` and `static/shell.css` are the course site's look, copied: change them there |
 | `test_*.py` | The suites `make chess-skill-test` runs |
 
 Every move the arm makes is recorded in `datasets/trials/`
