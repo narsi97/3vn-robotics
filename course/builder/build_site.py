@@ -1517,8 +1517,10 @@ def rewrite_links(html):
     """
     html = re.sub(r'href="([^"#]+?)\.md(#[^"]*)?"', r'href="\1.html\2"', html)
     html = html.replace('href="decisions/', 'href="decisions-')
-    # Links up into the repo (src/, scripts/, cad/) have no page here.
-    html = re.sub(r'<a href="(?:\.\./)?(?:src|scripts|cad|firmware|\.github)/[^"]*">'
+    # Links up into the repo's code (src/, scripts/, cad/, the components'
+    # folders) have no page here.
+    html = re.sub(r'<a href="(?:(?:\.\./)?(?:src|scripts|cad|firmware|\.github)'
+                  r'|\.\./(?:arm|vision|skills|lab))/[^"]*">'
                   r'(.*?)</a>', r'<code>\1</code>', html)
     # Nor does anything else outside docs/ -- THIRD_PARTY.md, deploy/.
     # Keep the text, drop the link: a dead link is worse than none.
@@ -4703,9 +4705,9 @@ def write_flow(fwrite, flow, root, folder, view, finished, stage_sim, lab_model)
     body = build_flow.render_body(flow, lab_html, build_flow.controller_rate(root), esc)
     extra = {}
     if lab_model:
-        script = 'lab/flow.js'
-        digest = build_show.script_version(SCRIPTS_DIR, script)
-        shutil.copyfile(SCRIPTS_DIR / script, folder / script)
+        script = 'lab/flow.js'   # the lab's own (lab/flow.js), served at the same path
+        digest = build_show.script_version(root, script)
+        shutil.copyfile(root / script, folder / script)
         # After lab.js (the page's module, in <head>), so the lab it reads
         # is already starting; flow.js also waits for the lab's own event.
         body += f'\n<script type="module" src="{script}?v={digest}"></script>'

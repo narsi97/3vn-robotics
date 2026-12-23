@@ -60,8 +60,8 @@ cad/out/
 vendor/
 # Except the house tokens: one CSS file from 3vn-design, vendored on
 # purpose so the site builds from this repository alone (TOKENS_CSS in
-# scripts/build_site.py).
-!scripts/vendor/
+# course/builder/build_site.py).
+!course/builder/vendor/
 
 # Generated course site (make site). Built on deploy, never committed.
 site/

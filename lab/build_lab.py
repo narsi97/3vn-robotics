@@ -53,11 +53,11 @@ TELEOP = 'src/threevn_control/threevn_control/teleop.py'
 THREE = 'vendor/three'
 #: The page's own script: a real file, not a string in this module,
 #: because it is a program rather than a sprinkle.
-LAB_JS = 'scripts/lab/lab.js'
+LAB_JS = 'lab/lab.js'
 # The real arm over Web Serial: loaded by lab.js only when it is opened.
-LAB_SERIAL = 'scripts/lab/serial.js'
+LAB_SERIAL = 'lab/serial.js'
 # The recorder's picture encoder, a worker: off the real arm's thread.
-LAB_CAPTURE = 'scripts/lab/capture.js'
+LAB_CAPTURE = 'lab/capture.js'
 THREE_FILES = ('three.module.min.js', 'OrbitControls.js')
 #: three.js's MIT licence, fetched and pinned with it. MIT's one condition
 #: is that the permission notice travels with every copy, and neither
