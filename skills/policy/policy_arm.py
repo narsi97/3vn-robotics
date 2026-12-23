@@ -463,13 +463,14 @@ def open_dataset(name, names, fps=FPS, cameras=('front',), zeros=None):
     return ds
 
 
-def record_episode(read_state, read_frame, stop, fps=FPS, seconds=EPISODE_SECONDS, clock=time):
+def record_episode(read_state, read_frame, stop, fps=FPS, seconds=EPISODE_SECONDS, clock=None):
     """
     Sample the limp arm and the cameras `fps` times a second until `stop()`
     or `seconds`. Returns (rows, report): rows of (state in degrees, the
     cameras' RGB frames {name: frame}), report with the frames, seconds,
     rate and longest gap.
     """
+    clock = time if clock is None else clock     # looked up now, so a test's stand-in for time is used
     rows, times = [], []
     t0 = clock.monotonic()
     k = 0
