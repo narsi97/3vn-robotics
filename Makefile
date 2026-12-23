@@ -69,6 +69,17 @@ help:
 	@echo "  make test-sim  Gazebo integration tests           (slow)"
 	@echo "  make lint      ament linters + check_urdf on every profile"
 	@echo ""
+	@echo "  Each component's tests on their own (components.yaml; the ROS stack's is make test):"
+	@echo "  make description-test  Robot description: its package, every profile, the CAD"
+	@echo "  make arm-test          Arm: the host tools, on a simulated bus (on the host)"
+	@echo "  make vision-test       Vision: cameras, the wrist camera, the mount (on the host)"
+	@echo "  make chess-skill-test  Chess: the mover, the side camera, the app (on the host, ~11 min)"
+	@echo "  make policy-test       Policy: open robot models, LeRobot in .venv-policy (on the host)"
+	@echo "  make lab-test          Lab: the build-up page"
+	@echo "  make course-check      Course and site: the lessons, and the site builder's suites"
+	@echo "  make services-test     Services: the Go services"
+	@echo "  make boundary-check    No import crosses into a component outside its interface"
+	@echo ""
 	@echo "  make urdf      Expand the xacro and print the URDF"
 	@echo "  make workspace Where the gripper can reach (PITCH=90 for side-on)"
 	@echo "  make grasp     Grasp the cube and prove it (needs WORLD=so101_bench)"
@@ -258,7 +269,7 @@ course-check:
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
 	   python3 course/builder/build_site.py --root /src --check && \
 	   PYTHONDONTWRITEBYTECODE=1 python3 course/builder/test_assembly.py && \
-	   for t in course/builder/test_show*.py course/builder/test_topics.py course/builder/test_company.py lab/test_flow.py arm/test_servo_ids.py arm/test_find_zero.py arm/test_serial_relay.py arm/test_fake_arm.py course/builder/test_bonus.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
+	   for t in course/builder/test_show*.py course/builder/test_topics.py course/builder/test_company.py course/builder/test_bonus.py; do PYTHONDONTWRITEBYTECODE=1 python3 \$$t || exit 1; done"
 
 # Recordings are dubbed and subtitled into other languages, and
 # course/recordings/terms.yaml says which words stay in English when they are.
@@ -269,6 +280,43 @@ terms-check:
 	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
 	   python3 course/recordings/check_terms.py"
+
+# Each component's tests on their own (components.yaml,
+# docs/decisions/0007-components.md). The others sit with their tools:
+# arm-test, camera-host-test, chess-test, side-test, chess-app-test,
+# policy-test, course-check, and `test` for the ROS stack.
+.PHONY: vision-test chess-skill-test lab-test description-test services-test boundary-check
+
+vision-test: camera-host-test
+
+chess-skill-test: chess-test side-test chess-app-test
+
+lab-test:
+	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
+	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
+	   PYTHONDONTWRITEBYTECODE=1 python3 lab/test_flow.py"
+
+# The robot description: its package's tests, every profile through the
+# C++ URDF parser (as lint does), and the CAD checks. The rm is the one in
+# `test`, for this package: the summary describes THIS run.
+description-test: build cad-test
+	$(RUN) "rm -rf /ws/build/threevn_robot_description/test_results /ws/build/threevn_robot_description/Testing ; colcon test --packages-select threevn_robot_description --event-handlers console_direct+ && colcon test-result --test-result-base build/threevn_robot_description --verbose"
+	$(RUN) "bash /ws/scripts/check_description.sh"
+
+# The Go services, as CI tests them but without -race: that needs cgo, and
+# the alpine image has no C compiler.
+services-test:
+	@for d in vps/fleet vps/learner; do \
+	  echo "  $$d"; \
+	  docker run --rm -v "$(PWD)/$$d":/src:ro -w /src golang:1.23-alpine go test ./... -count=1 || exit 1; \
+	done
+
+# Every file belongs to one component, and no import crosses into another
+# component outside its interface (.github/components/check_boundaries.py).
+boundary-check:
+	@test -x $(HOST_PY) || python3 -m venv .venv-host
+	@$(HOST_PY) -c "import yaml" 2>/dev/null || .venv-host/bin/pip -q install pyyaml
+	$(HOST_PY) -I .github/components/check_boundaries.py
 
 site-serve: site
 	@echo ""
@@ -550,8 +598,10 @@ pick-place-terminal: camera-host
 # for how it went (s success, m missed grasp, d dropped, w wrong place,
 # a aborted), everything measured in datasets/trials/<date>_<time>.yaml.
 # Needs a teach first (CMD=session or CMD=teach). Opens the camera, so it
-# runs in Terminal.app. arm-test is the host-side arm code's tests: the
-# bus module, the trials, the range test, pick and place. No arm, no camera.
+# runs in Terminal.app. arm-test is the arm component's tests (arm/): the
+# bus, the trials, the range test, pick and place, the gain test, the
+# keep-clear rules, numbering the servos, the zeros, the relay and the
+# simulated arm. No arm, no camera.
 #   make pick-place-trials           20 attempts
 #   make pick-place-trials N=3       a short rehearsal first
 .PHONY: pick-place-trials arm-test
@@ -560,11 +610,17 @@ pick-place-trials:
 	@$(MAKE) --no-print-directory pick-place-terminal CMD=trials ARGS="--n $(N) $(ARGS)"
 
 arm-test: camera-host
+	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	$(HOST_PY) -I arm/test_so101_bus.py
 	$(HOST_PY) -I arm/test_trials.py
 	$(HOST_PY) -I arm/test_arm_range.py
 	$(HOST_PY) -I arm/test_pick_place.py
 	$(HOST_PY) -I arm/test_gain_test.py
+	$(HOST_PY) -I arm/test_keep_clear.py
+	$(HOST_PY) -I arm/test_servo_ids.py
+	$(HOST_PY) -I arm/test_find_zero.py
+	$(HOST_PY) -I arm/test_serial_relay.py
+	$(HOST_PY) -I arm/test_fake_arm.py
 
 # The scripted chess mover (skills/chess/chess_mover.py): the real SO-101 moves
 # one piece on the wooden board, from the board's geometry, no trained model.
