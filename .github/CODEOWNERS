@@ -1,0 +1,83 @@
+# Who reviews what: one section per component, as components.yaml lists
+# them (docs/decisions/0007-components.md). The boundary check fails if a
+# component's path has no line here.
+#
+# Today every component has one owner, the maintainer. A component gains
+# owners of its own here when someone takes it on; the paths in the last
+# section stay the maintainer's whatever happens to the rest. The last
+# pattern that matches a file wins, so that section comes last.
+
+# Anything not named below.
+*                                   @narsi97
+
+# ROS stack. Before the robot description, whose folders sit inside
+# src/ and scripts/: the more specific lines have to come later.
+/src/                               @narsi97
+/scripts/                           @narsi97
+/datasets/same_move/                @narsi97
+
+# Robot description
+/src/threevn_robot_description/     @narsi97
+/cad/                               @narsi97
+/scripts/check_description.sh       @narsi97
+/scripts/profile_entry.py           @narsi97
+/scripts/fetch_so101.sh             @narsi97
+
+# Arm
+/arm/                               @narsi97
+/datasets/calibration/              @narsi97
+/datasets/trials/                   @narsi97
+
+# Vision
+/vision/                            @narsi97
+
+# Skills: chess
+/skills/chess/                      @narsi97
+/datasets/trials/chess-*            @narsi97
+
+# Skills: policy
+/skills/policy/                     @narsi97
+
+# Lab
+/lab/                               @narsi97
+
+# Course and site
+/course/                            @narsi97
+/docs/                              @narsi97
+
+# Services
+/vps/                               @narsi97
+
+# Build and release
+/.github/                           @narsi97
+/.claude/                           @narsi97
+/docker/                            @narsi97
+/deploy/                            @narsi97
+/monitoring/                        @narsi97
+/Makefile                           @narsi97
+/run-local.sh                       @narsi97
+/components.yaml                    @narsi97
+/datasets/.gitkeep                  @narsi97
+/README.md                          @narsi97
+/LICENSE                            @narsi97
+/THIRD_PARTY.md                     @narsi97
+/VERSION                            @narsi97
+/.gitignore                         @narsi97
+/.dockerignore                      @narsi97
+/.editorconfig                      @narsi97
+
+# Always the maintainer's. What moves the real arm and what stops it: the
+# arm's own code and firmware, the servos' limits and the keep-clear
+# rules, the calibration records, the robot profiles (every joint limit
+# and zero), the hardware interface, and the build and release.
+/arm/                               @narsi97
+/arm/firmware/                      @narsi97
+/arm/servo_limits.py                @narsi97
+/arm/keep_clear.py                  @narsi97
+/datasets/calibration/              @narsi97
+/src/threevn_robot_description/config/  @narsi97
+/src/threevn_hardware/              @narsi97
+/.github/                           @narsi97
+/docker/                            @narsi97
+/deploy/                            @narsi97
+/components.yaml                    @narsi97
