@@ -30,6 +30,11 @@ and on pictures the tests make, so no arm and no camera.
 Every move the arm makes is recorded in `datasets/trials/`
 (`chess-*.yaml`), which is this skill's; the site counts them.
 
+The app's Stop is Ctrl-C to the run: the arm holds where it is, and is let
+go only when you say you hold it. When a run has not stopped after 3
+seconds the page says so, and what to do: switch the arm's power off, or
+answer the question the run still waits at.
+
 ## Interface
 
 Nothing here is imported by another component. What it offers is the make

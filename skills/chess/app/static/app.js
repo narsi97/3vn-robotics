@@ -28,7 +28,7 @@ const FILES = 'abcdefgh';
 
 const ui = {
   view: 'setup', state: null, setup: null, step: null, records: null, picked: null,
-  wasBusy: false, lastSetupFetch: 0, error: null, editingPieces: false, cameraOn: false,
+  wasBusy: false, lastSetupFetch: 0, error: null, editingPieces: false, cameraOn: false, stopLost: false,
 };
 
 // ------------------------------------------------------------------ talking to the app
@@ -39,10 +39,10 @@ async function get(path) {
   return r.json();
 }
 
-async function post(path, body = {}) {
+async function post(path, body = {}, within = null) {
   const r = await fetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Chess-App': '1' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(body), signal: within ? AbortSignal.timeout(within) : null,
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || r.statusText);
@@ -102,6 +102,7 @@ function renderBar(s) {
   let runText = 'nothing running', runTone = 'idle';
   if (s.busy) { runText = job.question ? `${job.title}: waiting for you` : job.title; runTone = job.question ? 'warn' : 'ok'; }
   else if (s.last) { runText = s.last.ok ? `${s.last.title}: done` : `${s.last.title}: did not finish`; runTone = s.last.ok ? 'idle' : 'bad'; }
+  if (s.busy && job.stopping) { runText = `${job.title}: ${lateStop(s) ? 'did not stop' : 'stopping…'}`; runTone = lateStop(s) ? 'bad' : 'warn'; }
   chip('#chip-run', runText, runTone, runText);
   $('#btn-stop').disabled = !s.busy;
   $('#btn-rest').textContent = s.busy ? 'Rest (stops first)' : 'Rest';
@@ -112,6 +113,47 @@ function chip(sel, value, tone, title) {
   $('.value', node).textContent = value;
   node.dataset.tone = tone;
   node.title = title || value;
+}
+
+// ------------------------------------------------------------------ a Stop that did not work
+
+// What to do, and why. The first three by where the run stands (jobs.py, Job._stopping).
+const NOT_STOPPED = {
+  moving: ['Switch the arm\'s power off now.',
+    'Stop was pressed and the run goes on: the arm may still be moving. Without power it goes limp and drops, so keep your hands out from under it.'],
+  waiting: ['Answer the question below: that stops it.',
+    'The run did not take the Stop, and waits there. If the arm moves again after your answer, switch its power off.'],
+  still: ['This run goes on, but it does not move the arm.',
+    'Leave the arm\'s power as it is. If the run does not end soon, close the app (Ctrl-C in its Terminal window) and start it again.'],
+  lost: ['If the arm is moving, switch its power off now.',
+    'The app did not answer, so Stop may not have reached it: press it again. Without power the arm goes limp and drops, so keep your hands out from under it.'],
+};
+
+// Where a run stands that has not taken its Stop in time, or null.
+function lateStop(s) {
+  const stands = s && s.busy && s.job && s.job.stopping;
+  return stands && stands !== 'sent' ? stands : null;
+}
+
+function renderNotStopped(s) {
+  const late = lateStop(s) || (ui.stopLost ? 'lost' : null);
+  $('#not-stopped').hidden = !late;
+  const [what, why] = late ? NOT_STOPPED[late] || NOT_STOPPED.moving : ['', ''];
+  if ($('#ns-what').textContent === what) return;
+  $('#ns-what').textContent = what;
+  $('#ns-why').textContent = why;
+}
+
+// Stop, or Rest during a run: an app that does not answer must not leave the page looking normal.
+async function stop(path) {
+  try {
+    await post(path, {}, 3000);
+    ui.stopLost = false;
+  } catch (err) {
+    ui.stopLost = true;
+    renderNotStopped(ui.state);
+  }
+  refresh();
 }
 
 // ------------------------------------------------------------------ the arm's questions
@@ -170,8 +212,8 @@ $('#q-form').addEventListener('submit', (e) => {
   answer($('#q-input').value, Number($('#question').dataset.id));
 });
 $('#q-skip').addEventListener('click', () => answer('', Number($('#question').dataset.id)));
-$('#btn-stop').addEventListener('click', () => act('/api/stop'));
-$('#btn-rest').addEventListener('click', () => act('/api/rest'));
+$('#btn-stop').addEventListener('click', () => stop('/api/stop'));
+$('#btn-rest').addEventListener('click', () => (busy() ? stop('/api/rest') : act('/api/rest')));
 
 // ------------------------------------------------------------------ the run's progress
 
@@ -593,7 +635,7 @@ function renderPlay(force = false) {
   if (!s) return;
   const g = s.game;
   const job = s.job;
-  const sig = JSON.stringify([g, s.busy, job && [job.name, job.question && job.question.id, (job.log || []).length,
+  const sig = JSON.stringify([g, s.busy, job && [job.name, job.question && job.question.id, job.stopping, (job.log || []).length,
     (job.output || []).length], s.job_look, s.last, s.arm, ui.picked, ui.promo, ui.choosing]);
   if (!force && sig === ui.playSig) return;
   ui.playSig = sig;
@@ -642,6 +684,7 @@ function renderTurn(s) {
     parts.push(el('p', { class: 'eyebrow' }, `The arm's move · ${SIDE[g.arm_side]}`),
       el('p', { class: 'big' }, `The arm is making ${(g.pending && g.pending.san) || job.meta.move}`),
       el('p', {}, job.question ? 'It is waiting for you: answer its question at the top of the page.'
+        : lateStop(s) ? 'Stop did not work: what to do is at the top of the page.'
         : 'Keep your hands clear of the board until it is back at its rest. Stop (top right) holds it where it is.'));
   } else if (s.busy) {
     parts.push(el('p', { class: 'eyebrow' }, 'Wait'),
@@ -919,7 +962,9 @@ async function refresh() {
   const cameraChanged = ui.state && ui.state.camera && s.camera.open !== ui.state.camera.open;
   ui.state = s;
   ui.wasBusy = s.busy;
+  if (!s.busy || s.job.stopped) ui.stopLost = false;       // over, or a Stop did reach the app
   renderBar(s);
+  renderNotStopped(s);
   renderQuestion(s);
   renderRun(s);
   if (ui.view === 'setup') {
