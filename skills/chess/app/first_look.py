@@ -15,7 +15,7 @@ found), the same questions before torque goes on, the same look
 measured is the reference later moves are compared with; a later one
 says how far the board has moved.
 
-    .venv-host/bin/python -I scripts/chess_app/first_look.py [--fen FEN]
+    .venv-host/bin/python -I skills/chess/app/first_look.py [--fen FEN]
 
 Writes datasets/chess/look-first-<time>/seen.png and look.yaml.
 """
@@ -96,7 +96,7 @@ def cmd_look(args):
     say(f'  arm on {port}')
     bus.say_setup_limits(arm)
     folder = cm.OUT / f'look-first-{cm.stamp()}'
-    result = {'what': 'a look at the board from the arm, no piece moved (scripts/chess_app/first_look.py)',
+    result = {'what': 'a look at the board from the arm, no piece moved (skills/chess/app/first_look.py)',
               'board': board_path.name, 'started': datetime.datetime.now().isoformat(timespec='seconds'),
               'outcome': None}
     seen, eye = {}, None

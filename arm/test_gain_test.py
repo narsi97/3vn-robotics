@@ -6,7 +6,7 @@ gain_test.py against fake_arm.py's FakeArm in-process, on a clock that runs
 only while the code waits. No serial port is opened and nothing is written
 to datasets/.
 
-    .venv-host/bin/python -I scripts/test_gain_test.py
+    .venv-host/bin/python -I arm/test_gain_test.py
 
 What has to hold before it is run on the real arm: it refuses an open
 EEPROM lock and a gain out of range without writing or moving; it moves

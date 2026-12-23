@@ -1,7 +1,7 @@
 # From the model to the motor: the build-up page (flow.html).
 #
 # NOT a stage. build_site.load_course() skips this file by name, as it
-# does tags.yaml, course.yaml and traces.yaml; scripts/build_flow.py reads
+# does tags.yaml, course.yaml and traces.yaml; lab/build_flow.py reads
 # it, and `make course-check` validates it.
 #
 # One step per press of Next, each a sentence in the style "If you ...,

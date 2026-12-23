@@ -84,7 +84,7 @@ def main():
                 f'and in no list')
 
     if errors:
-        print(f'  recordings/terms.yaml: {len(errors)} problem(s)')
+        print(f'  course/recordings/terms.yaml: {len(errors)} problem(s)')
         for error in errors:
             print(f'    - {error}')
         return 1

@@ -59,7 +59,7 @@ The simulated camera is exact. A real one is three claims, each labelled
 | the arm, which is the ruler | the profile's servo calibration | `find-zero`, first |
 
 **How frames get in.** Docker on macOS cannot hand a USB device to a
-container, so the webcam is opened on the host (`scripts/camera_host.py`,
+container, so the webcam is opened on the host (`vision/camera_host.py`,
 OpenCV in `.venv-host`) and its frames are pushed over TCP to
 `camera_bridge` in the container, on port 6570, published on the host's
 127.0.0.1 only. The same path on Linux, so there is one way a real camera
@@ -71,7 +71,7 @@ camera: both publish `/camera/image_raw`.
 
 **Calibration.** `calibrate` refuses what would make its numbers
 untrustworthy, each rule found by testing it on synthetic photographs
-first (`scripts/test_camera_host.py`):
+first (`vision/test_camera_host.py`):
 
 - **Fewer than 12 photographs, or a corner of the picture with no board in it.**
   The picture is split 3 x 3 and every cell needs corners: distortion is

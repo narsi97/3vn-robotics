@@ -21,7 +21,7 @@ most at its edges, and five more numbers (the `plumb_bob` model ROS
 uses) say how. Before the pinhole model may be used on a real pixel,
 that bending is taken out: `undistort_pixel()`.
 
-The numbers are measured by calibration (scripts/camera_host.py
+The numbers are measured by calibration (vision/camera_host.py
 calibrate) and kept in the file format ROS's camera_info_manager reads,
 so `ros2 run camera_calibration` and this project agree about them. One
 key is added, `provenance`: `assumed` until a calibration has measured

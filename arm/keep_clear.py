@@ -17,7 +17,7 @@ most.
 raises the count from where the arm is (`refuses(now, then)`): a pose
 already in contact (the mount fitted to a folded arm) can still be left.
 The lab does the same in lab.js (keepClear), from the same profile and
-meshes; scripts/test_keep_clear.py holds the two to the same poses.
+meshes; arm/test_keep_clear.py holds the two to the same poses.
 
 Needs numpy and the fetched description (make so101-fetch).
 """

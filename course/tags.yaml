@@ -18,8 +18,8 @@
 # FAMILIES. Colour follows the topic: every topic belongs to one of the
 # four families below, and a lesson's family is its FIRST tag's family.
 # The site sets data-family on the page and the family's accent replaces
-# the default one (scripts/build_site.py, checked for contrast by
-# scripts/test_topics.py). `accent` here is the name of the colour, for
+# the default one (course/builder/build_site.py, checked for contrast by
+# course/builder/test_topics.py). `accent` here is the name of the colour, for
 # people; the values live in the build script's FAMILY_LIGHT/FAMILY_DARK.
 # course-check refuses a topic with no family or an unknown one.
 families:

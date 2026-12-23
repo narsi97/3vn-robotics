@@ -10,16 +10,16 @@ on this arm that range left out the folded rest and the jaw pointing down,
 so the wrist simply refused to move past +0.40 rad (found 2026-12-09, the
 first software fold).
 
-    python3 scripts/servo_limits.py show    [PORT]
-    python3 scripts/servo_limits.py widen   [PORT]   # saves the old ones first
-    python3 scripts/servo_limits.py restore [PORT] FILE
+    python3 arm/servo_limits.py show    [PORT]
+    python3 arm/servo_limits.py widen   [PORT]   # saves the old ones first
+    python3 arm/servo_limits.py restore [PORT] FILE
 
 `widen` only ever widens: each joint's range becomes the union of what it
 was, the URDF's limits and the measured folded rest, in counts through the
 profile's calibration. What it writes, per servo, torque off on all six
 first: the EEPROM lock open, the two limits, the lock shut. Nothing else;
 nothing moves. Software still keeps planned moves inside the URDF limits
-less a margin (scripts/pick_place.py).
+less a margin (arm/pick_place.py).
 """
 
 import argparse
@@ -124,8 +124,8 @@ def main(argv=None):
             'date': datetime.date.today().isoformat(),
             'provenance': 'measured',
             'what': 'Min/Max_Position_Limit (registers 9, 11) as found, before '
-                    'scripts/servo_limits.py widen. Put back with: '
-                    f'python3 scripts/servo_limits.py restore {path.relative_to(ROOT)}',
+                    'arm/servo_limits.py widen. Put back with: '
+                    f'python3 arm/servo_limits.py restore {path.relative_to(ROOT)}',
             'limits': now}, sort_keys=False))
         print(f'  saved the limits as they are now to {path.relative_to(ROOT)} (an earlier '
               'file, if any, has the original ones)')

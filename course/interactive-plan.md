@@ -221,7 +221,7 @@ Every picture says where it came from and what it is not, in one line under it.
 - `terminal`: the lesson has at least two steps with `run`.
 - A planned lesson may not carry a kind other than `robot`.
 
-`scripts/test_show.py` breaks each rule once and expects the refusal.
+`course/builder/test_show.py` breaks each rule once and expects the refusal.
 
 ### Code layout
 
@@ -230,11 +230,11 @@ and a new kind is new files, not edits:
 
 | File | Holds |
 |---|---|
-| `scripts/build_show.py` | the registry, `validate_show()` and `render_show()`; kinds are imported by name when a lesson uses one |
-| `scripts/show_pipeline.py`, `scripts/show/pipeline.js` | the pipeline kind |
-| `scripts/show_layers.py`, `scripts/show/layers.js` | the layers kind |
-| `scripts/show_terminal.py`, `scripts/show/terminal.js` | the terminal kind |
-| `scripts/test_show*.py` | their tests, run by `make course-check` |
+| `course/builder/build_show.py` | the registry, `validate_show()` and `render_show()`; kinds are imported by name when a lesson uses one |
+| `course/builder/show_pipeline.py`, `course/builder/show/pipeline.js` | the pipeline kind |
+| `course/builder/show_layers.py`, `course/builder/show/layers.js` | the layers kind |
+| `course/builder/show_terminal.py`, `course/builder/show/terminal.js` | the terminal kind |
+| `course/builder/test_show*.py` | their tests, run by `make course-check` |
 
 A kind module exposes `KEYS`, `validate(spec, lesson, root) -> [errors]`,
 `render(spec, lesson, root, esc, inline) -> html` and `STYLE`. Parsing uses
@@ -261,7 +261,7 @@ simulation.
 - `docs/course-site.md` documents `show:`.
 - Outside this repo, for the owner: `3vn-infra`'s `robotics-course.yml`
   resolves "the newest site change" from a path list that misses
-  `scripts/build_lab.py`, `scripts/lab/`, `src/`, and now the files above. A
+  `lab/build_lab.py`, `lab/`, `src/`, and now the files above. A
   commit touching only those would deploy an older build.
 
 ### How it is built
@@ -340,13 +340,13 @@ the scripted policy's.
 
 ### Code
 
-- `scripts/build_flow.py`: loads and validates `course/flow.yaml` (each step
+- `lab/build_flow.py`: loads and validates `course/flow.yaml` (each step
   has `say`, `get`, `tag` from the list, `picture` from the list, `cite`
   naming a source and section); renders the page body and the no-JS list.
-- `scripts/lab/flow.js`: the build-up panel, as a module beside lab.js.
+- `lab/flow.js`: the build-up panel, as a module beside lab.js.
 - lab.js exposes a small read-only API on the lab element once ready
   (targets, joint angles, joint names, the profile's servo calibration, a
   packet for a goal, and the sorting policy's next plan sampled at N
   points), and a way to highlight joints. flow.js uses only that.
-- `scripts/test_flow.py`: each validation rule refused once; the path at
+- `lab/test_flow.py`: each validation rule refused once; the path at
   τ = 0 is the noise and at τ = 1 the plan; ten steps of δ = 0.1.

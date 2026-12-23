@@ -8,9 +8,9 @@ scripts talk to its six Feetech STS3215s. No ROS, no LeRobot driver.
     import so101_bus as bus
     arm = bus.Bus(port)            # pick_place.Arm adds the planning on top
 
-Used by scripts/pick_place.py, arm_range.py, policy_arm.py and
+Used by arm/pick_place.py, arm_range.py, policy_arm.py and
 servo_limits.py. The wire itself (packets, checksums, a serial port or a
-TCP socket) is scripts/servo_ids.py; this module is everything above it
+TCP socket) is arm/servo_ids.py; this module is everything above it
 that those four share:
 
 * the profile's calibration, counts <-> radians, refused unless measured
@@ -69,7 +69,7 @@ REG_MIN_LIMIT, REG_MAX_LIMIT = 9, 11   # EEPROM: the servo clamps every goal to 
 REG_MODE = 33
 # The position P gain (EEPROM area) and the EEPROM lock: with the lock
 # shut (1), a gain written lasts until power-off. Read on the real servos
-# 2026-12-12 (scripts/gain_test.py): P 16, LeRobot's, lock 1.
+# 2026-12-12 (arm/gain_test.py): P 16, LeRobot's, lock 1.
 REG_P, REG_LOCK = 21, 55
 REG_TORQUE, REG_GOAL, REG_TORQUE_LIMIT = 40, 42, 48
 REG_POSITION = 56
@@ -426,7 +426,7 @@ class Bus:
     def _apply_range_map(self):
         """
         Narrow the range to what this setup allows: a stop the range test
-        (scripts/arm_range.py) found inside the URDF range, a table clamp
+        (arm/arm_range.py) found inside the URDF range, a table clamp
         in the way of the base, say, is kept SETUP_MARGIN clear of. Only a
         map made with the calibration in use counts. Returns what was narrowed.
         """
@@ -550,7 +550,7 @@ class Bus:
             count = self.to_count(n, q[n])
             if not lo <= count <= hi:
                 raise PlanError(f'{name}: {n} would go to count {count}, outside the {lo}..{hi} its '
-                                'servo is set to (python3 scripts/servo_limits.py show)')
+                                'servo is set to (python3 arm/servo_limits.py show)')
 
     def torque_state(self):
         return {n: self.read(self.cal[n]['id'], REG_TORQUE, 1) for n in self.names}

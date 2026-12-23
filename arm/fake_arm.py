@@ -15,7 +15,7 @@ it opens the real one, and the container reaches it through
 host.docker.internal:6560 exactly as it will reach the arm. Every piece
 of the real path runs except the six servos.
 
-    python3 scripts/fake_arm.py                 # prints the device to relay
+    python3 arm/fake_arm.py                 # prints the device to relay
     make fake-arm                               # the same, in this repo's venv
 
 It is not `make fake-bus`. That one runs in the container, on the far
@@ -25,7 +25,7 @@ limits. This one is THIS arm, as the first sessions measured it
 
   * it starts folded at its rest, the counts the real servos read there,
     with the shoulder lift past the description's limit, on its own stop
-  * each servo keeps the EEPROM position limits scripts/servo_limits.py
+  * each servo keeps the EEPROM position limits arm/servo_limits.py
     wrote, and clamps every goal to them
   * writing a goal powers a limp servo, as the STS3215 does
   * the lift and elbow sag a little below their goal under gravity, and
@@ -71,11 +71,11 @@ COUNTS = 4096
 RAD_PER_COUNT = 2 * math.pi / COUNTS
 
 # The arm folded at its rest, limp, as its servos read it on 2026-12-17
-# with the wrist camera mount on (scripts/so101_bus.py FOLDED; the pan
+# with the wrist camera mount on (arm/so101_bus.py FOLDED; the pan
 # straight ahead, where the fold turns it): the lift and the elbow sit on
 # their own stops.
 FOLDED = {1: 2032, 2: 897, 3: 3060, 4: 2935, 5: 2136, 6: 2085}
-# Registers 9 and 11 as scripts/servo_limits.py left them (the range map
+# Registers 9 and 11 as arm/servo_limits.py left them (the range map
 # of 2026-12-10 records them).
 LIMITS = {1: (761, 3472), 2: (862, 3246), 3: (915, 3159), 4: (881, 3162),
           5: (0, 4095), 6: (1912, 3204)}

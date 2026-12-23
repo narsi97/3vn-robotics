@@ -2,9 +2,9 @@
 # Copyright 2026 3VN Systems
 # SPDX-License-Identifier: Apache-2.0
 """
-scripts/arm_range.py against the packet-level fake bus of test_pick_place.
+arm/arm_range.py against the packet-level fake bus of test_pick_place.
 
-    .venv-host/bin/python -I scripts/test_arm_range.py
+    .venv-host/bin/python -I arm/test_arm_range.py
 
 Hidden stops are obstacles on a simulated servo (counts it cannot pass);
 the test checks that the sweep finds them where they are, stops pushing,

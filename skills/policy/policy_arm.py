@@ -184,7 +184,7 @@ def read_zeros(path):
 def write_zeros(path, zeros, note=None):
     import json  # noqa: PLC0415
     doc = {'what': 'the servo zeros these degrees went through, joint: [zero_count, direction] '
-                   '(scripts/policy_arm.py, ZEROS)', 'zeros': zeros}
+                   '(skills/policy/policy_arm.py, ZEROS)', 'zeros': zeros}
     if note:
         doc['note'] = note
     pathlib.Path(path).write_text(json.dumps(doc, indent=1) + '\n')

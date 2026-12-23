@@ -15,8 +15,8 @@ I 0, where the factory P is 32.
 This runs the same raise with each P asked for, on the joints asked for,
 and measures where each joint settles and how hard it pushes:
 
-    python3 scripts/gain_test.py [PORT]                       # P 16, then 32
-    python3 scripts/gain_test.py [PORT] --p 16,24,32 --joints shoulder_lift,elbow_flex
+    python3 arm/gain_test.py [PORT]                       # P 16, then 32
+    python3 arm/gain_test.py [PORT] --p 16,24,32 --joints shoulder_lift,elbow_flex
 
 From a folded rest: the elbow tucks, the arm rises to START (same_move's,
 which the real arm has reached through ROS), then for each P: up to RAISED
@@ -30,7 +30,7 @@ refuses to start unless each of those servos has its EEPROM lock shut
 writes the gains it found back anyway, before anything else, on every
 way out, and reads them back. It never opens the lock.
 
-It moves through scripts/so101_bus.py: 0.25 rad/s here, every stop there
+It moves through arm/so101_bus.py: 0.25 rad/s here, every stop there
 (lag, stall, supply, heat, error flags) holds the arm where it is.
 
 It leaves datasets/calibration/gain-test-<date>_<time>.yaml: the gains as
@@ -221,7 +221,7 @@ def run(arm, joints, ps, ask=input):
     bus.say('\n' + table(results, joints))
     return {'date': datetime.date.today().isoformat(),
             'provenance': 'measured',
-            'what': 'scripts/gain_test.py: each joint\'s settled error (reading minus goal, '
+            'what': 'arm/gain_test.py: each joint\'s settled error (reading minus goal, '
                     'degrees) and mean load (share of full) after holding each pose '
                     f'{HOLD:.0f} s, per P on {", ".join(joints)}. RAISED is where the ROS runs '
                     'of 2026-12-12 froze.',

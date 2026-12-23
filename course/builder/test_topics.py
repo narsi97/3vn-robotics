@@ -4,7 +4,7 @@ Topic families: every one is readable, and a topic without one is refused.
 `make course-check` runs this.
 
 The colours are read out of the tokens the site really loads (the
-vendored scripts/vendor/3vn-design/tokens.css, which shell.css starts
+vendored course/builder/vendor/3vn-design/tokens.css, which shell.css starts
 with), not copied here, so changing an accent cannot skip the contrast
 check. 3vn-design's own gate measures the same pairs before a value can
 be vendored; this holds the copy in this repository to it. 4.5:1 is the

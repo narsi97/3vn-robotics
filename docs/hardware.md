@@ -71,7 +71,7 @@ dependency.
 
 ### The firmware's job, and what it is not — now written
 
-`firmware/esp32/`. Does: PWM generation, joint limit clamping, heartbeat,
+`arm/firmware/esp32/`. Does: PWM generation, joint limit clamping, heartbeat,
 a latching e-stop, reporting firmware version and health.
 
 Does **not**: kinematics, trajectory generation, planning. High-level

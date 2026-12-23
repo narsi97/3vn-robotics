@@ -8,7 +8,7 @@
     wire protocol it speaks.
 
     include/threevn_hardware/protocol.hpp is compiled into BOTH this
-    package and the ESP32 firmware under firmware/esp32/, so the two
+    package and the ESP32 firmware under arm/firmware/esp32/, so the two
     cannot disagree about framing, field order or units. It has no
     dependencies - no ROS, no Arduino, no STL containers, no allocation -
     which is what lets it be tested natively with no hardware attached.

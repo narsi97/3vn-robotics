@@ -1,7 +1,7 @@
 """Tests for the layers kind: each validate rule refused once, the real
 Dockerfiles parsed, the invalidation rule, and the escaping.
 
-Run from the repository root: python3 scripts/test_show_layers.py
+Run from the repository root: python3 course/builder/test_show_layers.py
 Standard library only; the node parity check is skipped without node.
 """
 import html

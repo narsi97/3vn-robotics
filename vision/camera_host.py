@@ -16,7 +16,7 @@
 """
 The real camera, on the host: print a board, photograph it, calibrate, send.
 
-Runs on the host, not in the container, for the reason scripts/servo_ids.py
+Runs on the host, not in the container, for the reason arm/servo_ids.py
 does: Docker on macOS cannot hand a USB device to a container. OpenCV is
 installed into .venv-host by the Makefile and never into the robot image.
 
@@ -568,7 +568,7 @@ def cmd_calibrate(args):
     comment = (
         f"The SO-101's {args.title}: intrinsics and lens distortion.\n\n"
         f'provenance: measured, {datetime.date.today().isoformat()}, by '
-        f'scripts/camera_host.py calibrate:\n'
+        f'vision/camera_host.py calibrate:\n'
         f'{len(report["used"])} photographs of a {args.cols} x {args.rows} '
         f'board, {args.square_mm:g} mm squares (as measured with a ruler),\n'
         f'reprojection error {report["rms_px"]:.3f} px rms, '
@@ -659,7 +659,7 @@ def open_camera(source, width, height, autofocus):
         raise RuntimeError(
             f'camera {source} did not open. On macOS, the terminal running '
             f'this needs camera permission (System Settings, Privacy & '
-            f'Security, Camera). `python3 scripts/camera_host.py list` shows '
+            f'Security, Camera). `python3 vision/camera_host.py list` shows '
             f'which numbers open.')
     capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)

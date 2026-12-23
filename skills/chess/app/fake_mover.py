@@ -4,7 +4,7 @@
 """
 chess_mover on the fakes, for the app's tests and its demo: no arm, no
 camera. The same program and the same questions at its input; under it,
-scripts/test_chess.py's FakeRig (the simulated servo bus, a clock that
+skills/chess/test_chess.py's FakeRig (the simulated servo bus, a clock that
 runs while the code waits) and FakeCamera (a board drawn through the
 real lens model, wherever the fake arm's joints put the camera).
 

@@ -16,9 +16,9 @@ This only READS. It never enables torque, never sends a goal, and
 refuses to run if any servo has torque on: you move the limp arm by
 hand, and it reads where each servo is.
 
-    python3 scripts/find_zero.py                    # the follower, first board found
-    python3 scripts/find_zero.py PORT --write       # and put the result in the profile
-    python3 scripts/find_zero.py PORT --leader      # the leader arm's own numbers
+    python3 arm/find_zero.py                    # the follower, first board found
+    python3 arm/find_zero.py PORT --write       # and put the result in the profile
+    python3 arm/find_zero.py PORT --leader      # the leader arm's own numbers
 
 Two steps:
   1. Pose the arm at zero, as the course lab draws it with every joint at

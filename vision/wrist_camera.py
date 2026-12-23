@@ -661,7 +661,7 @@ def cmd_solve(args):
 
     name = f'wrist-camera-{doc["when"]}.yaml'
     record = {
-        'what': 'the wrist camera on the SO-101, measured by scripts/wrist_camera.py',
+        'what': 'the wrist camera on the SO-101, measured by vision/wrist_camera.py',
         'provenance': 'measured',
         'session': os.path.relpath(folder, ROOT),
         'lens': os.path.relpath(lens, ROOT), 'square_mm': doc['square_mm'],

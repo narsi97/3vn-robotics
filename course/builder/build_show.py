@@ -35,7 +35,7 @@ A module provides:
     validate(spec, lesson, root) -> [errors]
     render(spec, lesson, root, esc, inline) -> html
     STYLE      its CSS, one string
-    SCRIPT     optional, 'show/<kind>.js': a file under scripts/ copied
+    SCRIPT     optional, 'show/<kind>.js': a file under course/builder/ copied
                beside the pages and loaded as the page's module
     caption(spec, lesson, root) -> plain text   (optional)
 
@@ -124,7 +124,7 @@ def validate_show(where, lesson, root):
         return [f'{where}: `robot` takes no keys, found {", ".join(extra)}'] if extra else []
     module = load_kind(kind)
     if module is None:
-        return [f'{where}: kind {kind!r} is not built (scripts/show_{kind}.py '
+        return [f'{where}: kind {kind!r} is not built (course/builder/show_{kind}.py '
                 f'is missing)']
     errors = []
     unknown = sorted(set(spec) - {'kind'} - set(module.KEYS))

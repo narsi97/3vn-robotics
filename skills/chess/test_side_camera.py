@@ -8,7 +8,7 @@ from a camera standing beside the board, as a laptop would: the board,
 its inlay and frame, its side, the table, and pieces as turned shapes,
 lit from one side; each picture with its own noise and exposure.
 
-    .venv-host/bin/python -I scripts/test_side_camera.py
+    .venv-host/bin/python -I skills/chess/test_side_camera.py
 
 * placing: the camera found where it stands from the empty board, with
   the measured lens or with one fitted to the picture alone; the corners

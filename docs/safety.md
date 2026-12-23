@@ -76,7 +76,7 @@ It is **not a safety system**:
 | Physical hard stops | SO-101: the printed parts; 3VN Arm 1: **not designed** | The most trustworthy limit is one the mechanism cannot exceed. |
 | Servo position limits | **done** (SO-101) | Each STS3215 stores its own min and max angle in EEPROM and refuses to go past them, whatever the host sends. Measured and widened on the real arm 2026-12-09 (`servo_limits.py`); see [so101.md](so101.md). |
 | Host-side caps | **done** (SO-101) | `so101_bus.py` caps speed at 0.5 rad/s and refuses targets outside the stored limits; the course lab's Arm panel holds on Esc, blur or lag. |
-| Firmware clamp | **done** (3VN Arm 1 only) | `firmware/esp32/include/joint_limits.hpp`. Limits are COMPILED IN, not sent over the wire - a limit the host can set is a limit the host can get wrong. Tested natively by `test_firmware_logic.cpp`, and a test asserts the duplicated values have not drifted from the profile. |
+| Firmware clamp | **done** (3VN Arm 1 only) | `arm/firmware/esp32/include/joint_limits.hpp`. Limits are COMPILED IN, not sent over the wire - a limit the host can set is a limit the host can get wrong. Tested natively by `test_firmware_logic.cpp`, and a test asserts the duplicated values have not drifted from the profile. |
 | `RobotClient` validation | **done** | Rejects out-of-limit goals before sending. |
 | `ros2_control` limits | **done** | `enforce_command_limits: true` on controller_manager. `ResourceManager` clamps every command below the hardware seam, so it holds for mock, Gazebo, the SO-101's Feetech bus and the ESP32 alike. Asserted by `test_ros_integration.py`. |
 | Physics (simulation only) | inherent | Useful in Gazebo, meaningless on hardware. |

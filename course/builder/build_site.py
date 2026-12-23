@@ -48,7 +48,7 @@ player first) and solutions/ (a customer's task) -- and the lab. What
 each offers, and in what state, is OFFERS; the chess player's figures
 are counted from its records (chess_facts). Every page wears the same
 header and footer, styled by shell.css: 3vn-design's tokens for the
-robotics product, vendored in scripts/vendor/, then the shell.
+robotics product, vendored in course/builder/vendor/, then the shell.
 
 ONE COURSE, ONE ROBOT. Learn lists the courses, one for now, and each
 course is in its own folder, site/<course id>/. The course and the
@@ -272,7 +272,7 @@ TOKENS_CSS = SCRIPTS_DIR / 'vendor' / '3vn-design' / 'tokens.css'
 #: in one more colour. A page with no family sets neither. Warnings stay
 #: --warn/--bad: red is never a topic colour. The gate in 3vn-design holds
 #: each at 4.5:1 on the page, a card and the sunken well, and so does
-#: scripts/test_topics.py, from the vendored file.
+#: course/builder/test_topics.py, from the vendored file.
 FAMILIES = ('physical', 'software', 'ai', 'ops')
 
 

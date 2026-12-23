@@ -5,8 +5,8 @@
 The scripted chess mover (chess_board.py, chess_mover.py), offline: no
 arm, no camera, nothing written to datasets/.
 
-    .venv-host/bin/python -I scripts/test_chess.py
-    VERBOSE=1 .venv-host/bin/python -I scripts/test_chess.py   prints what the mover says
+    .venv-host/bin/python -I skills/chess/test_chess.py
+    VERBOSE=1 .venv-host/bin/python -I skills/chess/test_chess.py   prints what the mover says
 
 * the board: squares from a board pose and which side white sits on; a
   picture of the board drawn from a known camera, found by camera_host's
@@ -19,7 +19,7 @@ arm, no camera, nothing written to datasets/.
   down near the arm, leaning farther out, refused out of reach; the
   piece put down on the square's centre; the arm resting over the board,
   a refused square, a neighbour in the jaws' way, all refused;
-* a whole move on scripts/fake_arm.py's simulated bus (as
+* a whole move on arm/fake_arm.py's simulated bus (as
   test_gain_test.py drives it), the jaw stopped by a piece between the
   jaws, from the folded rest back to it.
 """
@@ -376,7 +376,7 @@ class Picture(unittest.TestCase):
 
 
 class FindAgain(unittest.TestCase):
-    """The board found again in a picture, near where it was (scripts/board_find.py)."""
+    """The board found again in a picture, near where it was (skills/chess/board_find.py)."""
 
     def setUp(self):
         self.centre = np.array((0.25, 0.02, 0.025))
@@ -913,7 +913,7 @@ class FakeRig:
 
 
 class WristFingers(unittest.TestCase):
-    """The camera placed by the fingers in its own pictures (scripts/wrist_fingers.py)."""
+    """The camera placed by the fingers in its own pictures (skills/chess/wrist_fingers.py)."""
 
     JAW = 0.27
 

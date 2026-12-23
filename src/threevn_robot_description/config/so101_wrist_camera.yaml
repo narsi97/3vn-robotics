@@ -1,6 +1,6 @@
 # The SO-101's wrist camera: intrinsics and lens distortion.
 #
-# provenance: measured, 2026-12-16, by scripts/camera_host.py calibrate:
+# provenance: measured, 2026-12-16, by vision/camera_host.py calibrate:
 # 28 photographs of a 7 x 7 board, 25.4 mm squares (as measured with a ruler),
 # reprojection error 0.677 px rms, 49.5 deg across.
 #

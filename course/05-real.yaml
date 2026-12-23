@@ -82,7 +82,7 @@ lessons:
       simulated bus of six STS3215s behind a TCP port and over a USB serial
       adapter. TCP is also how a Mac will reach the real adapter, because
       Docker on macOS cannot pass a USB device into a container. The
-      host-side bridge for that is `scripts/serial_relay.py` (`make
+      host-side bridge for that is `arm/serial_relay.py` (`make
       serial-relay`); it has run against a simulated arm on the Mac, and
       on the real one is planned.
     concepts:
@@ -409,7 +409,7 @@ lessons:
       |---|---|---|
       | the robot client | **rejects** before sending, naming the joint | a programmer's mistake, loudly |
       | the controller manager | **clamps** every command, below the seam | any caller, even one bypassing the client |
-      | the servo itself | **clamps** to angle limits stored in its own memory | the host crashing — written on the real arm by `scripts/servo_limits.py` |
+      | the servo itself | **clamps** to angle limits stored in its own memory | the host crashing — written on the real arm by `arm/servo_limits.py` |
 
       **Not redundant.** The client reports a mistake where the intent was
       expressed. The controller manager prevents it silently, and **a clamped
@@ -417,7 +417,7 @@ lessons:
       still required. The servo's own limits are the only layer that remains
       when the host fails. An STS3215 stores a minimum and maximum angle in
       its memory; on this arm they were written once, from the Mac, by
-      `scripts/servo_limits.py`. The hardware interface reads them at start,
+      `arm/servo_limits.py`. The hardware interface reads them at start,
       keeps every goal inside them and refuses to power a joint it finds
       outside them, but never writes them: limits that change every start
       protect nothing.
@@ -629,7 +629,7 @@ lessons:
       on this arm that conclusion was wrong. The stop was found by
       measuring, with a powered **range test**: `make arm-range` (on a Mac,
       `make arm-range-terminal` opens it in its own Terminal window), which
-      runs `scripts/arm_range.py`. It drives one joint at a time,
+      runs `arm/arm_range.py`. It drives one joint at a time,
       slowly and at reduced torque, towards each end of its software range.
       Where the joint falls behind its goal it has met something; a second,
       firmer push confirms that it is a stop and not friction, and the angle

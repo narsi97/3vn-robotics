@@ -21,7 +21,7 @@ one sentence per press of Next, then rewinds to that action and follows it
 down the stack: the controller, the hardware interface, the bytes on the
 servo bus, the servo. The steps are DATA, course/flow.yaml, so another
 course can write its own; this module loads and validates them and renders
-the page's markup. The drawing is scripts/lab/flow.js, which reads the lab
+the page's markup. The drawing is lab/flow.js, which reads the lab
 through the small API lab.js exposes (`lab.flowApi`).
 
 Without JavaScript the page is the list of sentences, each with its tag,
@@ -204,7 +204,7 @@ def path_at(plan, noise, tau):
     """
     The chunk at tau: A^tau = tau*A + (1 - tau)*eps, elementwise, with A
     the plan and eps the noise. tau = 0 is the noise, tau = 1 the plan.
-    scripts/lab/flow.js draws the same line; keep the two in step.
+    lab/flow.js draws the same line; keep the two in step.
     """
     return [tau * a + (1 - tau) * e for a, e in zip(plan, noise)]
 

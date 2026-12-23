@@ -2,10 +2,10 @@
 # Copyright 2026 3VN Systems
 # SPDX-License-Identifier: Apache-2.0
 """
-The chess app (scripts/chess_app/), offline: no arm, no camera.
+The chess app (skills/chess/app/), offline: no arm, no camera.
 
-    .venv-host/bin/python -I scripts/test_chess_app.py
-    QUICK=1 .venv-host/bin/python -I scripts/test_chess_app.py   leaves out the runs on the fakes
+    .venv-host/bin/python -I skills/chess/test_chess_app.py
+    QUICK=1 .venv-host/bin/python -I skills/chess/test_chess_app.py   leaves out the runs on the fakes
 
 * the rules: legal moves counted against the standard positions (perft),
   move names, the end of a game, the pieces the arm may move;
@@ -16,7 +16,7 @@ The chess app (scripts/chess_app/), offline: no arm, no camera.
 * the setup's steps from the records, and what a failure says, in words;
 * the server: only this computer and the app's own page may press its
   buttons; the camera check; the pieces file checked before it is saved;
-* on the fakes (scripts/chess_app/fake_mover.py, test_chess.py's FakeRig
+* on the fakes (skills/chess/app/fake_mover.py, test_chess.py's FakeRig
   and FakeCamera, the real chess_mover run as the page runs it): the board
   measured from hand-held shots, the arm's first look, then a turn: your
   move clicked, the arm's chosen, planned, its questions answered from the
@@ -515,8 +515,8 @@ class Server(unittest.TestCase):
         self.assertEqual(caught.exception.code, 403)
 
     def test_files_only_from_the_records_and_only_pictures(self):
-        self.assertEqual(self.call('/files/scripts/chess_mover.py')[0], 404)
-        self.assertEqual(self.call('/files/datasets/../scripts/chess_mover.py')[0], 404)
+        self.assertEqual(self.call('/files/skills/chess/chess_mover.py')[0], 404)
+        self.assertEqual(self.call('/files/datasets/../skills/chess/chess_mover.py')[0], 404)
         self.assertEqual(self.call('/files/datasets/calibration/chess-pieces.yaml')[0], 404)
         status, body = self.call('/')
         self.assertEqual(status, 200)

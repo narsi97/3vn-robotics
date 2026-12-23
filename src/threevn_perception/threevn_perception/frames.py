@@ -16,7 +16,7 @@
 Camera frames over a socket: the wire between the host and the container.
 
 Docker on macOS cannot hand a USB device to a container, so the webcam
-is opened on the host (scripts/camera_host.py serve) and its frames
+is opened on the host (vision/camera_host.py serve) and its frames
 cross a TCP socket to the container (camera_bridge), which publishes
 them. The same path is used on Linux, so there is one way a real camera
 reaches ROS, and OpenCV and camera access stay off the robot image.

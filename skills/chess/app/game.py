@@ -3,7 +3,7 @@
 """
 The rules of chess for the chess app: a position from a FEN, its legal
 moves, a move made, its name in the move list (SAN), and whether the game
-is over. No arm and no camera: scripts/chess_board.py has the board as the
+is over. No arm and no camera: skills/chess/chess_board.py has the board as the
 arm sees it, this has the game.
 
 Moves are written as their two squares, as chess_mover takes them: e2e4,

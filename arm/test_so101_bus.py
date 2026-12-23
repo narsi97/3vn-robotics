@@ -6,7 +6,7 @@ so101_bus.py on its own, against test_pick_place's simulated bus: six
 STS3215s checked packet by packet, on a clock that runs only while the
 code waits. No serial port is opened and nothing is written to datasets/.
 
-    .venv-host/bin/python -I scripts/test_so101_bus.py
+    .venv-host/bin/python -I arm/test_so101_bus.py
 
 What pick_place, arm_range and policy_arm do with the bus has its own
 tests (test_pick_place.py, test_arm_range.py, test_policy_arm.py); these

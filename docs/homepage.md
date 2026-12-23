@@ -13,7 +13,7 @@ of the week of 2026-12-18), built on Day 2, polished and shipped on Day 3.
 ## Where it stood
 
 - **The front page was the course's card.** `site/index.html` is
-  rendered by `scripts/build_site.py` (`home_html`): a hero line, the
+  rendered by `course/builder/build_site.py` (`home_html`): a hero line, the
   SO-101 course card with the lab in it, "how it works", and a link to
   the reference. It read as a course catalogue, titled "Courses".
 - **It is generated.** Edit `build_site.py` and run `make site`, never
@@ -26,7 +26,7 @@ of the week of 2026-12-18), built on Day 2, polished and shipped on Day 3.
   `script-src 'self'`: no inline script, and nothing but the lab needs
   JavaScript.
 - **There are no pictures of the real arm.** The site has two Gazebo
-  screenshots, and `recordings/` holds notes, not video.
+  screenshots, and `course/recordings/` holds notes, not video.
 - **What it may claim.** The house rule is "counted, not claimed". The
   real arm moves through ROS, carries a calibrated wrist camera, and has
   been driven by an ACT policy: it touched the block, 0 picks in 6 runs.
@@ -90,7 +90,7 @@ on a wide window). On a phone everything stacks.
   and/or `course/media/home/arm-moving.mp4` in place and `make site`
   picks them up (the clip uses the photo as its poster). Without them the
   section is the status list alone, with no empty frame.
-- **Everything that changes is data** in `scripts/build_site.py`:
+- **Everything that changes is data** in `course/builder/build_site.py`:
   `ARM_STATUS` (one dated line per fact, newest first), `SEASONS`, and
   `REPO_URL`. Counts come from `course/*.yaml`.
 - **Season 2:** when it opens, its `SEASONS` state becomes `now`, and the

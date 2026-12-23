@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 `show:` must refuse a bad field. `make course-check` runs this (and every
-other scripts/test_show*.py) after checking the real course.
+other course/builder/test_show*.py) after checking the real course.
 
 Each case breaks one rule of the framework or of the terminal kind and
 expects the refusal, so a rule cannot be loosened without a test saying so.
@@ -69,7 +69,7 @@ class Framework(unittest.TestCase):
         self.assertEqual(bs.validate_show('l', planned, ROOT), [])
 
     def test_path_outside_allowed_roots(self):
-        self.refused(bs.check_path('w', 'scripts/build_site.py', ROOT), 'must be under')
+        self.refused(bs.check_path('w', 'course/builder/build_site.py', ROOT), 'must be under')
 
     def test_path_with_dotdot(self):
         self.refused(bs.check_path('w', 'docker/../Makefile', ROOT), '..')

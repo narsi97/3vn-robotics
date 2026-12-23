@@ -4,7 +4,7 @@
 """
 keep_clear.py: the wrist camera mount kept clear of the arm it is on.
 
-    .venv-policy/bin/python -I scripts/test_keep_clear.py
+    .venv-policy/bin/python -I arm/test_keep_clear.py
 
 Needs numpy and the fetched description with the mount's mesh (make
 so101-fetch); without them every test is skipped. The lab does the same

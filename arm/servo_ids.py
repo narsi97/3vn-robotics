@@ -11,10 +11,10 @@ drive the arm. Each servo has to be renumbered while it is ALONE on the
 bus, so this tool asks for one servo at a time and refuses to write if
 it can hear more than one.
 
-    python3 scripts/servo_ids.py scan  PORT        # who answers, and cleanly?
-    python3 scripts/servo_ids.py setup PORT        # walk through ids 1..6
-    python3 scripts/servo_ids.py set   PORT NEW_ID # renumber the one servo present
-    python3 scripts/servo_ids.py check PORT        # all six: position, volts, temp
+    python3 arm/servo_ids.py scan  PORT        # who answers, and cleanly?
+    python3 arm/servo_ids.py setup PORT        # walk through ids 1..6
+    python3 arm/servo_ids.py set   PORT NEW_ID # renumber the one servo present
+    python3 arm/servo_ids.py check PORT        # all six: position, volts, temp
 
 PORT is a serial device (/dev/cu.usbmodem... on a Mac, /dev/ttyACM0 on
 Linux, COM3 on Windows) or tcp:HOST:PORT for the simulated bus (`make
@@ -267,7 +267,7 @@ def main(argv=None):
                         break
                 print(f'  Now unplug {name}.\n')
             print('Done. Chain all six together again, then run:\n'
-                  f'  python3 scripts/servo_ids.py check {a.port}')
+                  f'  python3 arm/servo_ids.py check {a.port}')
         return 0
     finally:
         link.close()

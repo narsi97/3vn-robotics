@@ -48,7 +48,7 @@ Then it goes up where the wrist camera sees the whole board (LOOK) and
 finds it again: a hand may have nudged it since the last move. The first
 look after `board` takes the board to be where it was measured; every
 later one says how far it has moved since, and the move is planned
-again on the board where it is now (scripts/board_find.py). Then for
+again on the board where it is now (skills/chess/board_find.py). Then for
 each piece to move: open the jaw, over the piece; the camera looks again
 from there, close, and if the jaw is off the square as it sees it, the
 grip is planned again there and the arm goes over it again (NEAR); a
@@ -68,7 +68,7 @@ is refused. Each move goes to datasets/trials/chess-<time>.yaml.
 
 Where the jaw is in the camera's pictures comes from the profile's camera
 record, moved by the newest datasets/calibration/wrist-fingers-<time>.yaml
-(scripts/wrist_fingers.py: the fingers' own pixels in the saved looks).
+(skills/chess/wrist_fingers.py: the fingers' own pixels in the saved looks).
 
 `rest`: the arm takes hold where it is and lets go when you say, into
 your hand: fold it down to its folded rest, turned away from the board.
@@ -1367,7 +1367,7 @@ def open_look_camera(camera, model):
 
 def finger_shift(warm, folder=None):
     """
-    (record name, shift m) from the newest wrist-fingers record (scripts/wrist_fingers.py): how far
+    (record name, shift m) from the newest wrist-fingers record (skills/chess/wrist_fingers.py): how far
     the gripper is, as the camera sees it, from where the camera's record puts it. None if there
     is none, or it was measured against another camera record than the profile has now.
     """
@@ -1378,7 +1378,7 @@ def finger_shift(warm, folder=None):
     camera = warm.part['camera']
     if any(not np.allclose(record['camera'][k], camera[k], atol=1e-4) for k in record['camera']):
         say(f'  {files[-1].name} was measured against another wrist camera record than the profile '
-            'has now: not used. Measure it again: python3 scripts/wrist_fingers.py')
+            'has now: not used. Measure it again: python3 skills/chess/wrist_fingers.py')
         return None
     return files[-1].name, np.asarray(record['shift_mm'], float) / 1000
 
@@ -1476,7 +1476,7 @@ def look_at_board(arm, eye, measured, board_path, state, look_q):
     seen = {'board': found['board'].as_record(), 'at': now, 'how': found['how'],
             'rms_mm': found['rms_mm']}
     if first:
-        state = {'what': 'where the looks before each move found the board (scripts/chess_mover.py)',
+        state = {'what': 'where the looks before each move found the board (skills/chess/chess_mover.py)',
                  'measured': pathlib.Path(board_path).name,
                  'look_q': {n: round(float(v), 4) for n, v in look_q.items()},
                  'reference': dict(seen, offsets_mm=[None if np.isnan(o).any() else [round(float(v) * 1000, 2)
@@ -2259,7 +2259,7 @@ def cmd_board(args):
             'what': 'the chess board in the SO-101\'s base frame, from the wrist camera',
             'date': datetime.date.today().isoformat(),
             'provenance': 'measured',
-            'method': 'scripts/chess_mover.py board: the limp arm held still by hand, the wrist camera '
+            'method': 'skills/chess/chess_mover.py board: the limp arm held still by hand, the wrist camera '
                       'on the empty board; per shot base -> gripper (joints, URDF) -> camera (the '
                       'profile\'s camera block) -> board (solvePnP on the 7 x 7 inner corners, the '
                       'measured lens); the mean of the shots',
@@ -2532,7 +2532,7 @@ def cmd_reach(args):
         'what': 'which squares of the chess board the SO-101 can grip a piece on, planned offline',
         'date': datetime.date.today().isoformat(),
         'provenance': 'computed',
-        'method': 'scripts/chess_mover.py reach: per square, a grip planned with the jaws closing '
+        'method': 'skills/chess/chess_mover.py reach: per square, a grip planned with the jaws closing '
                   'along a file, a rank, a diagonal or square to the arm\'s reach, leaning up to '
                   f'{GRIP_TILTS[-1]} deg, at the lowest and the highest grip of the pieces; the '
                   'down leg checked (pick_place vertical rule, servo limits from the range map, the '
@@ -3511,7 +3511,7 @@ def cmd_move(args):
     say(f'  arm on {port}')
     bus.say_setup_limits(arm)
     TRIALS.mkdir(parents=True, exist_ok=True)
-    record = {'what': f'a chess move by the SO-101, scripted (scripts/chess_mover.py move {args.move})',
+    record = {'what': f'a chess move by the SO-101, scripted (skills/chess/chess_mover.py move {args.move})',
               'date': datetime.date.today().isoformat(),
               'started': datetime.datetime.now().isoformat(timespec='seconds'),
               'provenance': 'measured', 'board': board_path.name, 'move': args.move,

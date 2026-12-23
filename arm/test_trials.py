@@ -6,7 +6,7 @@ pick_place.py trials, the measured run, fully offline: test_pick_place's
 simulated bus and clock, a synthetic camera frame, scripted answers and
 keypresses, and a temporary datasets/.
 
-    .venv-host/bin/python -I scripts/test_trials.py
+    .venv-host/bin/python -I arm/test_trials.py
 
 Nothing here opens a serial port or a camera, or writes to datasets/.
 """

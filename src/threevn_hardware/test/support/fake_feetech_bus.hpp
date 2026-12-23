@@ -125,7 +125,7 @@ public:
   int goal(uint8_t id) {return readWord(servos_.at(id), reg::kGoalPosition);}
   int torqueLimit(uint8_t id) {return readWord(servos_.at(id), reg::kTorqueLimit);}
 
-  /// Store what scripts/servo_limits.py writes: the EEPROM goal limits.
+  /// Store what arm/servo_limits.py writes: the EEPROM goal limits.
   void setPositionLimits(uint8_t id, int lowest, int highest)
   {
     writeWord(servos_.at(id), reg::kMinPositionLimit, lowest);

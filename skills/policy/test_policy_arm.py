@@ -6,8 +6,8 @@ policy_arm.py against the simulated arm of test_pick_place (six STS3215s
 served packet by packet, a clock that runs only while the script waits),
 a fake camera, a fake model and a fake dataset.
 
-    .venv-policy/bin/python -I scripts/test_policy_arm.py
-    POLICY_SMOKE=1 .venv-policy/bin/python -I scripts/test_policy_arm.py   also LeRobot for real
+    .venv-policy/bin/python -I skills/policy/test_policy_arm.py
+    POLICY_SMOKE=1 .venv-policy/bin/python -I skills/policy/test_policy_arm.py   also LeRobot for real
 
 With POLICY_SMOKE=1 the last test runs LeRobot itself, in a temporary
 folder: it writes a small dataset through policy_arm, trains ACT on it for

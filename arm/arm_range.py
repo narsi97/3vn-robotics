@@ -586,7 +586,7 @@ def report(arm, found, forget=None, complete=True):
     for n in notes:
         say(f'  {n}')
     if carried:
-        say('  (to drop a kept end: scripts/arm_range.py --forget joint:side, or make '
+        say('  (to drop a kept end: arm/arm_range.py --forget joint:side, or make '
             'arm-range-terminal ARGS="--forget shoulder_pan:low")')
     for p in problems:
         say(f'  PROBLEM: {p}')
@@ -597,7 +597,7 @@ def report(arm, found, forget=None, complete=True):
     record = {
         'date': datetime.date.today().isoformat(),
         'provenance': 'measured',
-        'method': 'scripts/arm_range.py: each joint driven slowly at reduced torque toward each '
+        'method': 'arm/arm_range.py: each joint driven slowly at reduced torque toward each '
                   'end of its software range; a stop is where it fell behind, confirmed by a '
                   'push at full torque harder than the test\'s own',
         'calibration': arm.profile['calibration']['record'],

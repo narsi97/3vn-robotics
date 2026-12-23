@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 The laptop's own camera, set fixed beside the chess board, watching it
-for the SO-101 chess mover (scripts/chess_mover.py): where a piece
+for the SO-101 chess mover (skills/chess/chess_mover.py): where a piece
 landed on its square after a move, with no one holding the arm.
 
     make side-cam-lens-capture      its lens: the EMPTY board held in front of it (Terminal)
@@ -415,7 +415,7 @@ def place(image, white, lens=None, camera='1'):
     eye = camera_in_board[:3, 3]
     a1, _ = bf.to_pixels([board.centre_of('a1')], camera_in_board, k, d)
     record = {
-        'what': 'where the laptop camera stands against the chess board (scripts/side_camera.py place)',
+        'what': 'where the laptop camera stands against the chess board (skills/chess/side_camera.py place)',
         'date': datetime.date.today().isoformat(),
         'taken': datetime.datetime.now().isoformat(timespec='seconds'),
         'provenance': 'measured',

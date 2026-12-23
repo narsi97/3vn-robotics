@@ -5,7 +5,7 @@
  * Everything it needs is in data- attributes written at build time. Text goes
  * in with textContent only, never innerHTML.
  *
- * The rule is a simplification of Docker's, the same one scripts/show_layers.py
+ * The rule is a simplification of Docker's, the same one course/builder/show_layers.py
  * states: a layer rebuilds when it copies a path covering the changed file, or
  * when any earlier layer in its stage does, or when its stage's base stage
  * rebuilds, or (COPY --from) when the stage it copies from does. A path covers
@@ -156,7 +156,7 @@
     fig.classList.add('is-live');
   }
 
-  // Lets scripts/test_show_layers.py check this against the Python rule.
+  // Lets course/builder/test_show_layers.py check this against the Python rule.
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { covers: covers, firstRebuilt: firstRebuilt };
     return;

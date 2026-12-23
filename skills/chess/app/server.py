@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 The chess player app: a page on this Mac that sets up, plays and measures
-the SO-101's chess, by running chess_mover (scripts/chess_mover.py) as the
+the SO-101's chess, by running chess_mover (skills/chess/chess_mover.py) as the
 Terminal would, its questions turned into buttons.
 
     make chess-app                  opens the page (the server runs in Terminal, for the camera)
     make chess-app FAKE=1           the same page on the fakes: no arm, no camera
 
-    .venv-host/bin/python -I scripts/chess_app/server.py [--port 8754] [--fake WORLD]
+    .venv-host/bin/python -I skills/chess/app/server.py [--port 8754] [--fake WORLD]
 
 Setup, Play and Records: see setup_flow.py, game.py and records.py. Only
 this computer can reach it (127.0.0.1), and a page from anywhere else

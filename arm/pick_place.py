@@ -823,7 +823,7 @@ def mode_teach(arm, args, camera=None):
 
     record = {
         'date': datetime.date.today().isoformat(),
-        'method': 'scripts/pick_place.py teach: object on a spot, camera finds it, the limp '
+        'method': 'arm/pick_place.py teach: object on a spot, camera finds it, the limp '
                   'arm is held with the object in its jaws and the encoders give the pinch',
         'provenance': 'measured',
         'camera': {'index': camera_index(args), 'width': 640, 'height': 480,
@@ -1182,7 +1182,7 @@ def mode_trials(arm, args, camera=None, taught=None):
     path = folder / f'{series}.yaml'
     record = {
         'what': f'pick and place on the real SO-101, {args.n} attempts asked for '
-                '(scripts/pick_place.py trials)',
+                '(arm/pick_place.py trials)',
         'date': datetime.date.today().isoformat(),
         'started': datetime.datetime.now().isoformat(timespec='seconds'),
         'ended': None,

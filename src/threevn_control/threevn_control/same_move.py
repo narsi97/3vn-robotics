@@ -29,7 +29,7 @@ It runs in two parts:
 
   1. APPROACH. From wherever the arm is to START, slowly, and not
      compared: a real arm starts folded at its rest, a simulated one at
-     zero. From the rest it goes the way scripts/pick_place.py leaves it:
+     zero. From the rest it goes the way arm/pick_place.py leaves it:
      the elbow alone first (the tuck), so the jaw rises before anything
      swings.
   2. THE MOVE. START, out and back, every arm joint at once, in
@@ -80,21 +80,21 @@ PEAK_SPEED = 0.3
 #: The approach's own speed. Slower than the move: it starts from
 #: wherever the arm was found.
 APPROACH_SPEED = 0.25
-#: Where the tuck takes the elbow from the folded rest: scripts/pick_place.py
+#: Where the tuck takes the elbow from the folded rest: arm/pick_place.py
 #: TUCK_ELBOW, which the real arm has done.
 TUCK_ELBOW = -0.4
 #: A joint further than this past START's lift counts as folded at rest.
 FOLDED_LIFT = -1.3
 #: Going back to a folded rest, the arm stops just short of it, every
 #: joint a little off its stop, and settles the rest of the way limp when
-#: the stack is stopped: scripts/so101_bus.py FOLD_ABOVE, which keeps the
+#: the stack is stopped: arm/so101_bus.py FOLD_ABOVE, which keeps the
 #: wrist camera mount 7.4 mm off the shoulder (2026-12-17).
 FOLD_ABOVE = {1: -1.69, 2: 1.42, 3: 1.31}
 
 #: Kept clear of every joint limit, rad.
 MARGIN = 0.05
 #: No joint frame of the arm lower than this over the table, m: the same
-#: floor scripts/pick_place.py plans to.
+#: floor arm/pick_place.py plans to.
 CLEARANCE = 0.02
 
 DATA = pathlib.Path('/ws/datasets/same_move')

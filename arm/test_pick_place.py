@@ -15,8 +15,8 @@ it, and the white arm outside the work area; the hand that holds the
 limp arm in teach is the script's own inverse kinematics, on the hidden
 truth.
 
-    .venv-host/bin/python -I scripts/test_pick_place.py
-    VERBOSE=1 .venv-host/bin/python -I scripts/test_pick_place.py   prints what the script says
+    .venv-host/bin/python -I arm/test_pick_place.py
+    VERBOSE=1 .venv-host/bin/python -I arm/test_pick_place.py   prints what the script says
 
 Nothing here opens a serial port or a camera, or writes to datasets/.
 """

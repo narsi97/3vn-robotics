@@ -68,7 +68,7 @@ why [safety.md](safety.md) calls a hardware cut the one that matters.
 **No servo driver board.** Earlier versions of this list had a PCA9685
 PWM board. The firmware does not use one: it drives the five servos
 straight from the ESP32's pins 13, 12, 14, 27 and 26
-(`firmware/esp32/src/main.cpp`).
+(`arm/firmware/esp32/src/main.cpp`).
 
 **No IMU.** An MPU6050 used to be on this list because wheel odometry
 gets a skid-steer base's heading 30% wrong. The base is optional, so the

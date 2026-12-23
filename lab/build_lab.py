@@ -429,7 +429,7 @@ def arm_ranges(profile, joints):
     """
     parse_urdf's `joints`, each with THIS arm's range where the profile
     gives one (`range_rad` in its `joints:` block), as describe.py and
-    scripts/so101_bus.py give it: upstream's description is upstream's arm,
+    arm/so101_bus.py give it: upstream's description is upstream's arm,
     and this one's wrist roll turns -97..+250 deg, not -157..+163.
     """
     calibration = (profile or {}).get('joints') or {}
@@ -515,7 +515,7 @@ def robot_model(root, profile):
         # an id, zero count and direction. A robot without them has no view.
         # torque_limit and p_gain, where the profile sets them, are what the
         # Arm panel writes to a servo's RAM at arming, as the ROS hardware
-        # interface and scripts/so101_bus.py do.
+        # interface and arm/so101_bus.py do.
         'servos': {name: {key: spec[key] for key in
                           ('id', 'zero_count', 'direction', 'torque_limit', 'p_gain') if key in spec}
                    for name, spec in (profile.get('joints') or {}).items()
@@ -3010,7 +3010,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
         'The upstream notice, as fetched into vendor/:\n\n'
         + '\n'.join('    ' + line for line in upstream.splitlines()) + '\n\n'
         'Changed by 3VN for this directory: each STL that the URDF names was\n'
-        'converted by scripts/build_lab.py into the .bin format beside this file.\n'
+        'converted by lab/build_lab.py into the .bin format beside this file.\n'
         'Vertices are de-duplicated and indexed, and positions are quantised to\n'
         '16 bits across each part\'s own bounding box, a few micrometres on the\n'
         'largest part. No geometry is added or removed beyond that rounding. The\n'

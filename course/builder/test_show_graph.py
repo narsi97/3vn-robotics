@@ -2,7 +2,7 @@
 on a fixture and on the real src/threevn_control, the frame tree on a small
 URDF, the behaviour without vendor/, and the escaping.
 
-Run from the repository root: python3 scripts/test_show_graph.py
+Run from the repository root: python3 course/builder/test_show_graph.py
 Needs PyYAML (build_lab, which parses the URDF, imports it). The real-URDF test
 is skipped when vendor/ has not been fetched.
 """

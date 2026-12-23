@@ -4,7 +4,7 @@
 """
 The chess board as the SO-101 sees it: where each square is, and what
 stands on it. Geometry and bookkeeping only, no arm and no camera:
-scripts/chess_mover.py drives the arm with it.
+skills/chess/chess_mover.py drives the arm with it.
 
 The board
 ---------

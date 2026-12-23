@@ -185,7 +185,7 @@ edits. Not committed here because the description needs 13 STL meshes
 and this repository carries no binary blobs.
 
 **The course site's lab serves them too**, repacked: `make site` turns
-each STL into a smaller indexed mesh (`scripts/build_lab.py`) so a
+each STL into a smaller indexed mesh (`lab/build_lab.py`) so a
 browser can draw the arm. That is a change to the files, so `lab/meshes/`
 gets its own NOTICE, which quotes upstream's and states the change
 (vertices indexed, positions quantised to 16 bits, no geometry added or
@@ -223,7 +223,7 @@ redistributable, which is what makes the Docker image shippable.
 | Xvfb, Mesa (llvmpipe) | MIT / MIT | Virtual display, software OpenGL |
 | supervisor | BSD-derived | Process supervision in the dev container |
 | fluxbox | MIT | Window manager for the virtual display |
-| three.js r170 | MIT | The course site's browser lab: WebGL rendering and orbit controls. Fetched at build time by `scripts/fetch_lab.sh`, pinned and checksummed, and served beside the pages with its own MIT `LICENSE` (the permission notice, which neither JavaScript file carries in full) and a NOTICE; never committed |
+| three.js r170 | MIT | The course site's browser lab: WebGL rendering and orbit controls. Fetched at build time by `lab/fetch_lab.sh`, pinned and checksummed, and served beside the pages with its own MIT `LICENSE` (the permission notice, which neither JavaScript file carries in full) and a NOTICE; never committed |
 
 ### Robot learning models, on the laptop only
 
@@ -233,7 +233,7 @@ Hugging Face model cards and LeRobot's pages, 2026-12-10.
 
 | Component | Licence | Used for |
 |---|---|---|
-| LeRobot 0.7.1 (`huggingface/lerobot`) | Apache-2.0 | Dataset format, training, and the ACT and SmolVLA policies (`scripts/policy_arm.py`). Its SO-101 driver is not used |
+| LeRobot 0.7.1 (`huggingface/lerobot`) | Apache-2.0 | Dataset format, training, and the ACT and SmolVLA policies (`skills/policy/policy_arm.py`). Its SO-101 driver is not used |
 | ACT (in LeRobot, trained from scratch) | Apache-2.0 | The first learned policy, trained on the laptop |
 | SmolVLA (`lerobot/smolvla_base`) | Apache-2.0 | The language-conditioned policy, fine-tuned on a rented GPU |
 | PyTorch, torchvision | BSD-3-Clause | Running both |

@@ -94,7 +94,7 @@ Copyright 2010-2024 Three.js Authors
 Licensed under the MIT License: the full text is in LICENSE, beside this file.
 Source: https://github.com/mrdoob/three.js (npm: three@$VERSION)
 
-Fetched unmodified by scripts/fetch_lab.sh. The site build rewrites the
+Fetched unmodified by lab/fetch_lab.sh. The site build rewrites the
 addon's bare \`from 'three'\` import to a relative path, because an
 import map would be an inline script and the site's CSP refuses those.
 NOTICE

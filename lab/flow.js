@@ -5,7 +5,7 @@
 // produces one action, then that action followed down to the servo bus.
 //
 // The steps are NOT in this file. They are the page's own list
-// (<ol class="flow-list">, written by scripts/build_flow.py from
+// (<ol class="flow-list">, written by lab/build_flow.py from
 // course/flow.yaml), which is also the whole page without JavaScript; this
 // script walks it, so the two cannot say different things. Each item names
 // its picture in data-picture, and what each picture is made from is that
@@ -105,7 +105,7 @@ function start() {
   const PROJECTION = gaussians(0x51ced, ROWS * 16).map((v) => v / Math.sqrt(ROWS));
   const BIAS = gaussians(0x7b1a5, 16).map((v) => v * 0.4);
   // The refinement's path, tau = 0 the noise, tau = 1 the plan. The same
-  // formula as build_flow.path_at, which scripts/test_flow.py checks.
+  // formula as build_flow.path_at, which lab/test_flow.py checks.
   const along = (a, e, tau) => tau * a + (1 - tau) * e;
 
   // ---- the panel's own DOM

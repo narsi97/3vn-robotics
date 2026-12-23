@@ -3,7 +3,7 @@
 // The course's robot in a page (the SO-101 today): its upstream meshes on
 // its joints, limits
 // and poses from the profile, moved on the keys of `make drive`. It is
-// written into the site by scripts/build_lab.py, which also writes
+// written into the site by lab/build_lab.py, which also writes
 // lab.json, everything this file knows about the robot. Nothing about
 // the robot is typed here: no joint name, no limit, no pose.
 //
@@ -572,7 +572,7 @@ async function main() {
   // shoulder (the stock gripper is clear there). The profile's
   // `keep_clear:` names the links (`of`) and the clearance; the part's
   // link and every link after it are the moving side. As in
-  // scripts/keep_clear.py, which policy_arm.py uses on the real arm:
+  // arm/keep_clear.py, which policy_arm.py uses on the real arm:
   // each link in `of` is a grid of cells, a clearance on a side, marking
   // its surface, grown by one cell; the moving side is points no farther
   // apart than half a cell. A point in a marked cell is within reach.
@@ -6124,7 +6124,7 @@ async function main() {
   // ------------------------------------------------------------- the loop
   lab.dataset.state = 'ready';
   // A small read-only window onto the lab for the build-up page
-  // (scripts/lab/flow.js): it reads, it never moves the arm. Everything is
+  // (lab/flow.js): it reads, it never moves the arm. Everything is
   // copied out, so a caller cannot reach the model through it.
   //   joints()       the six joint names, the arm's then the gripper
   //   targets()      {joint: radians} now being commanded
@@ -6139,7 +6139,7 @@ async function main() {
   //   keepClear(q)   {link: points within reach} for the part that keeps
   //                  clear (the wrist camera mount) at pose q ({joint:
   //                  radians}, the rest where they are), or null with none
-  //                  on: what scripts/keep_clear.py says at the same pose
+  //                  on: what arm/keep_clear.py says at the same pose
   lab.flowApi = Object.freeze({
     joints: () => [...ALL],
     targets: () => Object.fromEntries(ALL.map((n) => [n, n === GRIP ? gripTarget : target[n]])),

@@ -433,7 +433,7 @@ bool FeetechSystemInterface::readServoSetup()
     if (joint.servo_max > feetech::kMaxCount || joint.servo_min >= joint.servo_max) {
       fail("servo " + std::to_string(joint.id) + " (" + joint.name + ") keeps its goals to " +
         std::to_string(joint.servo_min) + ".." + std::to_string(joint.servo_max) +
-        " counts, which leaves it no travel. Check them with scripts/servo_limits.py show.");
+        " counts, which leaves it no travel. Check them with arm/servo_limits.py show.");
       return false;
     }
 
@@ -576,7 +576,7 @@ bool FeetechSystemInterface::writeGoals(const std::vector<double> & radians)
 
 std::string FeetechSystemInterface::checkGuards(double dt)
 {
-  // The same reasons to stop as scripts/pick_place.py, the code that has
+  // The same reasons to stop as arm/pick_place.py, the code that has
   // moved the real arm, with the profile's thresholds. Each is something
   // a servo reports about itself, so each is checked every cycle.
   char why[256];

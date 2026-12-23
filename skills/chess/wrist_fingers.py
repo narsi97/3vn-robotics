@@ -9,7 +9,7 @@ are the fingers. The gripper's model, seen from where the camera's record
 (the profile's fitted wrist_cam) puts the camera, is shifted sideways in the
 camera's frame until its fixed finger covers them. That shift is how far the
 record has the jaw from where the camera sees it, and a close look aims the
-jaw that far off: scripts/chess_mover.py takes it from the newest record
+jaw that far off: skills/chess/chess_mover.py takes it from the newest record
 this writes (datasets/calibration/wrist-fingers-<stamp>.yaml).
 
 Found 2026-12-21: 7.7 mm, mostly along the jaw's closing line, against the
@@ -17,7 +17,7 @@ Found 2026-12-21: 7.7 mm, mostly along the jaw's closing line, against the
 pictures, so the camera had not moved. The jaw had closed on nothing beside a
 pawn the camera saw.
 
-    python3 scripts/wrist_fingers.py [--pictures GLOB] [--jaw RAD] [--dry-run]
+    python3 skills/chess/wrist_fingers.py [--pictures GLOB] [--jaw RAD] [--dry-run]
 
 Offline: it reads saved pictures and never opens the camera or moves the arm.
 """
@@ -161,7 +161,7 @@ def main(argv=None):
     jaw = args.jaw if args.jaw is not None else jaw_of(files)
     found = measure([cv2.imread(f) for f in files], jaw)
     camera = wc.load_profile()['fitted'][wc.PART]['camera']
-    record = {'what': 'where the wrist camera sits against the gripper\'s fingers, by scripts/wrist_fingers.py: '
+    record = {'what': 'where the wrist camera sits against the gripper\'s fingers, by skills/chess/wrist_fingers.py: '
                       'the gripper as the camera sees it is this far (camera frame: x right, y down the '
                       'picture) from where the camera record puts it',
               'provenance': 'measured',

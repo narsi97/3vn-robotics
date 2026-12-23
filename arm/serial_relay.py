@@ -10,8 +10,8 @@ runs on the Mac, opens the port, and passes bytes both ways, unchanged,
 between it and one TCP client: the robot's FeetechSystemInterface with
 its tcp transport, exactly as it talks to `make fake-bus`.
 
-    python3 scripts/serial_relay.py                     # the first board found
-    python3 scripts/serial_relay.py /dev/cu.usbmodem... --listen 127.0.0.1:6560
+    python3 arm/serial_relay.py                     # the first board found
+    python3 arm/serial_relay.py /dev/cu.usbmodem... --listen 127.0.0.1:6560
     make robot TRANSPORT=tcp ENDPOINT=host.docker.internal:6560   # then, in the container
 
 It listens on 127.0.0.1 only: a motor bus is not something to put on the
