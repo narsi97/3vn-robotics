@@ -1,0 +1,10 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move e7e5)
+date: '2026-12-21'
+started: '2026-12-21T12:56:49'
+provenance: measured
+board: chess-board-2026-12-21_124047.yaml
+move: e7e5
+position_before: 8/4p3/8/8/8/8/8/8
+outcome: 'stopped: out of the rest: the jaw would pass low over the board. Fold the
+  arm to its rest turned to the side, away from the board'
+ended: '2026-12-21T12:56:49'

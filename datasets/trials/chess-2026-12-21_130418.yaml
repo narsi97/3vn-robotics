@@ -1,0 +1,43 @@
+what: a chess move by the SO-101, scripted (scripts/chess_mover.py move e7e5)
+date: '2026-12-21'
+started: '2026-12-21T13:04:18'
+provenance: measured
+board: chess-board-2026-12-21_124047.yaml
+move: e7e5
+position_before: 8/4p3/8/8/8/8/8/8
+outcome: null
+plan:
+- piece: pawn
+  from: e7
+  to: e5
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  clear_mm: .inf
+  jaw_open_deg: 13.7
+  targets:
+    over_from:
+      shoulder_pan: 0.0101
+      shoulder_lift: -0.0288
+      elbow_flex: 0.1077
+      wrist_flex: 1.4919
+      wrist_roll: -0.8195
+    pick:
+      shoulder_pan: 0.0098
+      shoulder_lift: 0.0103
+      elbow_flex: 0.2855
+      wrist_flex: 1.275
+      wrist_roll: -0.8081
+    over_to:
+      shoulder_pan: 0.0378
+      shoulder_lift: 0.166
+      elbow_flex: -0.1309
+      wrist_flex: 1.3611
+      wrist_roll: -1.6065
+    place:
+      shoulder_pan: 0.0379
+      shoulder_lift: 0.1962
+      elbow_flex: 0.0514
+      wrist_flex: 1.1488
+      wrist_roll: -1.5792
+ended: '2026-12-21T13:04:20'
