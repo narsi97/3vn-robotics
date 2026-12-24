@@ -118,8 +118,8 @@ buys a dependency, a licence entry and an attack surface for nothing.
 {
   "robot_id": "...", "software_version": "0.3.0",
   "git_commit": "974bc9d", "firmware_version": "unknown",
-  "robot_model": "threevn_arm_v1", "config_profile": "threevn_arm_v1",
-  "hardware_target": "mock", "deployed_at": "unknown"
+  "robot_model": "so101_follower", "config_profile": "so101_follower",
+  "hardware_target": "gz", "deployed_at": "unknown"
 }
 ```
 
@@ -127,6 +127,15 @@ Values come from the environment, injected at build or deploy time — not
 read from a local git checkout, because a deployed robot has no checkout
 and a value that silently falls back to whatever is on disk is worse than
 one that honestly says `unknown`.
+
+`robot_model`, `config_profile` and `hardware_target` are different: the
+running robot answers for them, in `/robot_description`. The dashboard is
+started apart from the robot, so whoever starts it can only guess, and
+the guess was wrong: the SO-101 in Gazebo was shown as a `threevn_arm_v1`
+on `mock`. The environment (`THREEVN_ROBOT_MODEL`, `THREEVN_PROFILE`,
+`THREEVN_TARGET`) speaks for them only until a description arrives, or
+where it does not say: a mobile robot's names no profile. `gz` is the
+simulator, and the page's header says so.
 
 Unknown fields are shown in amber on the dashboard and logged as a warning
 at startup. A robot that cannot say which commit it is running is a robot

@@ -40,7 +40,8 @@ from threevn_dashboard.fleet_reporter import FleetReporter
 from threevn_dashboard.http_server import make_server, serve_in_background
 from threevn_dashboard.otlp_metrics import OtlpMetricsExporter
 from threevn_dashboard.robot_state import (
-    effort_limits_from_urdf, gripper_joints_from_urdf, RobotState)
+    effort_limits_from_urdf, gripper_joints_from_urdf, identity_from_urdf,
+    RobotState)
 from threevn_dashboard.version import missing_fields, version_info
 
 #: Controller and hardware lists change rarely, so they are polled rather
@@ -62,13 +63,15 @@ class DashboardNode(Node):
         host = self.get_parameter('host').value
 
         self.state = RobotState()
+        #: Which robot this is and what runs it, once it has said so.
+        self._robot_identity = {}
 
         self.create_subscription(
             JointState, '/joint_states', self._on_joint_state, 10)
 
-        # Effort limits come from the description the robot is running.
-        # robot_state_publisher latches it (transient local), so a
-        # dashboard started after the robot still gets it.
+        # Effort limits, and which robot this is, come from the description
+        # the robot is running. robot_state_publisher latches it (transient
+        # local), so a dashboard started after the robot still gets it.
         self.create_subscription(
             String, '/robot_description', self._on_description,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -100,7 +103,7 @@ class DashboardNode(Node):
 
         self._server = make_server(
             state=self.state,
-            version_info=version_info,
+            version_info=self._version_info,
             readiness_detail=self.state.readiness_detail,
             host=host,
             port=port,
@@ -113,7 +116,7 @@ class DashboardNode(Node):
         # nothing is sent -- a robot on a bench should not phone home.
         self._reporter = FleetReporter.from_env(
             state_fn=self._fleet_state,
-            version_fn=version_info,
+            version_fn=self._version_info,
             logger=self.get_logger(),
         )
         if self._reporter is not None:
@@ -125,7 +128,7 @@ class DashboardNode(Node):
         # Coupling them would mean losing history to fix a dashboard.
         self._metrics = OtlpMetricsExporter.from_env(
             state_fn=self._fleet_state,
-            version_fn=version_info,
+            version_fn=self._version_info,
             logger=self.get_logger(),
         )
         if self._metrics is not None:
@@ -139,6 +142,10 @@ class DashboardNode(Node):
             self.get_logger().warn(
                 'version fields not set: ' + ', '.join(absent)
                 + ' -- set THREEVN_GIT_COMMIT etc. at build/deploy time')
+
+    def _version_info(self):
+        """Return the version block, in the robot's own words where it has any."""
+        return version_info(self._robot_identity)
 
     def _fleet_state(self):
         """Summarise state for the fleet view, with readiness reasons."""
@@ -156,6 +163,10 @@ class DashboardNode(Node):
         limits = effort_limits_from_urdf(msg.data)
         holding = gripper_joints_from_urdf(msg.data)
         self.state.set_effort_limits(limits, holding=holding)
+        self._robot_identity = identity_from_urdf(msg.data)
+        info = self._version_info()
+        self.get_logger().info(
+            f'the robot is {info["robot_model"]}, run by {info["hardware_target"]}')
         self.get_logger().info(
             f'effort limits for {len(limits)} joints from /robot_description '
             f'(not judged for strain: {", ".join(sorted(holding)) or "none"})')

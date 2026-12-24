@@ -120,6 +120,7 @@ keep_in_english:
   - stall torque
   - encoder
   - calibration
+  - camera calibration
   - degrees of freedom (DOF)
   - inverse kinematics (IK)
   - workspace
@@ -133,6 +134,9 @@ keep_in_english:
   - positive definite
   - optical frame
   - intrinsics
+  - extrinsics
+  - lens distortion
+  - reprojection error
   - pinhole model
   - skid steer
   - bus servo
@@ -149,6 +153,11 @@ keep_in_english:
   - controller
   - controller manager
   - trajectory
+  # In the controller's own messages: `Aborted due to path tolerance
+  # violation`, `Overrun detected!`.
+  - path tolerance
+  - goal tolerance
+  - controller overrun
   - launch file
   - plugin
   - hardware interface
@@ -333,3 +342,16 @@ translate:
     because: >-
       Explain as a part added to the real robot that its description does
       not have. Keep the English "fitted" once: it is the profile's key.
+  - term: host stall
+    because: >-
+      Explain as the computer pausing the program that drives the arm.
+      Not a motor's stall: "stall torque" stays in English and is a
+      different thing.
+  - term: self-collision
+    because: >-
+      Explain as the robot hitting one of its own parts. Keep the English
+      once: it is what a learner searches for.
+  - term: keep-clear rule
+    because: >-
+      Explain as "these two parts stay this far apart". Keep the English
+      "keep clear" once: `keep_clear` is the profile's key.

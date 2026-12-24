@@ -32,6 +32,9 @@ if(BUILD_TESTING)
   # Pure dictionary work: no ROS graph, no Gazebo, milliseconds.
   ament_add_pytest_test(sim_controller_merge test/test_controller_merge.py
     TIMEOUT 60)
+  # The launch files read as text: no simulator either.
+  ament_add_pytest_test(sim_spawner_timeouts test/test_spawner_timeouts.py
+    TIMEOUT 60)
 endif()
 
 ament_package()

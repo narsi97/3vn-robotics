@@ -22,16 +22,21 @@ clock, which also means the stale-data tests run instantly rather than
 sleeping.
 """
 
+import pathlib
+import re
+
 import pytest
 from threevn_dashboard.robot_state import (
     CONTROLLER_STALE_AFTER_SECONDS,
     effort_limits_from_urdf,
     gripper_joints_from_urdf,
+    identity_from_urdf,
     REQUIRED_CONTROLLERS,
     RobotState,
     STALE_AFTER_SECONDS,
     STRAIN_AFTER_SECONDS,
     STRAIN_FRACTION,
+    TARGETS,
     TEMPERATURE_LIMIT_C,
 )
 
@@ -426,3 +431,64 @@ def test_the_gripper_is_named_by_the_descriptions_semantics():
     """
     assert gripper_joints_from_urdf(urdf) == {'j_jaw'}
     assert gripper_joints_from_urdf('<robot name="x"/>') == set()
+
+
+# -- which robot this is, and what runs it ---------------------------------
+#
+# Somebody starts the dashboard apart from the robot, so it is the running
+# description that knows. Shaped like the real ones: `make urdf`.
+
+def _description(name, *drivers, arm=None):
+    semantics = f'<threevn_semantics profile="{arm}"/>' if arm else ''
+    control = ''.join(
+        f'<ros2_control name="c{n}" type="system">'
+        f'<hardware><plugin>{driver}</plugin></hardware></ros2_control>'
+        for n, driver in enumerate(drivers))
+    return f'<robot name="{name}">{semantics}{control}</robot>'
+
+
+def test_the_simulated_so101_is_not_a_mock_3vn_arm():
+    """The SO-101 in Gazebo is named as both of those things."""
+    urdf = _description(
+        'so101_follower', 'gz_ros2_control/GazeboSimSystem', arm='so101_follower')
+    assert identity_from_urdf(urdf) == {
+        'robot_model': 'so101_follower',
+        'config_profile': 'so101_follower',
+        'hardware_target': 'gz',
+    }
+
+
+def test_an_arm_is_named_by_its_profile():
+    """Two of our arms are both named threevn_arm; the profile tells them apart."""
+    urdf = _description(
+        'threevn_arm', 'mock_components/GenericSystem', arm='threevn_arm_v1_long_reach')
+    assert identity_from_urdf(urdf)['robot_model'] == 'threevn_arm_v1_long_reach'
+
+
+def test_a_mobile_manipulator_is_not_called_by_its_arms_name():
+    """Its description carries its arm's profile, and a driver for each half."""
+    urdf = _description(
+        'threevn_mobile_manipulator', 'mock_components/GenericSystem',
+        'mock_components/GenericSystem', arm='threevn_arm_v1')
+    assert identity_from_urdf(urdf) == {
+        'robot_model': 'threevn_mobile_manipulator', 'hardware_target': 'mock'}
+
+
+def test_what_a_description_does_not_settle_is_left_out():
+    """An unknown driver, or two kinds at once, is not claimed to be anything."""
+    assert identity_from_urdf(_description('toy', 'some_vendor/Arm')) == {
+        'robot_model': 'toy'}
+    assert identity_from_urdf(_description('toy', *TARGETS)) == {'robot_model': 'toy'}
+    assert identity_from_urdf('<robot') == {}
+
+
+def test_every_driver_our_robots_can_name_has_its_target():
+    """A driver added to a robot and not here would be shown as unknown."""
+    robots = pathlib.Path(__file__).resolve().parents[2] / 'threevn_robot_description'
+    if not robots.is_dir():
+        pytest.skip('outside a source checkout')
+    named = set()
+    for path in [*robots.glob('urdf/**/*.xacro'), *robots.glob('config/*.yaml')]:
+        named |= set(re.findall(
+            r'(?:<plugin>|^ *plugin: )(\w+/\w+)', path.read_text(), re.MULTILINE))
+    assert named == set(TARGETS)

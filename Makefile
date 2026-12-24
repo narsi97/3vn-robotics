@@ -75,7 +75,7 @@ help:
 	@echo "  make vision-test       Vision: cameras, the wrist camera, the mount (on the host)"
 	@echo "  make chess-skill-test  Chess: the mover, the side camera, the app (on the host, ~11 min)"
 	@echo "  make policy-test       Policy: open robot models, LeRobot in .venv-policy (on the host)"
-	@echo "  make lab-test          Lab: the build-up page"
+	@echo "  make lab-test          Lab: the build-up page, the lessons' tasks"
 	@echo "  make course-check      Course and site: the lessons, and the site builder's suites"
 	@echo "  make services-test     Services: the Go services"
 	@echo "  make boundary-check    No import crosses into a component outside its interface"
@@ -294,7 +294,8 @@ chess-skill-test: chess-test side-test chess-app-test
 lab-test:
 	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
-	   PYTHONDONTWRITEBYTECODE=1 python3 lab/test_flow.py"
+	   PYTHONDONTWRITEBYTECODE=1 python3 lab/test_flow.py && \
+	   PYTHONDONTWRITEBYTECODE=1 python3 lab/test_tasks.py"
 
 # The robot description: its package's tests, every profile through the
 # C++ URDF parser (as lint does), and the CAD checks. The rm is the one in
@@ -1067,15 +1068,16 @@ endif
 # without killing them.
 #
 # THREEVN_GIT_COMMIT is passed through so the version block is real rather
-# than "unknown"; in production CI injects it at image build time.
+# than "unknown"; in production CI injects it at image build time. Which
+# robot is running, and on what, is not passed: this cannot know, and the
+# robot says so itself. PROFILE and TARGET here called the arm in Gazebo,
+# and the real one, `mock`.
 dash: build
 	@echo ""
 	@echo "  dashboard -> $(DASH)"
 	@echo ""
 	$(RUN_TTY) "THREEVN_GIT_COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown) \
 	            THREEVN_GIT_BRANCH=$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown) \
-	            THREEVN_TARGET=$(TARGET) \
-	            THREEVN_PROFILE=$(PROFILE) \
 	            ros2 launch threevn_dashboard dashboard.launch.py"
 
 # The full end-to-end acceptance run (spec section 50). Needs a robot

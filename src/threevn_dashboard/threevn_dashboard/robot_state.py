@@ -79,6 +79,15 @@ STRAIN_FRACTION = 0.9
 #: in the way is still in the way half a second later.
 STRAIN_AFTER_SECONDS = 0.5
 
+#: What runs the robot, by the ros2_control plugin its description names.
+#: The words are the `target` it was launched with.
+TARGETS = {
+    'mock_components/GenericSystem': 'mock',
+    'gz_ros2_control/GazeboSimSystem': 'gz',
+    'threevn_hardware/FeetechSystemInterface': 'feetech',
+    'threevn_hardware/Esp32SystemInterface': 'esp32',
+}
+
 #: A servo at or above this temperature makes the robot not ready.
 #: The STS3215 cuts its own torque at 70 C, its factory overheat limit.
 #: Stopping work five degrees short of that is a choice made here rather
@@ -131,6 +140,42 @@ def gripper_joints_from_urdf(urdf_xml):
         for gripper in root.findall('threevn_semantics/gripper')
         if gripper.get('joint')
     }
+
+
+def identity_from_urdf(urdf_xml):
+    """
+    Return which robot a description describes, and what runs it.
+
+    The keys are the version block's: `robot_model`, `config_profile` and
+    `hardware_target`. One the description does not settle is left out.
+
+    The dashboard is started apart from the robot, so whoever starts it
+    can only guess at these. The guess was wrong: `make dash` called the
+    SO-101 in Gazebo a `threevn_arm_v1` on `mock` hardware.
+    """
+    try:
+        root = ET.fromstring(urdf_xml)
+    except ET.ParseError:
+        return {}
+    identity = {}
+    name = root.get('name')
+    if name:
+        identity['robot_model'] = name
+    # The semantics block names the ARM's profile, which is more exact
+    # than the robot's name (threevn_arm_v1 for threevn_arm). It is the
+    # whole robot's only when the robot is that arm: a mobile manipulator
+    # carries its arm's block too.
+    semantics = root.find('threevn_semantics')
+    profile = semantics.get('profile') if semantics is not None else None
+    if name and profile and profile.startswith(name):
+        identity['robot_model'] = identity['config_profile'] = profile
+    targets = {
+        TARGETS.get((plugin.text or '').strip())
+        for plugin in root.findall('ros2_control/hardware/plugin')
+    }
+    if len(targets) == 1 and None not in targets:
+        identity['hardware_target'] = targets.pop()
+    return identity
 
 
 class RobotState:

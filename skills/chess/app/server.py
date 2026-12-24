@@ -62,6 +62,9 @@ DEFAULTS = {
 }
 
 
+NOT_MEASURED = 'The board has not been measured yet: do "Measure the board" first.'
+
+
 def now():
     return datetime.datetime.now().isoformat(timespec='seconds')
 
@@ -191,9 +194,29 @@ class App:
         path = self.board_path()
         return sf.read_yaml(path) if path else None
 
+    def reach(self):
+        return sf.reach_step(self.paths, self.board_path())
+
+    def needs(self, reach=None):
+        """
+        The setup step play waits for, and why in words, or None: the board measured, and a reach map
+        made for it. Without them the mover refuses every move, so the page asks before your first one.
+        """
+        if self.board_path() is None:
+            return {'step': 'board', 'words': NOT_MEASURED}
+        state = (reach or self.reach())['state']
+        if state == 'todo':
+            return {'step': 'reach', 'words': 'There is no reach map yet, so the arm does not know which squares it '
+                                              'can reach. Working it out takes a few minutes, and nothing moves.'}
+        if state == 'fail':
+            return {'step': 'reach', 'words': 'The board was measured again since the reach map was made. Working it '
+                                              'out again takes a few minutes, and nothing moves.'}
+        return None
+
     def refused(self):
-        step = sf.reach_step(self.paths, self.board_path())
-        return step.get('refused') or [] if step.get('record') else []
+        """The squares out of the arm's reach; none while no map says so for the board in use."""
+        reach = self.reach()
+        return [] if self.needs(reach) else reach['refused']
 
     def white_sits(self):
         return self.settings.get('white_sits') or (self.board_record() or {}).get('white_sits') or 'far'
@@ -257,6 +280,7 @@ class App:
             if arm == 'limp' and self.held:
                 self._let_go(self.held)
             self.last = {'name': job.name, 'title': job.title, 'ok': problem is None, 'problem': problem,
+                         'stopped': (problem or '').startswith('Stopped:'),     # by you: no fault to show
                          'returncode': job.returncode, 'at': now(), 'meta': job.meta}
             self.save()
 
@@ -274,7 +298,7 @@ class App:
                     '--shots', str(self.settings['shots']), '--fen', self.game_start_placement(), *pieces]
             return self.start('board', args, 'Measuring the board')
         if kind == 'reach':
-            return self.start('reach', ['reach', *pieces], 'Working out the reach map')
+            return self.start('reach', ['reach', *pieces], 'Working out the reach map', on_end=self._reach_ended)
         if kind == 'first_look':
             self._need_board()
             args = [*pieces, '--fen', self.game.position.placement(), *self._camera_arg()]
@@ -292,7 +316,22 @@ class App:
 
     def _need_board(self):
         if self.board_path() is None:
-            raise ValueError('The board has not been measured yet: do "Measure the board" first.')
+            raise ValueError(NOT_MEASURED)
+
+    def _need_setup(self):
+        needs = self.needs()
+        if needs:
+            raise ValueError(needs['words'])
+
+    def _reach_ended(self, job):
+        """A new map: the arm's next move, if the app chose it and it is out of reach now, is chosen again."""
+        with self.lock:
+            if job.returncode == 0 and self.arm_turn() and not self.held:
+                pending = self.pending or {}
+                if not pending.get('uci') or (pending.get('how') != 'chosen by you'
+                                              and pending['uci'] in self.arm_moves()[1]):
+                    self.choose_arm_move()
+                    self.save()
 
     def stop(self):
         return {'stopped': self.runner.stop()}
@@ -434,6 +473,7 @@ class App:
                 raise ValueError('It is the arm\'s move.')
             if move not in pos.legal_moves():
                 raise ValueError(f'{move} is not a legal move here.')
+            self._need_setup()
             self.game.push(move, 'you')
             self.last = None
             self.choose_arm_move()
@@ -462,7 +502,7 @@ class App:
             if self.pending.get('cannot'):
                 raise ValueError(f'The arm cannot make {self.pending["san"]}: {self.pending["cannot"]}. '
                                  'Make it by hand, or choose another.')
-            self._need_board()
+            self._need_setup()
             self.pending.pop('note', None)
             move = self.pending['uci']
             fen = self.game.position.fen()
@@ -633,13 +673,15 @@ class App:
             status = g.status()
             arm_ok, arm_not = self.arm_moves() if pos.turn == self.settings['arm_side'] else ([], {})
             last = g.moves[-1]['uci'] if g.moves else None
+            reach = self.reach()
+            needs = self.needs(reach)
             return {
                 'fen': pos.fen(), 'placement': pos.placement(), 'board': pos.pieces(), 'turn': pos.turn,
                 'arm_side': self.settings['arm_side'], 'human_side': human,
                 'arm_turn': self.arm_turn(), 'held': self.held, 'legal': legal, 'in_check': pos.in_check() if not status else False,
                 'status': {'result': status[0], 'why': status[1]} if status else None,
                 'moves': g.moves, 'last_move': last, 'start': g.start, 'kinds': self.settings['kinds'],
-                'refused': self.refused(), 'pending': self.pending,
+                'needs': needs, 'refused': [] if needs else reach['refused'], 'pending': self.pending,
                 'arm_can': len(arm_ok), 'arm_cannot': len(arm_not), 'white_sits': self.white_sits(),
                 'opponent': self.opponent.describe(), 'opponent_note': self.opponent_note,
                 'arm_last': self.arm_last(), 'stockfish': isinstance(self.opponent, engine.StockfishOpponent),
@@ -650,7 +692,7 @@ class App:
         steps = [sf.camera_step(self.settings, self.board_record(), self.camera_check),
                  sf.board_step(self.paths), sf.reach_step(self.paths, board_path), sf.pieces_step(self.paths)]
         game = self.game_state()
-        steps.append(sf.place_step(game, steps[2].get('refused')))
+        steps.append(sf.place_step(game, game['refused']))
         steps.append(sf.look_step(self.paths, board_path))
         steps[0]['names'] = self.camera_names()
         steps[0]['white_sits'] = self.white_sits()

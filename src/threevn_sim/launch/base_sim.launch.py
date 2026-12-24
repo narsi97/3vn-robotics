@@ -119,8 +119,15 @@ def generate_launch_description():
             # controller: no /joint_states, so RViz shows a robot with no
             # joint positions and every client waits forever for state
             # that is never published.
+            #
+            # --service-call-timeout, as long as that, because the spawner
+            # by default waits only 10 s for the answer to the switch. It
+            # then asks again, is refused because the controller is on by
+            # now, and prints "Failed to activate controller" about one
+            # that works.
             arguments=[name, '--controller-manager', '/controller_manager',
-                       '--switch-timeout', '30'],
+                       '--switch-timeout', '30',
+                       '--service-call-timeout', '30'],
             output='screen',
         )
 

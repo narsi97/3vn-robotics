@@ -24,6 +24,10 @@ are deliberately NOT read from the local git checkout at runtime - a
 deployed robot has no checkout, and a value that silently falls back to
 whatever happens to be on disk is worse than one that honestly says
 'unknown'.
+
+Which robot it is, and what runs it, the robot says itself, in the
+description it is running (robot_state.identity_from_urdf). That wins over
+the environment, which speaks for those only until it arrives.
 """
 
 from datetime import datetime, timezone
@@ -36,6 +40,9 @@ SOFTWARE_VERSION = '0.20.0'
 
 UNKNOWN = 'unknown'
 
+#: The fields a running robot answers for itself.
+FROM_THE_ROBOT = ('robot_model', 'config_profile', 'hardware_target')
+
 
 def _env(name, default=UNKNOWN):
     """Read an env var, treating empty strings as absent."""
@@ -43,13 +50,14 @@ def _env(name, default=UNKNOWN):
     return value or default
 
 
-def version_info():
+def version_info(robot=None):
     """
     Return the full version block.
 
-    Every field a failure report needs in order to be actionable.
+    Every field a failure report needs in order to be actionable. `robot`
+    is what the running robot says it is, once it has been heard.
     """
-    return {
+    info = {
         'robot_id': _env('THREEVN_ROBOT_ID', socket.gethostname()),
         'software_version': SOFTWARE_VERSION,
         # Set by CI at image build time. 'unknown' means this is a
@@ -59,21 +67,26 @@ def version_info():
         # No firmware exists until Phase 5. Reporting 'unknown' rather
         # than a plausible-looking zero keeps the gap visible.
         'firmware_version': _env('THREEVN_FIRMWARE_VERSION'),
-        'robot_model': _env('THREEVN_ROBOT_MODEL', 'threevn_arm_v1'),
-        'config_profile': _env('THREEVN_PROFILE', 'threevn_arm_v1'),
+        # No default robot: a guess here is the wrong name on every other.
+        'robot_model': _env('THREEVN_ROBOT_MODEL'),
+        'config_profile': _env('THREEVN_PROFILE'),
         'hardware_target': _env('THREEVN_TARGET'),
         'deployed_at': _env('THREEVN_DEPLOYED_AT'),
         'reported_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
     }
+    info.update(robot or {})
+    return info
 
 
 def missing_fields():
     """
-    Return the version fields that are still 'unknown'.
+    Return the version fields that somebody has to set and nobody has.
 
     Surfaced on the dashboard rather than hidden: a robot that cannot say
     which commit it is running is a robot you cannot debug, and that
     should be visible before something goes wrong rather than after.
+    What the robot answers for itself is not among them.
     """
     info = version_info()
-    return sorted(k for k, v in info.items() if v == UNKNOWN)
+    return sorted(
+        k for k, v in info.items() if v == UNKNOWN and k not in FROM_THE_ROBOT)

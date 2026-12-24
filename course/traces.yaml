@@ -215,7 +215,7 @@ tests:
     title: The limits in the URDF are the limits in the profile, across a unit conversion
     file: src/threevn_robot_description/test/test_limits_match_yaml.py
     symbol: test_joint_limits_match_config
-    note: 'This test runs over the 3VN Arm 1 profiles, written in degrees; the SO-101''s limits are upstream''s, in radians. The idea is the same: the limit the arm stops at must be the source''s. Drive elbow_flex to it and convert it.'
+    note: 'This test runs over the 3VN Arm 1 profiles, written in degrees; the SO-101''s limits are upstream''s, in radians. The idea is the same: the limit the arm stops at must be the source''s. Drive elbow_flex to its lower limit and convert it.'
     check: {joint: elbow_flex, at: lower}
   poses-clear-bench:
     title: Every named pose keeps the tool off the bench

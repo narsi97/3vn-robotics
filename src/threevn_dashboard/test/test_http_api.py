@@ -30,7 +30,7 @@ import urllib.request
 import pytest
 from threevn_dashboard.http_server import make_server, serve_in_background
 from threevn_dashboard.robot_state import REQUIRED_CONTROLLERS, RobotState
-from threevn_dashboard.version import version_info
+from threevn_dashboard.version import FROM_THE_ROBOT, version_info
 
 
 def _free_port():
@@ -141,6 +141,26 @@ def test_version_exposes_every_required_field(base_url):
                   'firmware_version', 'robot_model', 'config_profile',
                   'hardware_target', 'deployed_at', 'reported_at'):
         assert field in body, f'version block is missing {field}'
+
+
+def test_a_robot_nobody_has_named_is_unknown(base_url, monkeypatch):
+    """
+    With nothing set and no robot heard from, the names are unknown.
+
+    The model used to default to one of our own arms, which is the wrong
+    name on every other robot, and looks like an answer.
+    """
+    for name in ('THREEVN_ROBOT_MODEL', 'THREEVN_PROFILE', 'THREEVN_TARGET'):
+        monkeypatch.delenv(name, raising=False)
+    _, body, _ = _get_json(f'{base_url}/api/version')
+    assert {name: body[name] for name in FROM_THE_ROBOT} == dict.fromkeys(
+        FROM_THE_ROBOT, 'unknown')
+
+
+def test_the_page_says_that_a_simulated_robot_is_simulated(base_url):
+    """`gz` is what the launch file calls it; a reader needs the word."""
+    page = _get(base_url + '/')[1].decode()
+    assert "gz: 'simulator (Gazebo)'" in page
 
 
 def test_api_responses_are_not_cacheable(base_url):

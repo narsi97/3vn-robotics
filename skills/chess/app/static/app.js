@@ -98,14 +98,21 @@ function renderBar(s) {
   const busyCam = s.busy && ['board', 'look', 'move', 'first_look'].includes(s.job && s.job.name);
   chip('#chip-camera', busyCam ? `${c.wrist} · in use by the run` : c.open ? `${c.number} · live` : `${c.wrist} · closed`,
     busyCam || c.open ? 'ok' : 'idle', c.error || `wrist camera number ${c.wrist}`);
-  const job = s.job;
-  let runText = 'nothing running', runTone = 'idle';
-  if (s.busy) { runText = job.question ? `${job.title}: waiting for you` : job.title; runTone = job.question ? 'warn' : 'ok'; }
-  else if (s.last) { runText = s.last.ok ? `${s.last.title}: done` : `${s.last.title}: did not finish`; runTone = s.last.ok ? 'idle' : 'bad'; }
-  if (s.busy && job.stopping) { runText = `${job.title}: ${lateStop(s) ? 'did not stop' : 'stopping…'}`; runTone = lateStop(s) ? 'bad' : 'warn'; }
+  const run = s.busy ? s.job : s.last;
+  const [stands, runTone] = runStands(s);
+  const runText = !run ? stands : stands === 'running' ? run.title : `${run.title}: ${stands}`;
   chip('#chip-run', runText, runTone, runText);
   $('#btn-stop').disabled = !s.busy;
   $('#btn-rest').textContent = s.busy ? 'Rest (stops first)' : 'Rest';
+}
+
+// How the run stands, in words and a colour: the same in the header and on the run's card.
+function runStands(s) {
+  if (s.busy && s.job.stopping) return lateStop(s) ? ['did not stop', 'bad'] : ['stopping…', 'warn'];
+  if (s.busy) return s.job.question ? ['waiting for you', 'warn'] : ['running', 'ok'];
+  if (!s.last) return ['nothing running', 'idle'];
+  if (s.last.ok) return ['done', 'idle'];
+  return s.last.stopped ? ['stopped', 'idle'] : ['did not finish', 'bad'];
 }
 
 function chip(sel, value, tone, title) {
@@ -223,13 +230,14 @@ function renderRun(s) {
   if (!job) { panel.hidden = true; return; }
   panel.hidden = false;
   $('#run-title').textContent = job.title;
-  $('#run-state').textContent = s.busy ? (job.question ? 'waiting for you' : 'running') :
-    (s.last && s.last.ok ? 'done' : 'ended');
-  $('#run-state').dataset.tone = s.busy ? 'ok' : (s.last && s.last.ok ? 'idle' : 'bad');
+  const outcome = !s.busy && s.last && s.last.name === job.name ? s.last : null;
+  const [stands, tone] = s.busy || outcome ? runStands(s) : ['ended', 'idle'];
+  $('#run-state').textContent = stands;
+  $('#run-state').dataset.tone = tone;
   const res = $('#run-result');
   res.replaceChildren();
-  if (!s.busy && s.last && s.last.name === job.name) {
-    if (s.last.problem) res.append(el('p', { class: 'problem' }, s.last.problem));
+  if (outcome) {
+    if (outcome.problem) res.append(el('p', { class: outcome.stopped ? 'state-line' : 'problem' }, outcome.problem));
     else res.append(el('p', { class: 'fine' }, 'Finished.'));
   }
   const showAll = $('#show-output').checked;
@@ -313,18 +321,19 @@ function renderSetup() {
   const data = ui.setup;
   if (!data) return;
   const list = $('#steps');
-  list.replaceChildren();
   if (!ui.step) {
     const firstOpen = data.steps.find((s) => s.state !== 'done');
     ui.step = (firstOpen || data.steps[0]).id;
   }
-  data.steps.forEach((s, i) => {
-    list.append(el('li', {
-      class: `step ${s.state}${ui.step === s.id ? ' current' : ''}`,
-      onclick: () => { ui.step = s.id; ui.editingPieces = false; renderSetup(); },
-    }, el('span', { class: 'num' }, STEP_ICON[s.state] || String(i + 1)),
-    el('span', { class: 'step-text' }, el('strong', {}, s.title), el('small', {}, s.summary))));
-  });
+  // Buttons, so that the keyboard reaches them; drawn again, the one in focus keeps it.
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.step : null;
+  list.replaceChildren(...data.steps.map((s, i) => el('li', {}, el('button', {
+    class: `step ${s.state}${ui.step === s.id ? ' current' : ''}`, 'data-step': s.id,
+    'aria-current': ui.step === s.id ? 'step' : null,
+    onclick: () => { ui.step = s.id; ui.editingPieces = false; renderSetup(); },
+  }, el('span', { class: 'num' }, STEP_ICON[s.state] || String(i + 1)),
+  el('span', { class: 'step-text' }, el('strong', {}, s.title), el('small', {}, s.summary))))));
+  if (focused) $(`[data-step="${focused}"]`, list).focus({ preventScroll: true });
   const step = data.steps.find((s) => s.id === ui.step);
   const detail = $('#step-detail');
   if (ui.editingPieces && step.id === 'pieces' && detail.querySelector('textarea')) return;
@@ -604,7 +613,7 @@ function kingSquare(board, side) {
 function onPlaySquare(square) {
   const s = ui.state;
   const g = s.game;
-  if (s.busy || g.status) return;
+  if (s.busy || g.status || g.needs) return;
   const mine = (piece) => piece && (piece === piece.toUpperCase() ? 'w' : 'b') === g.turn;
   if (ui.picked) {
     const options = (g.legal[ui.picked] || []).filter((to) => to.slice(0, 2) === square);
@@ -641,7 +650,9 @@ function renderPlay(force = false) {
   ui.playSig = sig;
   if (!g.arm_turn) ui.choosing = false;
 
-  const yourTurn = !g.status && !s.busy && g.turn === g.human_side;
+  if (g.needs) { ui.choosing = false; ui.picked = null; ui.promo = null; }
+
+  const yourTurn = !g.status && !s.busy && !g.needs && g.turn === g.human_side;
   const pickable = yourTurn || (ui.choosing && g.arm_turn && !s.busy);
   const pending = g.pending && g.pending.uci && g.arm_turn ? g.pending.uci : null;
   $('#board-wrap').replaceChildren(drawBoard({
@@ -690,6 +701,8 @@ function renderTurn(s) {
     parts.push(el('p', { class: 'eyebrow' }, 'Wait'),
       el('p', { class: 'big' }, job.title),
       el('p', {}, 'The game goes on when this run has ended.'));
+  } else if (g.needs && !g.held) {
+    parts.push(...setupFirst(g));
   } else if (!g.arm_turn) {
     parts.push(el('p', { class: 'eyebrow' }, `Your move · ${you}`),
       el('p', { class: 'big' }, g.in_check ? 'Your move: you are in check' : 'Your move'),
@@ -703,6 +716,22 @@ function renderTurn(s) {
     parts.push(...armTurn(s));
   }
   card.replaceChildren(...parts);
+}
+
+// What the arm cannot play without, asked for before your move instead of found out by its first one.
+function setupFirst(g) {
+  const reach = g.needs.step === 'reach';
+  return [el('p', { class: 'eyebrow' }, g.moves.length ? 'Before the game goes on' : 'Before you play'),
+    el('p', { class: 'big' }, reach ? 'The arm needs its reach map' : 'The arm needs to know where the board is'),
+    el('p', {}, g.needs.words),
+    el('div', { class: 'row' }, reach ? runButton('Work out the reach map', 'reach')
+      : el('button', { class: 'primary', onclick: () => { ui.step = g.needs.step; location.hash = '#setup'; } }, 'Measure the board'))];
+}
+
+function reachWords(g) {
+  const n = g.refused.length;
+  if (g.needs) return 'Which squares it can reach is not worked out yet.';
+  return n ? `${n} square${n === 1 ? ' is' : 's are'} out of its reach (hatched).` : 'Every square is in its reach.';
 }
 
 function armTurn(s) {
@@ -818,8 +847,7 @@ function renderArmCard(s) {
   } else {
     parts.push(el('h3', {}, 'The arm'),
       el('p', { class: 'muted' }, g.moves.length ? 'It has not moved a piece in this game.' : 'It has not moved yet in this game.'),
-      el('p', { class: 'muted' }, `Its pieces: ${g.kinds.map((k) => `${NAME[k]}s`).join(', ')}. `
-        + `${g.refused.length} squares are out of its reach (hatched).`));
+      el('p', { class: 'muted' }, `Its pieces: ${g.kinds.map((k) => `${NAME[k]}s`).join(', ')}. ${reachWords(g)}`));
     card.replaceChildren(...parts);
     return;
   }
