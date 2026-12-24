@@ -469,6 +469,12 @@ details > div { padding-bottom: 10px; }
 .course-head .meter { max-width: 320px; margin-top: 6px; }
 .course-lab { padding: 4px 20px 0; }
 .course-lab .pick { color: var(--dim); font-size: 14px; margin: 14px 0 0; }
+/* The course's seasons sit inside its card (Learn): they are the course's,
+   so they read as part of it, a step in from the card's own panel. */
+.course-seasons { padding: 16px 20px 0; }
+.course-seasons > .eyebrow { margin: 0; }
+.course-seasons ol.seasons { margin: 8px 0 0; }
+.course-seasons ol.seasons li { background: var(--bg); }
 .course-card p.go { padding: 16px 20px 18px; margin: 0; }
 .course-card p.go a:not(.button) { margin-right: 16px; }
 @media (max-width: 599px) {
@@ -476,6 +482,7 @@ details > div { padding-bottom: 10px; }
   .course-head .body { padding: 12px 14px; }
   .course-head h2 { font-size: 21px; }
   .course-lab { padding: 4px 12px 0; }
+  .course-seasons { padding: 14px 12px 0; }
   .course-card p.go { padding: 14px 12px 16px; }
 }
 ul.teach { margin: 4px 0 4px; padding: 0 0 0 18px; color: var(--dim); font-size: 14px; }
@@ -1020,6 +1027,18 @@ button.danger { font: inherit; font-weight: 600; padding: 7px 14px; border-radiu
 .side details[open] > summary { border-bottom: 0; margin-bottom: 0; }
 .side summary:hover { color: var(--accent); }
 .side summary.here { color: var(--violet); }
+/* The seasons, one level above the stages: a small heading that folds. */
+.side .seasons-map { margin-top: 18px; }
+.side details.season + details.season { border-top: 1px solid var(--line); }
+.side details.season > summary { padding: 9px 0 9px 20px; }
+.side details.season > summary::before { top: 14px; }
+.side details.season[open] > summary::before { top: 12px; }
+.side details.season > summary .eyebrow { display: block; margin: 0; font: 600 11px/1.5 var(--mono);
+  color: var(--dim); text-transform: uppercase; letter-spacing: .12em; }
+.side details.season > summary .season-robot { display: block; font: 600 14.5px/1.35 var(--serif); }
+.side details.season > .stages { padding: 0 0 10px 8px; }
+.side .season-line { margin: 0 0 12px 20px; color: var(--dim); font-size: 13px; }
+.side .season-line a { color: var(--accent); white-space: nowrap; }
 .side .sn { flex: none; font: 600 11px/1 var(--mono); color: var(--dim); min-width: 1.2em; }
 .side summary.here .sn { color: var(--violet); }
 .side ol, .side ul { list-style: none; margin: 2px 0 8px 9px; padding: 0;
@@ -2830,7 +2849,7 @@ def stages_nav(view, current):
     Every stage of the course, folding; the one holding `current` is
     open with that page marked. Lessons not written yet are greyed.
     """
-    parts = ['<p class="map-title">Stages</p>']
+    parts = []
     for stage in view:
         overview = f'stage-{stage["id"]}.html'
         project = stage['project']
@@ -2852,11 +2871,33 @@ def stages_nav(view, current):
     return ''.join(parts)
 
 
+def seasons_nav(view, current):
+    """
+    The course's seasons, folding, from SEASONS. Season 1 holds every
+    stage there is and starts open; a season with no stages yet says
+    where it stands, and folds down to its line and its page.
+    """
+    parts = []
+    for i, (season, robot, line, state, page, _) in enumerate(SEASONS):
+        if i == 0:
+            inner = f'<div class="stages">{stages_nav(view, current)}</div>'
+        else:
+            more = (f' <a href="../{page}">Read the plan</a>' if page else '')
+            inner = f'<p class="season-line">{esc(line)}{more}</p>'
+        stands = '' if state == 'now' else f' &middot; {esc(state)}'
+        parts.append(f'<details class="season"{" open" if i == 0 else ""}>'
+                     f'<summary><span><span class="eyebrow">{esc(season)}{stands}</span> '
+                     f'<span class="season-robot">{esc(robot)}</span></span></summary>'
+                     f'{inner}</details>')
+    return f'<div class="seasons-map">{"".join(parts)}</div>'
+
+
 def course_nav(meta, view, current, ready_total):
     """
     The course map down the side of every course page.
 
-    Every stage folds; the one this page belongs to is open, with this
+    The seasons fold, and the stages inside Season 1 (seasons_nav). Every
+    stage folds; the one this page belongs to is open, with this
     page marked, so a reader always sees where they are and what is
     either side. Lessons not written yet say so.
     """
@@ -2875,7 +2916,7 @@ def course_nav(meta, view, current, ready_total):
         parts.append(f'<p class="sub">On the {esc(robot["name"])} &middot; {path} '
                      f'stages &middot; {total} lessons</p>')
 
-    parts.append(stages_nav(view, current))
+    parts.append(seasons_nav(view, current))
 
     parts.append('<p class="map-title">Look things up</p><ul class="flat">')
     guide = ((('build.html', f'Build the {esc(robot["name"])}'),)
@@ -3816,7 +3857,7 @@ def privacy_page():
     ])
 
 
-def course_card(meta, view, counts, base, go, sim=None, facts=True, state=''):
+def course_card(meta, view, counts, base, go, sim=None, facts=True, state='', inner=''):
     """
     One course in one look: a small drawing, the facts, and the way in.
     With `sim` (the course's own front page) the arm in the simulation sits
@@ -3825,6 +3866,8 @@ def course_card(meta, view, counts, base, go, sim=None, facts=True, state=''):
     (href, label) links at the foot, inside the folder, the first a button.
     The facts are counted, not claimed. `state`: the course's chip, shown
     beside its price where the course is one offer among others (Learn).
+    `inner`: more of the course, inside the card above its links (Learn
+    puts the course's seasons there).
     """
     robot = meta['robot']
     ready, total = counts
@@ -3853,7 +3896,7 @@ def course_card(meta, view, counts, base, go, sim=None, facts=True, state=''):
             f'<h2><a href="{course}">{esc(meta["title"])}</a></h2>'
             f'<div class="states"><span class="price">{esc(price)}</span>{state}</div>'
             f'{stated}</div></div>'
-            f'{lab}<p class="go">{links}</p></article>')
+            f'{lab}{inner}<p class="go">{links}</p></article>')
 
 
 def learn_html(meta, view, counts):
@@ -3883,11 +3926,10 @@ def learn_html(meta, view, counts):
         '<a href="roadmap.html">The roadmap</a></p>'
         '</section>',
         '<h2 id="courses">Courses</h2>',
-        course_card(meta, view, counts, base, state=chip(state, day),
+        course_card(meta, view, counts, base, state=chip(state, day), inner=seasons_html(),
                     go=[('index.html', 'Open the course &rarr;'),
                         ('index.html#try', 'Try the arm in your browser'),
                         ('index.html#real-arm', f'The real {esc(robot["name"])}, dated')]),
-        seasons_html(),
         '<h2>Planned</h2>' + offers_html('learn', 'planned', paged=False, course_id=meta['id'])
         + '<p class="pick">Decided, and not started. Each gets its own page when it runs.</p>',
         in_the_open_html(),
@@ -4062,7 +4104,11 @@ def real_arm_html(robot, media, prefix=''):
 
 
 def seasons_html():
-    """The seasons, side by side: one now, one planned, one open."""
+    """
+    The course's seasons, side by side: one now, one planned, one open.
+    A band inside the course's card, not a section of its own: they are
+    the course's seasons (the user, 2026-12-23).
+    """
     def title(robot, page):
         return f'<a href="{page}">{esc(robot)}</a>' if page else esc(robot)
     cards = ''.join(
@@ -4071,7 +4117,8 @@ def seasons_html():
         f'{chip(*state_chip) if state_chip else ""}'
         f'<b>{title(robot, page)}</b><span>{esc(line)}</span></li>'
         for season, robot, line, state, page, state_chip in SEASONS)
-    return f'<h2>One course, grown in seasons</h2><ol class="seasons">{cards}</ol>'
+    return (f'<div class="course-seasons"><div class="eyebrow">Grown in seasons</div>'
+            f'<ol class="seasons">{cards}</ol></div>')
 
 
 #: The repository every page is generated from. Public, Apache-2.0.
