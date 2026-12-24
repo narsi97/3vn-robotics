@@ -140,7 +140,6 @@ CURRICULUM = [
         ('getting-started.md', 'Getting started'),
         ('so101.md', 'The SO-101'),
         ('xlerobot.md', 'The XLeRobot (Season 2, planned)'),
-        ('for-small-businesses.md', 'Is an open arm right for your task?'),
         ('learning-path.md', 'Learning it without a robot'),
         ('viewing.md', 'Three ways to watch'),
     ]),
@@ -184,6 +183,12 @@ CURRICULUM = [
         ('navigation.md', 'Navigation'),
     ]),
 ]
+
+#: The guide for businesses. It is written in docs/ like the reference
+#: and keeps its address beside it, but it is read under Solutions, so
+#: the reference neither lists it nor leads through it.
+GUIDE = 'for-small-businesses.md'
+GUIDE_LABEL = 'Is an open arm right for your task?'
 
 #: What a stage, lesson and project must carry. A field left out here is
 #: a field some page renders as a hole.
@@ -1387,6 +1392,8 @@ def doc_page(name):
 
 def doc_label(name):
     """The human title for a doc, from the curriculum where it has one."""
+    if name == GUIDE:
+        return GUIDE_LABEL
     for _, items in CURRICULUM:
         for doc, label in items:
             if doc == name:
@@ -2899,9 +2906,10 @@ def reference_groups(docs, written):
     """
     The reference in reading order, as (heading, [(doc, label)]) groups:
     CURRICULUM's groups, then any doc it does not name -- so adding a doc
-    never means it silently fails to appear -- then the decisions.
+    never means it silently fails to appear -- then the decisions. The
+    guide for businesses is not one of them: it is under Solutions.
     """
-    listed = {name for _, items in CURRICULUM for name, _ in items}
+    listed = {name for _, items in CURRICULUM for name, _ in items} | {GUIDE}
     groups = [(heading, [(n, label) for n, label in items if n in written])
               for heading, items in CURRICULUM]
     groups.append(('Everything else', [(n, doc_label(n))
@@ -2947,6 +2955,21 @@ def doc_frame(order, position, html):
                 'Back to the reference</a>')
     return (f'<div class="crumbs"><a href="reference.html">Reference</a> / '
             f'{esc(heading)}</div>\n{html}\n<div class="pager">{prev}{nxt}</div>')
+
+
+def guide_nav(toc):
+    """The map beside the guide for businesses: Solutions, and the guide's own sections."""
+    sections = re.search(r'<ul>.*</ul>', toc, re.S)
+    return ('<a class="home" href="solutions/index.html">Solutions</a>'
+            '<p class="sub">Your task, done with an open arm</p>'
+            + (f'<p class="map-title">On this page</p>{sections.group(0)}' if sections else ''))
+
+
+def guide_frame(html):
+    """The guide for businesses, with the way back to Solutions above and below it."""
+    return ('<div class="crumbs"><a href="solutions/index.html">Solutions</a> / '
+            f'Step 1: assess</div>\n{html}\n<div class="pager"><a class="prev" '
+            'href="solutions/index.html"><small>&larr; Back to</small>Solutions</a></div>')
 
 
 def text_of(html):
@@ -4151,7 +4174,7 @@ OFFERS = {
     ],
     'apps': [
         ('trials', '2026-12-21', 'The chess player', 'apps/index.html#chess',
-         'The SO-101 plays chess on a real board.'),
+         'The SO-101 makes chess moves on a real board, one at a time.'),
         ('planned', '2026-12-22', 'Medical-kit packing', None, ''),
         ('planned', '2026-12-22', 'Remote robot sessions', None,
          'Connect to a real arm from your browser.'),
@@ -4180,12 +4203,13 @@ def offers_html(door, state, paged=True, course_id=''):
     return f'<ul class="offers">{"".join(items)}</ul>' if items else ''
 
 
-#: The chess player's trials as the user confirmed them on 2026-12-22,
-#: counted from its 35 records on branch chess/app (docs/company-site.md,
-#: decision 9). Shown until the records are in this checkout; from then
-#: on chess_facts() counts them at every build.
-CHESS_CONFIRMED = {'tried': 35, 'done': 13, 'first': '2026-12-21', 'last': '2026-12-22',
-                   'median_s': 89}
+#: The chess player's trials over the days it names, counted from its
+#: records (docs/company-site.md, decision 9). The guide for businesses
+#: quotes these. The pages count the records themselves at every build
+#: (chess_facts) and show these only when a checkout has none.
+#: test_company.py fails if they are not what the records say.
+CHESS_CONFIRMED = {'tried': 41, 'done': 13, 'pawns': 13, 'first': '2026-12-21',
+                   'last': '2026-12-22', 'median_s': 89}
 
 
 def chess_facts(root):
@@ -4193,11 +4217,13 @@ def chess_facts(root):
     The chess player's trials, counted from its records,
     datasets/trials/chess-*.yaml (one per move it tried), when they are in
     this checkout; else CHESS_CONFIRMED. tried: the records with an
-    outcome; done: those whose outcome is 'done'; median_s: the median
-    cycle time of the moves done, in whole seconds; first and last: the
-    days of the first and the latest record.
+    outcome (one without is a plan: nothing moved); done: those whose
+    outcome is 'done'; pawns: those of them that carried one pawn and
+    nothing else; median_s: the median cycle time of the moves done, in
+    whole seconds; first and last: the days of the first and the latest
+    record.
     """
-    tried, cycles, days = 0, [], []
+    tried, pawns, cycles, days = 0, 0, [], []
     for path in sorted((root / 'datasets' / 'trials').glob('chess-*.yaml')):
         record = yaml.safe_load(path.read_text()) or {}
         if not isinstance(record, dict) or not record.get('outcome'):
@@ -4207,6 +4233,7 @@ def chess_facts(root):
         days.append(str(record.get('date') or (day.group(1) if day else '')))
         if record['outcome'] == 'done' and record.get('cycle_s') is not None:
             cycles.append(float(record['cycle_s']))
+            pawns += [step.get('piece') for step in record.get('plan') or []] == ['pawn']
     if not tried:
         return dict(CHESS_CONFIRMED)
     cycles.sort()
@@ -4214,8 +4241,9 @@ def chess_facts(root):
     median = (cycles[middle] if len(cycles) % 2 else
               (cycles[middle - 1] + cycles[middle]) / 2) if cycles else 0
     days = sorted(d for d in days if d)
-    return {'tried': tried, 'done': len(cycles), 'first': days[0] if days else '',
-            'last': days[-1] if days else '', 'median_s': round(median)}
+    return {'tried': tried, 'done': len(cycles), 'pawns': pawns,
+            'first': days[0] if days else '', 'last': days[-1] if days else '',
+            'median_s': round(median)}
 
 
 def course_facts(view, counts):
@@ -4255,11 +4283,12 @@ def doors_section(meta, view, counts, chess):
              f'{written}.{" Free for now." if f["free"] else ""}</li>'
              f'<li><a href="{course}lab.html">The lab</a>: <b>{f["lab_tasks"]}</b> tasks in '
              f'<b>{f["lab_lessons"]}</b> lessons, in your browser.</li>')
+    pawns = 'all' if chess['pawns'] == chess['done'] else f'{chess["pawns"]} of them'
     apps = (f'<li><a href="apps/index.html#chess">The chess player</a>, on the real {robot}: '
             f'<b>{chess["done"]}</b> of <b>{chess["tried"]}</b> moves done, {chess["first"]} '
             f'to {chess["last"]}.</li>'
-            f'<li>A median of <b>{chess["median_s"]} s</b> for each move done. Every try is '
-            'recorded.</li>')
+            f'<li>A median of <b>{chess["median_s"]} s</b> for each move done, {pawns} single '
+            'pawn moves so far. Every try is recorded.</li>')
     solutions = ('<li>Assess, simulate, trial, run: each step shows what already exists '
                  'for it.</li>'
                  '<li>A pilot, then a monthly fee that keeps the robot running and '
@@ -4399,6 +4428,10 @@ def apps_html(meta, chess, media, prefix):
     robot = esc(meta['robot']['name'])
     state, day = OFFERS['apps'][0][:2]
     stopped = chess['tried'] - chess['done']
+    so_far = ('So far every move it has finished is a single pawn move'
+              if chess['pawns'] == chess['done'] else
+              f'So far {chess["pawns"]} of the {chess["done"]} moves it has finished are '
+              'single pawn moves')
     return '\n'.join([
         '<section class="hero home">'
         '<div class="eyebrow">Robot apps &middot; 3VN Robotics</div>'
@@ -4408,8 +4441,9 @@ def apps_html(meta, chess, media, prefix):
         f'trials on the {robot}.</p>'
         '</section>',
         f'<section class="app" id="chess"><h2>The chess player</h2>{chip(state, day)}'
-        f'<p>The {robot} plays chess on a real board. It finds the board with its wrist '
-        'camera, plans each move and carries the piece, and it writes down every try.</p>'
+        f'<p>The {robot} makes chess moves on a real board, one at a time. It finds the board '
+        'with its wrist camera, plans each move and carries the piece, and it writes down '
+        f'every try. {so_far}, and it has not played a full game.</p>'
         f'{chess_clip(media, prefix)}'
         '<div class="stats">'
         f'<div class="stat"><b>{chess["done"]} of {chess["tried"]}</b>'
@@ -4485,8 +4519,9 @@ def solutions_html(meta):
         '<h2>What the arm cannot do yet</h2>'
         f'<ul><li>The {name} is a hobby-grade arm: 3D-printed plastic and six small hobby '
         'servos. It is not an industrial arm.</li>'
-        '<li>Its payload, reach, repeatability and pick success rate are not measured yet. '
-        'The guide leaves them blank, marked planned, rather than guess.</li>'
+        '<li>Its payload, reach, repeatability and pick-and-place success rate are not '
+        'measured yet. The guide leaves them blank, marked planned, rather than guess. The '
+        'chess player&#8217;s figures say little about your part.</li>'
         '<li>Nothing has run unattended.</li>'
         '<li>It is not for anything heavy, fast or needing sub-millimetre placement, for '
         'food, medicine or anything regulated, or where a failure could hurt someone.</li>'
@@ -4620,7 +4655,7 @@ def build(root, out, stages, meta, tags):
         # The pages at the top level: the reference and its docs (under
         # Learn), privacy, and the front page. side=None is a reference
         # page, with the reference's map; side='' is no map at all, at
-        # reading width.
+        # reading width. The guide for businesses is written below.
         body, toc = outline(body)
         if side is None:
             side = reference_nav(groups, meta, name)
@@ -4630,6 +4665,9 @@ def build(root, out, stages, meta, tags):
     for position, (name, label, _) in enumerate(order):
         html = rewrite_links(render((docs / name).read_text()))
         shared(doc_page(name), label, doc_frame(order, position, html))
+    guide, toc = outline(guide_frame(rewrite_links(render((docs / GUIDE).read_text()))))
+    (out / doc_page(GUIDE)).write_text(page(GUIDE_LABEL, guide, door='solutions',
+                                            side=guide_nav(toc), label='Solutions'))
     shared('reference.html', 'Reference', reference_page(groups))
     shared('privacy.html', 'Privacy', privacy_page(), side='', door=None)
     doc_pages = {p.name for p in out.glob('*.html')}

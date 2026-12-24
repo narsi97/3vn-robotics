@@ -44,7 +44,7 @@ All ten were recommended and agreed the same day; 10 was changed.
 | 6 | **Contact** | **By email only:** a `mailto:` link to 3vnsystems@gmail.com, the address the business page already gives. A static site with `form-action 'self'` has no form to offer. |
 | 7 | **The look** | **One `robotics` product in `3vn-design`.** It has *Paper* (light, the default) and *Blueprint* (dark), taken from the site's own palette and checked by the contrast gate. Its accent is the 3VN mark's blue, already on every page of the site. The chess app moves from teal to it when it loads the shell. |
 | 8 | **The hero line** | **It keeps "The software that brings a robot to life"** (the user's phrase, and on the link preview). A new lede names the three ways in. |
-| 9 | **Chess facts before the chess PR** | **The counted figures, confirmed:** the counts from the 35 records on `chess/app` (below). Once those records are on main, the build counts them itself. |
+| 9 | **Chess facts before the chess PR** | **The counted figures, confirmed:** the counts from the 35 records on `chess/app` (below). Once those records are on main, the build counts them itself. *They reached main later that day ([PR 59](https://github.com/narsi97/3vn-robotics/pull/59)), and it does. Seven more records from the first hour came on 2026-12-23 ([Corrected](#corrected-2026-12-23)).* |
 | 10 | **Solutions' own chip** | ~~Planned~~ **Taking enquiries, 2026-12-22**: a fourth chip word, true because the email address works. No customer task has been run, and each of the four steps shows what already exists for it. |
 
 ## The sitemap
@@ -60,7 +60,7 @@ All ten were recommended and agreed the same day; 10 was changed.
 │   ├── index.html                   the course, the lab, the real arm
 │   └── lab.html                     the full lab
 ├── reference.html, <doc>.html       the reference (unchanged)             noindex
-├── for-small-businesses.html        the full guide Solutions links to     noindex
+├── for-small-businesses.html        the guide, read under Solutions       noindex
 ├── privacy.html                                                           noindex
 └── shell.css                        the shared stylesheet (new)
 ```
@@ -77,7 +77,8 @@ All ten were recommended and agreed the same day; 10 was changed.
 ```
 
 - The tab for the page's own door is marked: lessons, the course and the
-  reference are under **Learn**, and the lab is under **Lab**.
+  reference are under **Learn**, the guide for businesses is under
+  **Solutions**, and the lab is under **Lab**.
 - **Reference leaves the header.** It is one click away in the course
   map, on Learn and on the course page. **Learn** remembers the page last
   read in that half (`nav.js`, as the Course tab does today).
@@ -167,11 +168,13 @@ courses on open robots, starting in the browser. It also gains:
 
 ## Robot apps, `/robotics/apps/`
 
-- **The chess player (In trials, 2026-12-21).** The SO-101 plays chess
-  on a real board. It finds the board with its wrist camera, plans each
-  move and carries the piece, and it writes down every try. Its facts
-  are counted (below). It runs on a laptop beside the arm. It is not
-  online, and the page says so. There is a slot for the clip.
+- **The chess player (In trials, 2026-12-21).** The SO-101 makes chess
+  moves on a real board, one at a time. It finds the board with its wrist
+  camera, plans each move and carries the piece, and it writes down every
+  try. So far every move it has finished is a single pawn move, and it has
+  not played a full game; the page says both. Its facts are counted
+  (below). It runs on a laptop beside the arm. It is not online, and the
+  page says so. There is a slot for the clip.
 - **Planned (2026-12-22):** medical-kit packing; remote robot sessions
   (connect to a real arm from the browser); and a platform open to
   other people's robots and apps.
@@ -183,7 +186,9 @@ courses on open robots, starting in the browser. It also gains:
 ## Solutions, `/robotics/solutions/`
 
 This page grows out of the business page. It keeps the honest answers
-and links the full guide for the detail.
+and links the full guide for the detail. The guide keeps its address and
+is read under this door: its header marks Solutions, and the reference
+does not list it.
 
 1. **Assess:** yes, not yet or no, for your task. The guide exists:
    *Is an open arm right for your task?*
@@ -207,10 +212,13 @@ system"), and contact.
 | Front, Learn | Free for now | `course/*.yaml`: every stage is `price: free` |
 | Front, Learn | The lab: *Live, since 2026-12-01* | 3vn-infra Course site run, 2026-12-01 19:43 UTC: `073f346`, the first deployed build with `build_lab.py` (merged 2026-11-29, `d4eb9f9`) |
 | Front, Learn | The lab: 166 tasks in 50 lessons | Counted at build (`build_lab.lab_lessons`) |
-| Front, apps | The chess player: *In trials, since 2026-12-21* | The first record, `datasets/trials/chess-2026-12-21_130539.yaml` (on `chess/app`) |
-| Front, apps | **Confirmed 2026-12-22:** 13 of 35 moves done on the real arm, 2026-12-21 to 2026-12-22, median 89 s per move done | Counted from the 35 records on `chess/app` (13:05 on 12-21 to 11:49 on 12-22). The other 22 were stopped by the arm's own checks or by a person. Once the records are on main, `build_site.py` counts them at build time. |
+| Front, apps, guide | The chess player: *In trials, since 2026-12-21* | The first record, `datasets/trials/chess-2026-12-21_124907.yaml` |
+| Front, apps, guide | 13 of 41 moves done on the real arm, 2026-12-21 to 2026-12-22, median 89 s per move done | Counted at build from `datasets/trials/chess-*.yaml` (`chess_facts`): 12:49 on 12-21 to 11:49 on 12-22. The other 28 were stopped by the arm's own checks or by a person. A record with no outcome is a plan that moved nothing, not a try. The guide quotes the figures, and `test_company.py` fails when they are not what the records say. |
+| Front, apps, guide | Every move done so far is a single pawn move | Counted at build from the `plan` in the same records |
+| Apps | It has not played a full game | The same records: 13 moves done, 11 of them the same move, b7 to b5 |
 | All | Planned items and their dates | The user's decisions of 2026-12-22 (`company-three-businesses`); Season 2 from `course/seasons-plan.md` (2026-12-07) |
 | Front, proof | The real arm's dated lines | `ARM_STATUS` in `build_site.py`, as today |
+| Guide | A trained model (ACT) picked up a block in 0 of 6 runs | The dated line of 2026-12-13 in `ARM_STATUS`; the repository has no record file for it |
 | Footer, proof | Open source, Apache 2.0 | `LICENSE`; `REPO_URL` |
 | Solutions | The arm: about US$130–140 in parts | `course/course.yaml` |
 | Solutions | What it cannot do, and safety | `docs/for-small-businesses.md`, `docs/safety.md` |
@@ -267,8 +275,8 @@ software. No robot is listed until it runs here: there is no AR4.
   The chess figures are `chess_facts()`: counted from
   `datasets/trials/chess-*.yaml` when they are in the checkout, else
   `CHESS_CONFIRMED` (decision 9). The site image copies
-  `datasets/trials/` (`Dockerfile.site`), so once the chess records are
-  on main the deployed site counts them too.
+  `datasets/trials/` (`Dockerfile.site`), so the deployed site counts
+  them too.
 - **The shell.** The site's `shell.css` = the vendored tokens +
   `course/builder/shell.css` (header, footer, chips, every rule scoped),
   and the mark is `course/builder/mark.svg`. `PAGE` links it with a
@@ -281,7 +289,8 @@ software. No robot is listed until it runs here: there is no AR4.
 - **The link preview** keeps its h1; its second line is now "Courses,
   robot apps and solutions, on open robots."
 - **Checks.** `course/builder/test_company.py` (chips, offers, chess counts,
-  the shell's scoping, every token named is defined) and
+  the guide's chess figures and its place under Solutions, the shell's
+  scoping, every token named is defined) and
   `course/builder/test_topics.py` (the families, read from the vendored
   tokens), both in `make course-check`.
 - **Not done here:** the photo and the chess clip (only the user can
@@ -289,6 +298,24 @@ software. No robot is listed until it runs here: there is no AR4.
   3vnsystems-homepage sitemap, which lists only the course. The chess
   app took `shell.css` on 2026-12-23, with the fleet view and the robot
   dashboard (above).
+
+## Corrected (2026-12-23)
+
+Three things the new pages got wrong, put right before their first
+deploy:
+
+- **What the chess player does.** "Plays chess" said too much. It has
+  finished single pawn moves and no game, so the pages say it makes chess
+  moves, one at a time, and say what it has not done.
+- **Seven early records.** Seven from the chess player's first hour, 12:49
+  to 13:42 on 2026-12-21, had stayed in the folder the arm was run from.
+  Six are tries the arm's own checks refused, and one is a plan that moved
+  nothing. With them the count went from 13 of 35 to 13 of 41.
+- **The guide for businesses.** It said no success rate or time had been
+  measured, beside pages that showed both for chess. It now quotes them,
+  says they are for chess moves and not for a customer's part, and says
+  the 20-trial pick-and-place run is still to come. It also spoke for a
+  course. It speaks for the company now, under Solutions.
 
 ## Done means
 

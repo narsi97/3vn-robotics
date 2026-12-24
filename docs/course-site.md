@@ -113,7 +113,9 @@ read. The course lives in its own folder,
 `site/robotics-software-engineering/`, topic pages included, so a
 second course would be a second folder rather than a rewrite. The
 project's documentation sits at the top level beside the front page,
-as the reference both link into.
+as the reference both link into. One page there is not in the reference:
+the guide for businesses (`for-small-businesses.html`), which is read
+under Solutions.
 
 The course and its robot are data, in `course/course.yaml`: the course's
 id (its folder), title, tagline and summary, and a `robot:` block with
