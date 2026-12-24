@@ -157,8 +157,9 @@ At the site's reading width (880 px). On a phone everything stacks.
 
 ## Learn, `/robotics/learn/`
 
-Today's front page, moved as it is: the course card, "One course, grown
-in seasons" and "Built in the open". Its hero says what Learn is:
+Today's front page, moved as it is: the course card and "Built in the
+open". The course's seasons are a band inside its card, not a section of
+their own, because they are the course's (2026-12-23). Its hero says what Learn is:
 courses on open robots, starting in the browser. It also gains:
 
 - **Planned:** workshops (2026-12-22), beginner robots for children

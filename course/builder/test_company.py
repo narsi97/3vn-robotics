@@ -63,6 +63,37 @@ class Chips(unittest.TestCase):
             self.assertIn(f'{door}/index.html', bs.HEADS)
 
 
+class SeasonsInTheMap(unittest.TestCase):
+    """The course map's side of SEASONS: all of them, the stages in the first."""
+
+    VIEW = [{'id': 'environment', 'number': 1, 'title': 'Development environment',
+             'project': {'title': 'A project'},
+             'lessons': [{'id': 'one', 'title': 'Lesson one', 'position': 1}]}]
+
+    def folds(self):
+        html = bs.seasons_nav(self.VIEW, 'lesson-one.html')
+        return re.split(r'(?=<details class="season")', html)[1:]
+
+    def test_every_season_is_there_in_order(self):
+        folds = self.folds()
+        self.assertEqual(len(folds), len(bs.SEASONS))
+        for fold, (season, robot, *_) in zip(folds, bs.SEASONS):
+            self.assertIn(season, fold)
+            self.assertIn(bs.esc(robot), fold)
+
+    def test_the_stages_are_in_season_1_and_only_it_starts_open(self):
+        first, *later = self.folds()
+        self.assertTrue(first.startswith('<details class="season" open>'))
+        self.assertIn('href="lesson-one.html" aria-current="page"', first)
+        for fold in later:
+            self.assertTrue(fold.startswith('<details class="season">'))
+            self.assertNotIn('Development environment', fold)
+
+    def test_a_season_with_a_page_links_to_it_from_the_course_folder(self):
+        for fold, (_, _, _, _, page, _) in list(zip(self.folds(), bs.SEASONS))[1:]:
+            self.assertEqual(f'href="../{page}"' in fold, bool(page))
+
+
 class ChessFacts(unittest.TestCase):
     def record(self, folder, name, **fields):
         lines = [f'{key}: {value!r}' if isinstance(value, str) else f'{key}: {value}'
