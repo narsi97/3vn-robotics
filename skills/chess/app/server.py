@@ -58,6 +58,7 @@ DEFAULTS = {
     'level': 3,
     'kinds': ['p', 'k'],        # the pieces in the game: what the arm handles today
     'step': True,               # the mover asks before each phase of a move
+    'correct': False,           # down at each square it asks, and you may move the arm a few mm
     'look': True,               # it looks for the board before each move
     'wait': 'board',            # between moves the arm waits over the board | upright, clear of it
     'plan_only': False,         # plan and check the arm's moves, move nothing
@@ -171,7 +172,7 @@ class App:
 
     def set_settings(self, changes):
         allowed = {'camera', 'white_sits', 'shots', 'arm_side', 'opponent', 'level', 'kinds', 'step',
-                   'look', 'wait', 'plan_only'}
+                   'correct', 'look', 'wait', 'plan_only'}
         bad = set(changes) - allowed
         if bad:
             raise ValueError(f'unknown settings: {", ".join(sorted(bad))}')
@@ -632,6 +633,8 @@ class App:
             args += ['--done', ','.join(moved)]
         if not self.settings['step']:
             args.append('--no-step')
+        if self.settings['correct']:
+            args.append('--correct')
         if not self.settings['look']:
             args.append('--no-look')
         if self.settings['plan_only']:

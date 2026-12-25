@@ -122,6 +122,7 @@ components:
         - servo_ids      # the wire: encode, parse, Link, find_ports
         - keep_clear     # the keep-clear rules: what the arm must not touch
         - pick_place     # the Arm the skills drive: planning, the fold, the prompts
+        - by_hand        # small corrections by the person at the arm, for a skill to learn from
         - fake_arm       # the real SO-101's bus, simulated
       test_modules:
         - test_pick_place   # the simulated servo bus every arm test runs on

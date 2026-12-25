@@ -2771,6 +2771,62 @@ class Gripping(OnTheBoard):
         self.assertLess(np.linalg.norm((self.pawns.men[0]['middle'] - self.middle_of('e4'))[:2]) * 1000, 4.0)
         self.assertWaiting()
 
+    def by_hand(self, *steps):
+        """Answers at the arm: each of `steps` the first time it asks down at the pick, then the place."""
+        left = [list(s) for s in steps]
+
+        def reply(_prompt):
+            if left and left[0]:
+                return left[0].pop(0)
+            if left:
+                left.pop(0)
+            return ''
+        self.rig.answers.append(('[by hand:', reply))
+
+    def landed(self, square):
+        man = next(m for m in self.pawns.men if not m['held'])
+        off = (man['middle'] - self.middle_of(square))[:2] * 1000
+        return float(off @ self.truth.file_axis[:2]), float(off @ self.truth.rank_axis[:2])
+
+    def test_a_piece_moved_by_hand_lands_there_and_the_next_ones_near_are_aimed_there(self):
+        self.pawns = Pawns(self, e2=(0.0, 0.0))
+        self.by_hand([], ['h 2', 'h 2'])
+        trial = self.move('e2e4', self.FEN, correct=True)
+        self.assertEqual(trial['outcome'], 'done')
+        kept = trial['steps'][0]['by_hand']
+        self.assertEqual((kept['pick']['moves'], kept['place']['moves']), ([], [['h', 2.0], ['h', 2.0]]))
+        self.assertAlmostEqual(self.landed('e4')[0], 4.0, delta=1.5)
+        (sample,) = [s for s in cm.aim_samples() if s['by_hand']]
+        self.assertEqual(sample['which'], 'place')
+        # Not asked now: it goes most of the way there by itself, the camera's look down not undoing it.
+        self.rig.answers.pop()
+        after = self.move('e4e5', '8/8/8/8/4P3/8/8/8 w - - 0 1')
+        self.assertEqual(after['outcome'], 'done')
+        self.assertNotIn('by_hand', after['steps'][0])
+        self.assertGreater(self.landed('e5')[0], 1.8)
+        self.assertLess(abs(self.landed('e5')[1]), 2.0)
+
+    def test_a_grip_moved_by_hand_is_learned_too_and_a_move_into_the_board_refused(self):
+        self.pawns = Pawns(self, e2=(0.0, 0.0))
+        self.by_hand(['down 5', 'down 5', 'up 5', '8 1.5'])
+        trial = self.move('e2e4', self.FEN, correct=True)
+        self.assertEqual(trial['outcome'], 'done')
+        kept = trial['steps'][0]['by_hand']['pick']
+        self.assertTrue(any('not moved 5 mm down' in s for s in self.rig.said))
+        self.assertEqual((kept['moves'], kept['held']), ([['down', 5.0], ['up', 5.0], ['8', 1.5]], True))
+        toward_8 = float(np.array(kept['moved_mm'])[:2] @ self.truth.rank_axis[:2])
+        self.assertAlmostEqual(toward_8, 1.5, delta=1.0)
+        (sample,) = [s for s in cm.aim_samples() if s['by_hand']]
+        self.assertEqual(sample['which'], 'pick')
+        guess = cm.Aim([sample]).guess('pick', sample['at'])
+        self.assertGreater(guess['down_share'], 0.7, 'one put right by hand is most of the way')
+
+    def test_stop_at_a_correction_stops_the_move_holding_the_arm(self):
+        self.pawns = Pawns(self, e2=(0.0, 0.0))
+        self.by_hand(['stop'])
+        trial = self.move('e2e4', self.FEN, code=1, correct=True)
+        self.assertEqual(trial['outcome'], 'stopped by the person at the arm')
+
     def off_lower_down(self, x, y):
         """The arm off by x, y mm only from the hover down: what the look over the pawn does not see."""
         arm, top = self.rig.arm, self.measured.centre[2]

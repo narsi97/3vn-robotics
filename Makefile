@@ -622,6 +622,7 @@ arm-test: camera-host
 	$(HOST_PY) -I arm/test_find_zero.py
 	$(HOST_PY) -I arm/test_serial_relay.py
 	$(HOST_PY) -I arm/test_fake_arm.py
+	$(HOST_PY) -I arm/test_by_hand.py
 
 # The scripted chess mover (skills/chess/chess_mover.py): the real SO-101 moves
 # one piece on the wooden board, from the board's geometry, no trained model.

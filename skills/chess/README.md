@@ -38,6 +38,23 @@ on with the first piece that is not where it goes yet. When a run has not
 stopped after 3 seconds the page says so, and what to do: switch the arm's
 power off, or answer the question the run still waits at.
 
+## Correcting the arm by hand
+
+With **Let me correct the arm** on (Play, Game settings; `--correct` in the
+Terminal), the arm stops down at the piece before the jaw closes, and at the
+square before it opens. The page then has a button for each way to move it,
+0.5 to 5 mm a press and 15 mm in all. Each press is planned and checked like
+the camera's own corrections, and refused if it would touch the board or
+another piece.
+
+The move's trial keeps what was done (`by_hand`). If the grip then held, or
+the piece was let go, the next moves near there are aimed by it (`Aim`): one
+correction by hand counts as `HAND_WEIGHT` looks of the camera. Moves up and
+down are kept, and not learned from. Captured pieces put down beside the
+board are not asked about.
+
+The asking and the limits are the arm's own (`arm/by_hand.py`), for any skill.
+
 ## Interface
 
 Nothing here is imported by another component. What it offers is the make
