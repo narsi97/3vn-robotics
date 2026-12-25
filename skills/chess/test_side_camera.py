@@ -660,6 +660,7 @@ class MoverWatch(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     move = property(lambda self: self.tc.LookFirst.move.__get__(self))
+    WAIT = property(lambda self: self.tc.LookFirst.WAIT)
 
     def test_the_move_measures_where_its_pawn_landed(self):
         board = self.truth

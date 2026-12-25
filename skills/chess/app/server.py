@@ -38,6 +38,7 @@ CHESS = HERE.parent          # skills/chess: the mover
 ROOT = HERE.parents[2]
 sys.path[:0] = [str(HERE), str(CHESS), str(ROOT / 'arm'), str(ROOT / 'vision')]
 import camera as cam  # noqa: E402
+import chess_board as cb  # noqa: E402
 import engine  # noqa: E402
 import game as chess  # noqa: E402
 import jobs  # noqa: E402
@@ -63,11 +64,14 @@ DEFAULTS = {
 }
 
 
-#: What the mover says when it leaves the arm holding itself over the board, and when it could not
-#: make the move asked for and makes one of the others given (--instead).
+#: What the mover says when it leaves the arm holding itself over the board, or upright, and when it
+#: could not make the move asked for and makes one of the others given (--instead).
 WAITS_OVER = 'The arm waits over the board, holding itself'
+WAITS_UPRIGHT = 'The arm holds itself at the upright rest'
 INSTEAD = re.compile(r'^\s*INSTEAD of (\w+): (\w+)$')
 
+#: Where a captured piece goes, as the page and the trials say it.
+OFF = 'off the board'
 #: The picture of a look that did not find the board, as the mover's outcome names it.
 UNSEEN = re.compile(r'the board was not found from the look.*\(the picture: ([^)]+)\)', re.S)
 
@@ -112,6 +116,7 @@ class App:
             self.game = chess.Game.from_record(saved['game']) if saved.get('game') else self.new_game_obj()
         except (ValueError, KeyError):
             self.game = self.new_game_obj()
+        self._made_from_trials()
         self.preview = cam.Preview(opener or self._default_opener())
         self.opponent, self.opponent_note = self._make_opponent()
         self._names = None
@@ -285,6 +290,8 @@ class App:
             arm = 'held upright'
         if any(WAITS_OVER in line for line in out):
             arm = 'waiting over the board'
+        elif any(WAITS_UPRIGHT in line for line in out):
+            arm = 'held upright'
         if job.name in ('board', 'look') and arm is None and 'torque is on' not in text:
             arm = 'limp'
         with self.lock:
@@ -314,7 +321,8 @@ class App:
             return self.start('reach', ['reach', *pieces], 'Working out the reach map', on_end=self._reach_ended)
         if kind == 'first_look':
             self._need_board()
-            args = [*pieces, '--fen', self.game.position.placement(), *self._camera_arg()]
+            args = [*pieces, '--fen', self.game.position.placement(), *self._camera_arg(),
+                    '--wait', self.settings['wait']]
             return self.start('first_look', args, 'The arm\'s first look', first_look=True)
         if kind == 'rest':
             return self.start('rest', ['rest'], 'Letting the arm down')
@@ -438,9 +446,86 @@ class App:
         """The arm went limp with a piece in its jaw: it let go into your hand."""
         self.held = None
         if self.pending and self.pending.get('uci') == held['move']:
-            self.pending['note'] = (f'The arm let go of the {held["piece"]} from {held["from"]} into your hand. '
-                                    f'Put it on {held["to"]} and press "I made it by hand", or back on '
-                                    f'{held["from"]} and press Try again.')
+            more = [s for s in self.steps() if not s['done'] and s['from'] != held['from']]
+            where = 'beside the board' if held['to'] == OFF else f'on {held["to"]}'
+            self.pending['note'] = (
+                f'The arm let go of the {held["piece"]} from {held["from"]} into your hand. '
+                + (f'Put it {where}, press "It is done" beside it, then Try again: the arm goes on with the '
+                   f'{more[0]["piece"]} on {more[0]["from"]}. ' if more else
+                   f'Put it {where} and press "I made it by hand". ')
+                + f'Or put it back on {held["from"]} and press Try again.')
+
+    # -- a move of more than one piece, stopped part way
+    def _made_from_trials(self):
+        """
+        As the app starts: what tries of the pending move did that it has not kept, closed before they ended
+        or saved before it kept this at all. The page then says so, in case you put the piece back since.
+        """
+        pending = self.pending or {}
+        if not pending.get('uci'):
+            return
+        since = pending.get('tried') or f'chess-{str(pending.get("at")).replace("T", "_").replace(":", "")}.yaml'
+        made, tried = list(pending.get('done') or []), None
+        for path in sorted(p for p in self.paths.trials.glob('chess-*.yaml') if p.name > since):
+            trial = sf.read_yaml(path) or {}
+            pending['tried'] = path.name
+            if (trial.get('move'), trial.get('position_before')) == (pending['uci'], self.game.position.placement()):
+                new = [a for a in made_steps(trial) if a not in made]
+                made, tried = made + new, trial if new else tried
+        if tried is None:
+            return
+        steps = self.steps()
+        last = [s for s in steps if s['from'] in made][-1:]
+        if not last:
+            return
+        s, at = last[0], str(tried.get('started'))[11:16]
+        where = OFF if s['to'] == OFF else f'on {s["to"]}'
+        if all(s['from'] in made for s in steps):
+            pending['note'] = (f'The arm put the {s["piece"]} from {s["from"]} {where} at {at}, before the app was '
+                               'closed. If it is still there, press "I made it by hand".')
+        else:
+            pending['done'] = made
+            pending['note'] = (f'The arm put the {s["piece"]} from {s["from"]} {where} at {at}, and stopped after it. '
+                               f'If you put it back on {s["from"]} since, press "I put it back".')
+
+    def steps(self):
+        """The pieces the arm moves for its pending move, in order: 'done' the ones moved already, by it or by you."""
+        pending = self.pending or {}
+        if not pending.get('uci'):
+            return []
+        try:
+            moves, _ = cb.steps(cb.parse_fen(self.game.position.fen()), pending['uci'])
+        except ValueError:
+            return []
+        return [{'piece': cb.NAMES[letter.lower()], 'from': a, 'to': OFF if b == cb.CAPTURED else b,
+                 'done': a in (pending.get('done') or [])} for a, b, letter in moves]
+
+    def mark_step(self, square, done):
+        """You say that the piece from `square` is moved already, or that you put it back there."""
+        with self.lock:
+            if self.runner.busy():
+                raise ValueError('The arm is busy: wait for it.')
+            steps = self.steps()
+            if not any(s['from'] == square for s in steps):
+                raise ValueError(f'The arm\'s move moves no piece from {square}.')
+            if done and all(s['done'] or s['from'] == square for s in steps):
+                raise ValueError('That is the whole move: press "I made it by hand".')
+            self._refuse_while_held('let it go first')
+            moved = [s['from'] for s in steps if (done if s['from'] == square else s['done'])]
+            self.pending.pop('done', None)
+            self.pending.pop('note', None)
+            if moved:
+                self.pending['done'] = moved
+            self.save()
+        return self.game_state()
+
+    def _refuse_half_made(self, doing):
+        made = [s for s in self.steps() if s['done']]
+        if made:
+            s = made[0]
+            raise ValueError(f'The arm\'s move {self.pending["san"]} is half made: the {s["piece"]} from {s["from"]} '
+                             f'is {OFF if s["to"] == OFF else "on " + s["to"]}. {doing} Finish it first (Try again, '
+                             f'or by hand), or put the {s["piece"]} back on {s["from"]} and press "I put it back".')
 
     def _refuse_while_held(self, doing):
         if self.held:
@@ -535,13 +620,16 @@ class App:
             self.pending.pop('note', None)
             move = self.pending['uci']
             fen = self.game.position.fen()
-            instead = []
-            if self.pending.get('how') != 'chosen by you':        # yours is yours: no other in its place
+            moved, instead = self.pending.get('done') or [], []
+            if self.pending.get('how') != 'chosen by you' and not moved:
+                # Yours is yours, and one half made is finished: no other in its place.
                 instead = self.opponent.next_best(fen, self.arm_moves()[0], move)
         args = ['move', move, '--fen', fen, '--pieces', str(self.paths.pieces), *self._camera_arg(),
                 '--wait', self.settings['wait']]
         if instead:
             args += ['--instead', ','.join(instead)]
+        if moved:
+            args += ['--done', ','.join(moved)]
         if not self.settings['step']:
             args.append('--no-step')
         if not self.settings['look']:
@@ -587,7 +675,21 @@ class App:
             if trial and trial[1].get('board_seen'):
                 seen = trial[1]['board_seen']
                 result['look'] = dict(seen, url=self.paths.url(seen.get('picture')))
-            if outcome == 'done' and self.game.position.fen() == fen:
+            pending = self.pending if (self.pending or {}).get('uci') == move else {}
+            if trial:
+                pending['tried'] = trial[0].name
+                pending.pop('stopped_at', None)
+                made = made_steps(trial[1])
+                if made:
+                    pending['done'] = made
+                at = (trial[1].get('steps') or [{}])[-1]
+                if at.get('stage') and not at.get('placed'):
+                    pending['stopped_at'] = {'from': at.get('from'), 'stage': at['stage'],
+                                             'tries': 1 + len(at.get('again') or [])}
+            whole = bool(pending) and bool(self.steps()) and all(s['done'] for s in self.steps())
+            if whole and outcome != 'done':         # every piece moved, and stopped on the way back up
+                result['after'] = sf.plain_outcome(outcome)
+            if (outcome == 'done' or whole) and self.game.position.fen() == fen:
                 entry = self.game.push(move, 'arm', trial=result['trial'], cycle_s=result['cycle_s'])
                 result['san'] = entry['san']
                 if len(move) == 5:
@@ -624,8 +726,14 @@ class App:
                 raise ValueError('It is not the arm\'s move.')
             if move not in self.game.position.legal_moves():
                 raise ValueError(f'{move or "no move"} is not a legal move here.')
+            kept = {}
+            if move == (self.pending or {}).get('uci'):      # what is made of it already stays made
+                kept = {k: self.pending[k] for k in ('done', 'stopped_at', 'tried') if k in self.pending}
+            else:
+                self._refuse_half_made('Another move cannot be made in its place.')
             _, cannot = self.arm_moves()
-            self.pending = {'uci': move, 'san': self.game.position.san(move), 'how': 'chosen by you', 'at': now()}
+            self.pending = {'uci': move, 'san': self.game.position.san(move), 'how': 'chosen by you', 'at': now(),
+                            **kept}
             if move in cannot:
                 self.pending['cannot'] = cannot[move]
             self.last = None
@@ -643,6 +751,8 @@ class App:
             move = (move or (self.pending or {}).get('uci') or '').strip().lower()
             if move not in self.game.position.legal_moves():
                 raise ValueError(f'{move or "no move"} is not a legal move here.')
+            if move != (self.pending or {}).get('uci'):
+                self._refuse_half_made('Another move cannot be made in its place.')
             self.game.push(move, 'hand (for the arm)')
             self.pending = None
             self.last = None
@@ -656,6 +766,7 @@ class App:
             if not self.game.moves:
                 raise ValueError('No move to take back.')
             self._refuse_while_held('taking moves back would leave it there')
+            self._refuse_half_made('Taking moves back would leave the pieces so.')
             taken = [self.game.undo()]
             if taken[0]['by'] != 'you' and self.game.moves and self.game.moves[-1]['by'] == 'you':
                 taken.append(self.game.undo())
@@ -736,6 +847,7 @@ class App:
                 'status': {'result': status[0], 'why': status[1]} if status else None,
                 'moves': g.moves, 'last_move': last, 'start': g.start, 'kinds': self.settings['kinds'],
                 'needs': needs, 'refused': [] if needs else reach['refused'], 'pending': self.pending,
+                'steps': self.steps(),
                 'arm_can': len(arm_ok), 'arm_cannot': len(arm_not), 'white_sits': self.white_sits(),
                 'opponent': self.opponent.describe(), 'opponent_note': self.opponent_note,
                 'arm_last': self.arm_last(), 'stockfish': isinstance(self.opponent, engine.StockfishOpponent),
@@ -899,6 +1011,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             '/api/game/arm/set': lambda: app.set_arm_move(body.get('move')),
             '/api/game/undo': app.undo,
             '/api/game/held/clear': app.held_clear,
+            '/api/game/arm/step': lambda: app.mark_step(str(body.get('square', '')), bool(body.get('done'))),
             '/api/game/landing': lambda: (app.measure_landing(body.get('square')), app.state())[1],
         }
         route = routes.get(url.path)
@@ -911,11 +1024,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def held_in_jaw(trial):
-    """{'piece', 'from', 'to'}: a piece the move gripped (its jaw closed on it) and did not put down."""
+    """{'piece', 'from', 'to'}: a piece the move gripped (its jaw closed on it) and did not put down or lose."""
     for step in trial.get('steps') or []:
-        if step.get('jaw_hold') and not step.get('placed'):
+        last = (step.get('again') or [step])[-1]        # its last time down at the piece
+        if last.get('jaw_hold') and not (last.get('slipped') or step.get('dropped') or step.get('placed')):
             return {'piece': step.get('piece') or 'piece', 'from': step.get('from'), 'to': step.get('to')}
     return None
+
+
+def made_steps(trial):
+    """The squares whose pieces a stopped move, and the tries before that it went on from, moved already."""
+    made = list(trial.get('done_before') or [])
+    return made + [s['from'] for s in trial.get('steps') or [] if s.get('placed') and s.get('from') not in made]
 
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):

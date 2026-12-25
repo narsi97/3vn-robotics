@@ -144,7 +144,8 @@ class Job:
         self.proc = subprocess.Popen([sys.executable, '-I', '-S', '-c', HEAR_STOP, *self.argv], cwd=self.cwd,
                                      env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, bufsize=0)
-        threading.Thread(target=self._read, name=f'job-{self.name}', daemon=True).start()
+        self.reader = threading.Thread(target=self._read, name=f'job-{self.name}', daemon=True)
+        self.reader.start()
         return self
 
     def _read(self):
@@ -267,7 +268,13 @@ class Job:
 
     @property
     def running(self):
-        return self.proc is not None and self.proc.poll() is None and not self.done.is_set()
+        """Until the app has noted what came of it (on_end), not only until the program is gone."""
+        return self.proc is not None and not self.done.is_set()
+
+    @property
+    def ending(self):
+        """Asked from one of its own on_end: the program is gone, and the run that follows it may start."""
+        return self.proc is not None and self.proc.poll() is not None and threading.current_thread() is self.reader
 
     def log_lines(self, limit=400):
         """What the mover wrote to session.log since this run began (another program's lines too)."""
@@ -311,7 +318,7 @@ class Runner:
 
     def start(self, job):
         with self.lock:
-            if self.busy():
+            if self.busy() and not self.job.ending:
                 raise RuntimeError(f'{self.job.title} is still running: wait for it, or press Stop')
             for hook in self.before_start:
                 hook(job)

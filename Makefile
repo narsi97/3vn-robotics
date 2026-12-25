@@ -637,6 +637,8 @@ arm-test: camera-host
 #   make chess-move MOVE=e2e4        the arm makes the move (FEN=... for the position); it
 #                                    looks for the board first, in case it was moved
 #   make chess-move MOVE=e2e4 ARGS=--plan-only   plan and check, nothing moves
+#   make chess-move MOVE=e5f4 ARGS='--done f4'   a capture that stopped part way, gone on with: the
+#                                    pawn from f4 is off the board already (FEN= as before the move)
 #                                    Each extra goes off on its own, and the move goes on without
 #                                    it (no laptop camera, no wrist camera): ARGS='--no-side-camera'
 #                                    (no laptop camera pictures or landing), --no-landings (the aim

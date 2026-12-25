@@ -90,8 +90,15 @@ def to_pixels(points, camera_in_base, k, d):
     into = np.linalg.inv(camera_in_base)
     pc = np.asarray(points, float).reshape(-1, 3) @ into[:3, :3].T + into[:3, 3]
     front = pc[:, 2] > 0.02
-    px, _ = cv2.projectPoints(pc, np.zeros(3), np.zeros(3), k, d)
-    return px.reshape(-1, 2), front
+    # cv2.projectPoints, but the derivatives it always works out too: five times as fast, a fifth of
+    # the memory, the same pixels (to 1e-12). A look for the board asks for hundreds of thousands.
+    k1, k2, p1, p2, k3, k4, k5, k6 = np.r_[np.ravel(d), np.zeros(8 - np.size(d))]
+    z = np.where(pc[:, 2] != 0, pc[:, 2], 1.0)
+    x, y = pc[:, 0] / z, pc[:, 1] / z
+    rr, xy = x * x + y * y, 2 * x * y
+    out = (1 + rr * (k1 + rr * (k2 + rr * k3))) / (1 + rr * (k4 + rr * (k5 + rr * k6)))
+    return np.c_[k[0, 0] * (x * out + p1 * xy + p2 * (rr + 2 * x * x)) + k[0, 2],
+                 k[1, 1] * (y * out + p1 * (rr + 2 * y * y) + p2 * xy) + k[1, 2]], front
 
 
 def on_table(px, camera_in_base, k, d, height):
@@ -240,7 +247,9 @@ def _best(grey, board, trials, camera_in_base, k, d, offsets=None, shape=None, r
     if np.all(np.isnan(score)):
         raise NotFound('the board is not in the picture')
     top = float(np.nanmax(score))
-    good = np.nan_to_num(score, nan=-1e9) >= PLATEAU * top
+    # As good as the best also where no board tried fits at all, its best contrast under nothing: a close
+    # look whose few squares are hidden behind the piece in the jaw.
+    good = np.nan_to_num(score, nan=-1e9) >= top - (1 - PLATEAU) * abs(top)
     if shape is not None:
         grid, left, tops = good.reshape(shape), good.reshape(shape).copy(), []
         while left.any():
@@ -667,58 +676,364 @@ def _result(board, dx, dy, turn, rms, contrast, found, keep, camera_in_base, k, 
             'offsets': offsets}
 
 
-#: A round piece top (a pawn's head) looked for this far from where it would be, standing mid-square:
-#: past the arm's own aim (7-11 mm, 2026-12-21) and a piece set down a little off, short of the
-#: next square's (25.4 mm away).
+# ------------------------------------------------------------ a piece, by its own outline
+
+#: A piece with a ball on top (a pawn) looked for this far from where it would be, standing
+#: mid-square: past the arm's own aim (7-11 mm, 2026-12-21) and a piece set down a little off,
+#: short of the next square's (25.4 mm away).
 HEAD_SEARCH = 0.016
-HEAD_SIZES = (0.7, 1.35)    # the circle's radius, of the head's own, as the camera would see it
-HEAD_CIRCLE = 0.8           # how round (HoughCircles' HOUGH_GRADIENT_ALT param2)
+#: The camera also puts the board a few mm higher or lower than it is (the arm's joints): tried.
+PIECE_HEIGHTS = (-0.003, 0.001, 0.005)
+PIECE_STEP = 0.0016         # m between the places tried first
+PIECE_FOOT_UP = 0.0015      # m: the foot's rim, up from the board
+PIECE_NEAR = 0.042          # m: the squares this near say how light and how red the board is here
+#: The cues a pawn is judged by (_Pawns.cues), weighed: the ball's rim on edges in brightness,
+#: in redness; the foot's far half the same; the wood between them; the foot's wood, the ball's,
+#: over what is just past them; and how near mid-square it is; then what they must come to.
+PAWN_WEIGHTS = (7.54, 2.93, 5.15, 2.12, 0.94, 1.63, 0.83, 3.48)
+PAWN_BIAS = -12.19
+EDGE_FULL = 2.5             # an edge this many times what is usual round it counts in full
+#: Sure of a pawn at PAWN_SURE, of 1. Less so (a dark one on a dark square, in the gripper's shadow; or
+#: nothing there), it is looked for in a second way, by its whole outline (_by_outline), and both must
+#: put it in the same place. In the saved pictures of 2026-12-21 to 12-23 that finds all 50 pawns being
+#: picked, and takes 2 of 233 empty squares for a pawn; the first way alone, 49 and 22.
+PAWN_SURE = 0.6
+PAWN_AGREE = 0.003          # m
+#: A pawn's outline by its sizes: (height, a share of the foot's then of the whole; radius, a share of the
+#: foot's or the ball's): its foot, the waist, the collar. By the user's set. The ball is over them.
+PAWN_FOOT = ((0.0, 1.0), (0.2, 1.0), (0.4, 0.987), (0.6, 0.88), (0.8, 0.69), (1.0, 0.52))
+PAWN_COLLAR = ((0.5, 0.98), (0.56, 0.86))
+OUTLINE_EDGE_PX = 3.0       # the shades compared this far inside and outside the outline
+OUTLINE_EDGE = 0.22         # a difference this big, of the light there, is an edge all right
+OUTLINE_BALL = 1.6          # the ball's part of the outline, against the rest: it stands clearest
+OUTLINE_MIN = 0.78          # the share of the outline that must be on edges
 
 
-def find_head(image, centre, radius, camera_in_base, k, d, search=HEAD_SEARCH):
+def _edge_maps(image, red):
+    """Each pixel's gradient, over what is usual round it: of the brightness, of how red it is."""
+    grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    out = []
+    for m, blur, floor in ((grey, 1.3, 1.0), (red, 1.0, 0.004)):
+        m = cv2.GaussianBlur(m.astype(np.float32), (0, 0), blur)
+        gx, gy = cv2.Sobel(m, cv2.CV_32F, 1, 0, ksize=3) / 8, cv2.Sobel(m, cv2.CV_32F, 0, 1, ksize=3) / 8
+        usual = cv2.GaussianBlur(np.hypot(gx, gy), (0, 0), 18) + floor
+        out.append(np.dstack([gx / usual, gy / usual]))
+    return out
+
+
+def _wood(image, near, dark):
     """
-    A piece's round top, a ball of `radius` m, where `centre` (base frame) would be if the piece
-    stood mid-square. Returns {'centre': its centre (base frame, on the level of `centre`),
-    'circle': (x, y, r) pixels, 'off_mm': how far from `centre`} or raises NotFound.
-
-    In the picture the round outlines near there (the head, the collar under it, nearer the
-    board, smaller): the one whose size is nearest the head's, as far from the camera as
-    `centre` is, and whose middle, taken back to that level, is within `search`. A circle's
-    middle is a ball's to well under a millimetre this close.
+    How well each pixel goes with a piece, 0 to 1, and how red it is, 0 (the squares) to 1 (the
+    pieces' varnish). Judged by the pixels `near` (the board's squares close by, the fingers left
+    out). A dark piece is told by not being light wood, more so if red; a light one, as dark in
+    the gripper's shadow as the dark squares (2026-12-23), by being red.
     """
-    grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    centre = np.asarray(centre, float)
-    near = float(np.linalg.norm(centre - camera_in_base[:3, 3]))
-    r_px = k[0, 0] * radius / near
-    turns = np.linspace(0, 2 * math.pi, 12, endpoint=False)
-    ring = centre + search * np.c_[np.cos(turns), np.sin(turns), np.zeros(12)]
-    px, front = to_pixels(np.vstack([centre, ring]), camera_in_base, k, d)
+    grey = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image, (0, 0), 2.0)
+    v = grey[near]
+    split, _ = cv2.threshold(v.reshape(-1, 1).copy(), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    low = float(np.median(v[v <= split]))
+    high = float(np.median(v[v > split])) if np.any(v > split) else low
+    light = (grey.astype(np.float32) - low) / max(high - low, 10.0)      # 0 the dark squares, 1 the light
+    red = np.zeros(grey.shape, np.float32)
+    if image.ndim == 3:
+        soft = cv2.GaussianBlur(cv2.medianBlur(image, 5), (0, 0), 2.0).astype(np.float32) + 4.0
+        red = np.log(soft[..., 2] / soft[..., 0])
+        usual, most = np.percentile(red[near], (55, 97))
+        red = np.clip((red - usual) / max(most - usual, 0.08), 0.0, 1.0).astype(np.float32)
+    if dark:
+        return (1.0 - np.clip((light - 0.25) / 0.5, 0, 1)) * (0.55 + 0.45 * red), red
+    return (1.0 - np.clip((light - 0.6) / 0.5, 0, 1)) * (0.1 + 0.9 * np.clip(1.3 * red, 0, 1)), red
+
+
+def _ball_rim(centres, radius, eye, n):
+    """The rims of balls as seen from `eye`: (balls, n, 3)."""
+    to = centres - eye
+    far = np.linalg.norm(to, axis=1, keepdims=True)
+    to = to / far
+    a = np.cross(to, [0.0, 0.0, 1.0])
+    a /= np.linalg.norm(a, axis=1, keepdims=True)
+    b = np.cross(to, a)
+    t = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    rim = radius * np.sqrt(1.0 - (radius / far) ** 2)
+    return ((centres - to * radius ** 2 / far)[:, None]
+            + rim[:, None] * (np.cos(t)[None, :, None] * a[:, None] + np.sin(t)[None, :, None] * b[:, None]))
+
+
+class _Pawns:
+    """How well a pawn standing at each of many places fits a picture."""
+
+    def __init__(self, image, near, keep, dark, foot, ball, ball_up, camera_in_base, k, d):
+        self.wood, red = _wood(image, near, dark)
+        self.edges = _edge_maps(image, red)
+        self.keep, self.foot, self.ball, self.ball_up = keep, foot, ball, ball_up
+        self.pose, self.k, self.d = camera_in_base, k, d
+
+    def pixels(self, points):
+        px, _ = to_pixels(points.reshape(-1, 3), self.pose, self.k, self.d)
+        return px.reshape(*points.shape[:-1], 2)
+
+    def _at(self, px):
+        h, w = self.keep.shape
+        u, v = np.round(px[..., 0]).astype(int), np.round(px[..., 1]).astype(int)
+        inside = (u > 1) & (u < w - 2) & (v > 1) & (v < h - 2)
+        u, v = np.clip(u, 0, w - 1), np.clip(v, 0, h - 1)
+        return u, v, inside & self.keep[v, u]
+
+    def along(self, px, part):
+        """
+        The edges along outlines (N, n, 2), `part` of each, in brightness and in redness: 0 to 1
+        each; what is hidden is none.
+        """
+        tangent = np.roll(px, -1, 1) - np.roll(px, 1, 1)
+        normal = np.stack([tangent[..., 1], -tangent[..., 0]], -1)
+        normal /= np.linalg.norm(normal, axis=-1, keepdims=True) + 1e-9
+        u, v, seen = self._at(px)
+        seen &= part
+        count = np.maximum(part.sum(1), 1)
+        return [np.where(seen, np.minimum(np.abs((m[v, u] * normal).sum(-1)), EDGE_FULL), 0).sum(1)
+                / (EDGE_FULL * count) for m in self.edges]
+
+    def inside(self, px, part):
+        """The mean of how well the pixels there go with the piece, over those seen."""
+        u, v, seen = self._at(px)
+        seen &= part
+        return np.where(seen, self.wood[v, u], 0).sum(1) / np.maximum(seen.sum(1), 1)
+
+    def cues(self, feet, n=40):
+        """
+        For a pawn whose foot's middle is at each of `feet` (N, 3): the cues it is judged by
+        (N, 7), its ball's rim (N, n, 2 pixels), and which way each point of the rim looks (1
+        away from the foot, -1 toward it).
+        """
+        t = np.linspace(0, 2 * math.pi, n, endpoint=False)
+        unit = np.stack([np.cos(t), np.sin(t), 0 * t], -1)[None]
+        up = np.array([0.0, 0.0, 1.0])
+        rim = self.pixels(feet[:, None] + unit * self.foot + up * PIECE_FOOT_UP)
+        middle = rim.mean(1, keepdims=True)
+        lean = self.pixels((feet + up * (self.ball_up + self.ball))[:, None]) - middle
+        lean /= np.linalg.norm(lean, axis=-1, keepdims=True) + 1e-9
+
+        def toward(px, around):
+            out = px - around
+            return (out / (np.linalg.norm(out, axis=-1, keepdims=True) + 1e-9) * lean).sum(-1)
+        far = toward(rim, middle) < 0.1              # the foot's far half: the pawn leans over the rest
+        foot = self.along(rim, far)
+        foot_wood = self.inside(self.pixels(feet[:, None] + unit * self.foot * 0.72 + up * PIECE_FOOT_UP), far)
+        foot_past = self.inside(self.pixels(feet[:, None] + unit * self.foot * 1.32), far)
+        tops = feet + up * self.ball_up
+        ball = self.pixels(_ball_rim(tops, self.ball, self.pose[:3, 3], n))
+        centre = ball.mean(1, keepdims=True)
+        way = toward(ball, centre)
+        round_ = way > -0.35                         # the ball but for where its neck is
+        head = self.along(ball, round_)
+        all_ = np.ones(way.shape, bool)
+        head_wood = self.inside(centre + (ball - centre) * 0.6, all_)
+        head_past = self.inside(centre + (ball - centre) * 1.4, way > 0.3)
+        body = []
+        for z in np.linspace(0.004, self.ball_up, 7):
+            m = feet + up * z
+            side = np.cross(m - self.pose[:3, 3], up)
+            side *= 0.5 * self.ball / np.linalg.norm(side, axis=1, keepdims=True)
+            px = self.pixels(np.stack([m - side, m, m + side], 1))
+            u, v, seen = self._at(px)
+            body.append(np.where(seen, self.wood[v, u], 0).mean(1))
+        body = np.mean(body, axis=0)
+        return np.stack([*head, *foot, body, foot_wood - foot_past, head_wood - head_past], 1), ball, way
+
+    def score(self, feet, off, n=40):
+        """
+        How much like a pawn it looks at each of `feet`, 0 to 1, each `off` (0 mid-square, 1 as
+        far as is looked) from where it should be; its ball's rim; and way (cues).
+        """
+        cues, ball, way = self.cues(feet, n)
+        told = np.c_[cues, 1.0 - off ** 2] @ PAWN_WEIGHTS + PAWN_BIAS
+        return 1.0 / (1.0 + np.exp(-told)), ball, way
+
+    def round_top(self, ball, way):
+        """A ball's rim moved a few pixels, and a little larger or smaller, to fit its edges best: (x, y, r)."""
+        centre = ball.mean(0)
+        spokes = ball - centre
+        shifts = np.arange(-6.0, 6.1, 1.0)
+        best = (-1.0, centre, 1.0)
+        for step in (1.0, 0.25):
+            around, about = best[1], best[2]
+            g = np.array(np.meshgrid(shifts * step, shifts * step, (0.92, 0.96, 1.0, 1.04, 1.08) if step == 1.0
+                                     else (about - 0.02, about, about + 0.02), indexing='ij')).reshape(3, -1).T
+            px = around + g[:, None, :2] + spokes[None] * g[:, None, 2:]
+            grey, red = self.along(px, np.repeat((way > -0.35)[None], len(g), 0))
+            fit = 0.7 * grey + 0.3 * red
+            if step == 1.0:      # as good an edge a little further off is the collar's, not the ball's
+                fit = fit * (1.0 - 0.012 * np.hypot(g[:, 0], g[:, 1]))
+            n = int(np.argmax(fit))
+            best = (float(fit[n]), around + g[n, :2], float(g[n, 2]))
+        r = float(np.mean(np.linalg.norm(spokes, axis=1))) * best[2]
+        return float(best[1][0]), float(best[1][1]), r
+
+
+def pawn_outline(foot, sizes, camera_in_base, k, d):
+    """
+    A pawn standing at `foot` (base frame) as the camera sees its outline: (points on it, each on the
+    level of the part it belongs to, base frame; the way out of it there, pixels; whether it is the ball's).
+    """
+    base, base_h = sizes['base_mm'] / 2000, sizes['base_height_mm'] / 1000
+    ball, height = sizes['body_mm'] / 2000, sizes['height_mm'] / 1000
+    rings = [(z * base_h, r * base) for z, r in PAWN_FOOT] + [(z * height, r * ball) for z, r in PAWN_COLLAR]
+    around = np.linspace(0, 2 * math.pi, 40, endpoint=False)
+    circle = np.c_[np.cos(around), np.sin(around), np.zeros(len(around))]
+    up = np.array([0.0, 0.0, 1.0])
+    shapes = [to_pixels(foot + z * up + r * circle, camera_in_base, k, d) for z, r in rings]
+    middle = foot + (height - ball) * up
+    at, front = to_pixels(middle, camera_in_base, k, d)
+    r_px = k[0, 0] * ball / float(np.linalg.norm(middle - camera_in_base[:3, 3]))
+    shapes.append((at + r_px * circle[:, :2], front))
+    if not all(ok.all() for _, ok in shapes):
+        raise NotFound('where the piece should be is behind the camera')
+    # Drawn four times as large on a canvas of its own, what shows of it is its outline.
+    low = np.floor(np.min([px.min(axis=0) for px, _ in shapes], axis=0)) - 4
+    size = np.ceil(np.max([px.max(axis=0) for px, _ in shapes], axis=0) - low) + 4
+    if size.max() > 2000:
+        raise NotFound('the piece would be too near the camera to see whole')
+    scale = 4
+    part = np.full((int(size[1]) * scale, int(size[0]) * scale), 255, np.uint8)
+    for n, (px, _) in enumerate(shapes):
+        cv2.fillPoly(part, [np.round((px - low) * scale).astype(np.int32)], n)
+    outlines, _ = cv2.findContours((part != 255).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    line = max(outlines, key=len)[:, 0]
+    parts = part[line[:, 1], line[:, 0]]
+    line = line.astype(float)
+    way = np.roll(line, -4 * scale, axis=0) - np.roll(line, 4 * scale, axis=0)
+    out = np.c_[way[:, 1], -way[:, 0]]
+    out /= np.linalg.norm(out, axis=1)[:, None] + 1e-9
+    if float(np.sum(out * (line - line.mean(axis=0)))) < 0:
+        out = -out
+    line, parts, out = line[::scale], parts[::scale], out[::scale]
+    levels = [z for z, _ in rings] + [height - ball]
+    points = np.zeros((len(line), 3))
+    for n in np.unique(parts):
+        on = parts == n
+        points[on] = on_table(line[on] / scale + low, camera_in_base, k, d, foot[2] + levels[n])
+    return points, out, parts == len(rings)
+
+
+def _by_outline(image, foot, sizes, camera_in_base, k, d, search):
+    """
+    The pawn near `foot` (base frame, on the board's top) by its whole outline, slid over the picture
+    to where the most of it lies on edges, each weighed against the light round it: (how far from
+    `foot`, x and y, m; the share of the outline on edges there).
+    """
+    points, out, ball = pawn_outline(foot, sizes, camera_in_base, k, d)
+    weights = np.where(ball, OUTLINE_BALL, 1.0)
+    colours = image if image.ndim == 3 else image[:, :, None]
+    soft = cv2.GaussianBlur(colours, (5, 5), 0).astype(np.float32).reshape(colours.shape)
+    light = cv2.GaussianBlur(soft.mean(axis=2), (0, 0), 25) + 12
+    layers = [soft[:, :, n] / light for n in range(soft.shape[2])]
+
+    def shares(slides):
+        at = (points[None] + np.c_[slides, np.zeros(len(slides))][:, None]).reshape(-1, 3)
+        px, front = to_pixels(at, camera_in_base, k, d)
+        way = np.tile(out, (len(slides), 1)) * OUTLINE_EDGE_PX
+        edge = np.fmax.reduce([np.abs(sample(la, px + way, front) - sample(la, px - way, front)) for la in layers])
+        # Out of the picture: neither for nor against.
+        found = np.where(np.isnan(edge), 0.25, np.minimum(edge / OUTLINE_EDGE, 1.0)).reshape(len(slides), -1)
+        return found @ weights / weights.sum()
+    steps = np.arange(-search, search + 1e-6, 0.001)
+    slides = np.array([(x, y) for x in steps for y in steps if math.hypot(x, y) <= search])
+    best = slides[int(shares(slides).argmax())]
+    fine = np.arange(-0.001, 0.00101, 0.00025)
+    slides = np.array([best + (x, y) for x in fine for y in fine])
+    share = shares(slides)
+    return slides[int(share.argmax())], float(share.max())
+
+
+def find_pawn(image, board, square, sizes, dark, camera_in_base, k, d, keep=None, search=HEAD_SEARCH):
+    """
+    The pawn on `square`, itself: `board` where it is taken to be (its top, laid flat), `sizes`
+    the piece's (chess_board.piece_sizes), `dark` one of the dark side's. `keep`: the pixels
+    to go by, a picture of booleans (the gripper's fingers left out), all if None. Returns
+    {'centre': its head's (base frame, on the level it has standing there), 'circle': (x, y, r)
+    pixels, 'off_mm': how far from where it would be mid-square, 'score', 'r_px_expected', and, if it
+    was not sure by itself, 'outline': the share of its outline seen in the same place} or raises
+    NotFound.
+
+    A pawn is tried at each place near there: the rim of the ball on its top, all but where its
+    neck is, and the far half of its foot must lie on edges, in brightness or in how red the
+    picture is (the pieces' varnish is redder than either of the board's woods, and than the
+    fingers), and what is between them must look like the piece's wood. 2026-12-23: the head
+    alone, by its circle (Hough), was not found or was taken for a finger's edge or the pawn's
+    collar in 8 of 28 pictures; the grips went wrong with it.
+    """
+    level(board)
+    h, w = image.shape[:2]
+    keep = np.ones((h, w), bool) if keep is None else keep
+    foot, ball = sizes['base_mm'] / 2000, sizes['body_mm'] / 2000
+    ball_up = sizes['height_mm'] / 1000 - ball
+    base = np.asarray(board.centre_of(square), float)
+    expected = base + [0.0, 0.0, ball_up]
+    turns = np.linspace(0, 2 * math.pi, 24, endpoint=False)
+    ring = np.c_[np.cos(turns), np.sin(turns), 0 * turns]
+    _, front = to_pixels(np.vstack([base + ring * search, expected + ring * search]), camera_in_base, k, d)
     if not front.all():
         raise NotFound('where the piece should be is behind the camera')
-    h, w = grey.shape[:2]
-    x0, y0 = np.floor(px.min(axis=0) - 1.5 * r_px).astype(int)
-    x1, y1 = np.ceil(px.max(axis=0) + 1.5 * r_px).astype(int)
-    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)
-    if x1 - x0 < 2 * r_px or y1 - y0 < 2 * r_px:
+    middle, _ = to_pixels(np.vstack([base, expected]), camera_in_base, k, d)
+    if (middle < 0).any() or (middle >= (w, h)).any():
         raise NotFound('where the piece should be is out of the picture')
-    roi = cv2.medianBlur(np.ascontiguousarray(grey[y0:y1, x0:x1]), 5)
-    circles = cv2.HoughCircles(roi, cv2.HOUGH_GRADIENT_ALT, dp=1.5, minDist=max(r_px * 0.5, 5),
-                               param1=150, param2=HEAD_CIRCLE, minRadius=int(HEAD_SIZES[0] * r_px),
-                               maxRadius=int(math.ceil(HEAD_SIZES[1] * r_px)))
+    # The board's squares close by, seen: what is light, what is dark and what is red, here.
+    corners = np.array([board.point(f, r) for f, r in ((-0.5, -0.5), (7.5, -0.5), (7.5, 7.5), (-0.5, 7.5))])
+    near = np.zeros((h, w), np.uint8)
+    close, front = to_pixels(base + ring * PIECE_NEAR, camera_in_base, k, d)
+    edge = np.array([corners[n] + (corners[(n + 1) % 4] - corners[n]) * f for n in range(4)
+                     for f in np.linspace(0, 1, 16, endpoint=False)])
+    on, on_front = to_pixels(edge, camera_in_base, k, d)
+    cv2.fillPoly(near, [np.round(close[front]).astype(np.int32)], 1)
+    if on_front.all():
+        squares = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(squares, [np.round(np.clip(on, -4000, 4000)).astype(np.int32)], 1)
+        near &= squares
+    near = near.astype(bool) & keep
+    if near.sum() < 400:
+        raise NotFound('too little of the board round the piece is in the picture')
+    pawns = _Pawns(image, near, keep, dark, foot, ball, ball_up, camera_in_base, k, d)
+
+    def fits(steps, n):
+        return pawns.score(base + steps, np.hypot(steps[:, 0], steps[:, 1]) / search, n)
+    ax = np.arange(-math.floor(search / PIECE_STEP), math.floor(search / PIECE_STEP) + 1) * PIECE_STEP
+    grid = np.array(np.meshgrid(ax, ax, PIECE_HEIGHTS, indexing='ij')).reshape(3, -1).T
+    grid = grid[np.hypot(grid[:, 0], grid[:, 1]) <= search]
+    coarse, _, _ = fits(grid, 24)
+    starts = []
+    for n in np.argsort(coarse)[::-1][:500]:
+        if all(np.hypot(*(grid[n, :2] - s[:2])) > 0.004 for s in starts):
+            starts.append(grid[n])
+        if len(starts) == 4:
+            break
     best = None
-    for x, y, r in ([] if circles is None else circles[0]):
-        x, y = x + x0, y + y0
-        at = on_table([[x, y]], camera_in_base, k, d, centre[2])[0]
-        off = float(np.linalg.norm((at - centre)[:2]))
-        if off > search:
-            continue
-        if best is None or abs(r - r_px) < abs(best['circle'][2] - r_px):
-            best = {'centre': at, 'circle': (float(x), float(y), float(r)), 'off_mm': round(off * 1000, 1),
-                    'r_px_expected': round(float(r_px), 1)}
-    if best is None:
-        raise NotFound(f'no round top {radius * 2000:.0f} mm across within {search * 1000:.0f} mm of the '
-                       'square\'s middle (a piece there? the light?)')
-    return best
+    for at in starts:
+        step = PIECE_STEP / 2
+        for _ in range(3):
+            s = np.arange(-2, 3) * step
+            near_by = at + np.array(np.meshgrid(s, s, np.arange(-1, 2) * step * 2.5, indexing='ij')).reshape(3, -1).T
+            near_by[:, 2] = np.clip(near_by[:, 2], -0.006, 0.008)
+            fit, rim, way = fits(near_by, 40)
+            n = int(np.argmax(fit))
+            at, step = near_by[n], step / 2
+        if best is None or fit[n] > best[0]:
+            best = (float(fit[n]), rim[n], way[n])
+    score, rim, way = best
+    x, y, r = pawns.round_top(rim, way)
+    centre = on_table([[x, y]], camera_in_base, k, d, expected[2])[0]
+    off = (centre - expected)[:2]
+    found = {'centre': centre, 'circle': (x, y, r), 'score': round(score, 2),
+             'off_mm': round(float(np.linalg.norm(off)) * 1000, 1),
+             'r_px_expected': round(float(np.mean(np.linalg.norm(rim - rim.mean(0), axis=1))), 1)}
+    if score < PAWN_SURE:
+        there, share = _by_outline(image, base, sizes, camera_in_base, k, d, search)
+        apart = float(np.linalg.norm(off - there))
+        if share < OUTLINE_MIN or apart > PAWN_AGREE:
+            raise NotFound(f'nothing within {search * 1000:.0f} mm of the square\'s middle looks enough like it '
+                           f'({score:.2f} of 1, {PAWN_SURE} wanted; {share:.0%} of its outline {apart * 1000:.0f} mm '
+                           'from there): is it there? the light?')
+        found['outline'] = round(share, 2)
+    return found
 
 
 def draw(image, found, camera_in_base, k, d, offsets=None):

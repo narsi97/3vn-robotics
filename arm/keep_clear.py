@@ -90,6 +90,16 @@ def surface(tris, step):
     return np.vstack(out) if out else np.zeros((0, 3))
 
 
+def first_in_each(p, side):
+    """The points `p` that are the first in their cube of `side`, in order: their indices."""
+    at = np.floor(p / side).astype(np.int64)
+    at -= at.min(axis=0)
+    size = at.max(axis=0) + 1
+    # One number per cube: sorted ten times as fast as rows of three.
+    _, first = np.unique((at[:, 0] * size[1] + at[:, 1]) * size[2] + at[:, 2], return_index=True)
+    return np.sort(first)
+
+
 def _move(m, p):
     return p @ m[:3, :3].T + m[:3, 3]
 
@@ -168,8 +178,7 @@ class KeepClear:
                 p = np.vstack([p, _move(self._rig, board_and_lens(part['camera']))])
             if len(p):
                 # One point per half-cell: no farther apart than that.
-                _, keep = np.unique(np.floor(p / half).astype(np.int64), axis=0, return_index=True)
-                self.points[link] = p[np.sort(keep)]
+                self.points[link] = p[first_in_each(p, half)]
         # The links to keep clear of: cells on their surface, grown by one.
         self.grids = {}
         for link in self.of:
