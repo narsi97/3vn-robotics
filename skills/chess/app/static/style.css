@@ -63,6 +63,13 @@ main { max-width: 1380px; margin: 0 auto; padding: 20px 20px 40px; display: grid
 .question[data-kind=go] .q-tag { color: var(--3vn-error); }
 #q-text { font-size: 19px; line-height: 1.4; font-weight: 650; margin: 6px 0 2px; }
 .q-note { margin: 0 0 12px; color: var(--3vn-label); }
+.q-pad { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; margin: 0 0 14px; }
+.q-pad:empty { display: none; }
+.q-pad .cross { display: grid; grid-template: ". n ." 48px "w . e" 48px ". s ." 48px / 64px 40px 64px; justify-items: center; }
+.q-pad .way { font-size: 17px; white-space: nowrap; padding: 8px 12px; min-width: 60px; min-height: 44px; }
+.q-pad .cross .n { grid-area: n; } .q-pad .cross .e { grid-area: e; }
+.q-pad .cross .s { grid-area: s; } .q-pad .cross .w { grid-area: w; }
+.q-pad .others { display: grid; gap: 12px; }
 .q-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
 .q-buttons button, .q-form button { font-size: 16px; padding: 10px 20px; }
 .q-form { display: flex; flex-wrap: wrap; gap: 8px; }

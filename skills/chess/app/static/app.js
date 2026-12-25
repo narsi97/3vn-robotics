@@ -168,6 +168,8 @@ async function stop(path) {
 // ------------------------------------------------------------------ the arm's questions
 
 const NOTES = {
+  by_hand: 'Look at the real jaw and piece. Each press moves the arm by the step chosen, at most 15 mm in all; '
+    + 'the arm aims its next moves near here by what you change.',
   go: 'Hand on the power switch. The arm moves at most 0.5 rad/s; keep the space around it clear.',
   release: 'Hold the arm up with one hand first: limp, it falls, and the jaw lets go of anything in it.',
   step: 'The next phase of the move. Stop here leaves the arm holding where it is.',
@@ -214,6 +216,7 @@ function renderQuestion(s) {
       $('#q-run').textContent = job.title;
       [$('#q-text').textContent, $('#q-note').textContent] = coming;
       $('#q-buttons').replaceChildren();
+      $('#q-pad').replaceChildren();
       $('#q-form').hidden = true;
     }
     return;
@@ -230,6 +233,7 @@ function renderQuestion(s) {
   buttons.replaceChildren();
   const form = $('#q-form');
   form.hidden = !!q.buttons;
+  $('#q-pad').replaceChildren(...(q.pad ? handPad(s, q) : []));
   if (q.buttons) {
     for (const b of q.buttons) {
       buttons.append(el('button', { class: b.style, onclick: () => answer(b.answer, q.id, b.label) }, b.label));
@@ -238,6 +242,26 @@ function renderQuestion(s) {
     $('#q-input').value = '';
     setTimeout(() => $('#q-input').focus(), 0);
   }
+}
+
+// The ways to move the arm by hand, laid out as the page's board is: its bottom is your side.
+function handPad(s, q) {
+  const white = !s.game || s.game.human_side !== 'b';
+  const cross = white ? { 8: 'n', h: 'e', a: 'w', 1: 's' } : { 1: 'n', a: 'e', h: 'w', 8: 's' };
+  const arrow = { n: '↑', e: '→', w: '←', s: '↓' };
+  const words = { up: 'Raise', down: 'Lower' };
+  const mm = () => ui.handStep || 1;
+  const go = (way) => {
+    const label = `${words[way] || `toward ${way}`}, ${mm()} mm`;
+    answer(`${way} ${mm()}`, q.id, label);
+  };
+  const button = (way) => el('button', { class: `quiet way ${cross[way] || ''}`, onclick: () => go(way) },
+    cross[way] ? `${arrow[cross[way]]} ${way}` : words[way] || way);
+  const on = q.pad.filter((way) => cross[way]);
+  const sizes = el('div', { class: 'row tight sizes' }, el('span', { class: 'field' }, 'Step'), [0.5, 1, 2, 5].map((n) => el('label', {},
+    el('input', { type: 'radio', name: 'hand-step', checked: mm() === n, onchange: () => { ui.handStep = n; } }), `${n} mm`)));
+  return [el('div', { class: 'cross' }, on.map(button)),
+    el('div', { class: 'others' }, sizes, el('div', { class: 'row tight' }, q.pad.filter((way) => !cross[way]).map(button)))];
 }
 
 async function answer(text, id, label) {
@@ -1047,6 +1071,7 @@ function renderPlaySettings(s, force = false) {
       el('p', { class: g.stockfish || st.opponent !== 'stockfish' ? 'muted' : 'warn-line' },
         g.stockfish ? `${g.opponent_note}. Level 0 is the weakest, 20 the strongest; only the moves the arm can make are looked at.` : g.opponent_note)),
     check('step', 'Ask before each phase of a move', 'to the grip, the lift, the put-down: each waits for Go on'),
+    check('correct', 'Let me correct the arm', 'just before it grips and lets go, it stops: move it a few mm if it is off, and it learns from that'),
     check('look', 'Look for the board before each move', 'in case it was nudged since the last look'),
     el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: st.wait === 'board',
       onchange: (e) => set({ wait: e.target.checked ? 'board' : 'upright' }) }),

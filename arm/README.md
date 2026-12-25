@@ -35,6 +35,7 @@ meshes, and skips that part without them.
 | `gain_test.py` | How far each joint settles from its goal, per P gain (`make gain-test`) |
 | `keep_clear.py` | The keep-clear rules: what the arm must not touch. The lab applies the same rule (`lab/lab.js`) |
 | `pick_place.py` | Pick what the laptop camera sees and place it (`make pick-place`, `pick-place-trials`). A skill, kept here until the skills split further |
+| `by_hand.py` | Small corrections by the person at the arm, before it grips or lets go: asked for, kept small, recorded for the skill to learn from |
 | `serial_relay.py` | The arm's USB port served as TCP, for `make robot` in the container (`make serial-relay`) |
 | `fake_arm.py` | This arm's bus, simulated: rehearse anything without it (`make fake-arm`) |
 | `firmware/esp32/` | The 3VN Arm 1's ESP32 firmware (PlatformIO); [docs/firmware.md](../docs/firmware.md) |
@@ -48,7 +49,7 @@ chess skill's `chess-*.yaml` beside them are its own).
 
 What other components may import ([`components.yaml`](../components.yaml)):
 
-- `so101_bus`, `servo_ids`, `keep_clear`, `pick_place`, `fake_arm`;
+- `so101_bus`, `servo_ids`, `keep_clear`, `pick_place`, `by_hand`, `fake_arm`;
 - in tests only: `test_pick_place` (the simulated servo bus),
   `test_gain_test` (a clock and a link over `fake_arm`) and
   `test_keep_clear` (whether the meshes are there).

@@ -42,6 +42,9 @@ KINDS = (
      [('Switch torque on: the arm moves', 'go', 'primary'), ('Not now', 'no', 'quiet')]),
     ('release', 'release torque',
      [('I am holding it: let it go limp', '', 'primary'), ('Keep it holding', 'keep', 'quiet')]),
+    # A small correction by hand (arm/by_hand.py): the page draws the ways to move from the question.
+    ('by_hand', '[by hand:',
+     [('It is right: go on', '', 'primary'), ('Stop here', 'stop', 'danger')]),
     ('step', '[Enter goes on; anything else stops]',
      [('Go on', '', 'primary'), ('Stop here', 'stop', 'danger')]),
     ('confirm', '[Enter; q quits]',
@@ -58,6 +61,8 @@ KINDS = (
      [('Yes, that is the piece', 'y', 'primary'), ('No, another piece', '', 'quiet')]),
 )
 
+#: The ways a correction by hand may go, as by_hand.PAD has them.
+PAD = re.compile(r'\s*\[by hand: ([^;\]]+), then mm;[^\]]*\]')
 WHITE_PAIR = re.compile(r'seen from the arm: (\w+) or (\w+)')
 
 #: Every run starts as these lines, which give Ctrl-C back its default and then become the mover (exec: the
@@ -96,6 +101,8 @@ def classify(text):
                                   'How far is it off toward h and toward 8, in mm (two numbers, e.g. 3 -2)?')
             shown = re.sub(r',? then Enter(?: to look again)? \(q stops\)$', '.', shown)
             shown = re.sub(r'\s*\(q stops\)$', '', shown)
+            if kind == 'by_hand':
+                shown = PAD.sub('', shown)
             if kind == 'white':
                 pair = WHITE_PAIR.search(text)
                 shown = 'The pieces did not say where white sits. Where does white sit, seen from the arm?'
@@ -110,6 +117,7 @@ def classify(text):
 def only_stops(question):
     """The question after a Stop: only its answers that stop (one without any: q, which the mover takes as stop)."""
     left = [b for b in question['buttons'] or [] if b['answer'] in STOP_ANSWERS]
+    question = {k: v for k, v in question.items() if k != 'pad'}
     return dict(question, buttons=left or [{'label': 'Stop', 'answer': 'q', 'style': 'danger'}])
 
 
@@ -204,6 +212,9 @@ class Job:
                 self.question = {'id': self.asked, 'kind': kind, 'text': shown, 'raw': m.group(1),
                                  'buttons': [{'label': b[0], 'answer': b[1], 'style': b[2]}
                                              for b in buttons] if buttons else None}
+                pad = PAD.search(m.group(1)) if kind == 'by_hand' else None
+                if pad:
+                    self.question['pad'] = pad.group(1).split()
                 if self.stop_at is not None:    # the run missed the Stop, and went on to this
                     self.question = only_stops(self.question)
             else:

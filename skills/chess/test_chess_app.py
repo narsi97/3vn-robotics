@@ -303,6 +303,22 @@ class Questions(unittest.TestCase):
     def stopping(self, job):
         return job.state(with_output=False)['stopping']
 
+    def test_a_correction_by_hand_brings_the_ways_to_move_and_only_stops_after_a_stop(self):
+        import by_hand  # noqa: PLC0415
+        words = []
+        with self.assertRaises(KeyboardInterrupt):
+            by_hand.correct('The jaw is open round the pawn on e4', {'a': (0, -1, 0), 'up': (0, 0, 1)}, None,
+                            lambda w: words.append(w) or 'stop')
+        kind, shown, buttons = jobs.classify(words[0])
+        self.assertEqual((kind, shown), ('by_hand', 'The jaw is open round the pawn on e4. Is it right?'))
+        self.assertEqual([b[1] for b in buttons], ['', 'stop'])
+        job = jobs.Job('move', [], None)
+        job._take(f'\n>>> {words[0]} ')
+        self.assertEqual(job.question['pad'], ['a', 'up'])
+        late = jobs.only_stops(job.question)
+        self.assertNotIn('pad', late)
+        self.assertEqual([b['answer'] for b in late['buttons']], ['stop'])
+
     def test_the_movers_board_and_landing_questions_get_their_own_buttons(self):
         # As chess_mover asks them (its board: the camera by its fingers, white by the pieces; its look).
         asked = {
