@@ -68,6 +68,9 @@ DEFAULTS = {
 WAITS_OVER = 'The arm waits over the board, holding itself'
 INSTEAD = re.compile(r'^\s*INSTEAD of (\w+): (\w+)$')
 
+#: The picture of a look that did not find the board, as the mover's outcome names it.
+UNSEEN = re.compile(r'the board was not found from the look.*\(the picture: ([^)]+)\)', re.S)
+
 NOT_MEASURED = 'The board has not been measured yet: do "Measure the board" first.'
 
 
@@ -582,6 +585,9 @@ class App:
                                    if outcome is None and job.returncode == 0
                                    else sf.plain_outcome(outcome) if outcome
                                    else sf.explain(job.output(), job.returncode, job.stopped))
+                unseen = UNSEEN.search(outcome or '')
+                if unseen:
+                    result['unseen'] = self.paths.url(unseen.group(1))
                 gripped = held_in_jaw(trial[1]) if trial else None
                 if gripped:
                     held = dict(gripped, move=move, since=now(), trial=result['trial'], why=result['words'])

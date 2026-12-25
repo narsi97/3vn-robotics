@@ -401,6 +401,41 @@ class FindAgain(unittest.TestCase):
             self.assertGreaterEqual(found['corners'], 30)
             self.assertLess(self.off_mm(found['board']), 0.7)
 
+    def test_a_board_moved_just_past_the_near_search_is_followed_when_further_is_allowed(self):
+        was = self.nudged(0.0145, 0.0, 0.0)
+        with self.assertRaisesRegex(bf.NotFound, 'measure it again'):
+            bf.find(self.full, was, self.camera, K, D)
+        found = bf.find(self.full, was, self.camera, K, D, wide=cm.LOOK_WIDE, grid=True)
+        self.assertLess(self.off_mm(found['board']), 0.7)
+
+    def test_a_board_seen_a_little_warped_is_found_the_same_whichever_corners_show(self):
+        # 2026-12-23: the arm's joints put the camera a little off, so a flat board comes out up to
+        # 4 mm from one only slid and turned: refused just over 1.2 mm, 6 looks in 48.
+        tipped = self.camera.copy()
+        a = math.radians(1.2)
+        tipped[:3, :3] = self.camera[:3, :3] @ np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)],
+                                                         [0, math.sin(a), math.cos(a)]])
+        with self.assertRaisesRegex(bf.NotFound, 'do not fit one board'):
+            bf.find(self.full, self.truth, tipped, K, D, rms_max=0.0004)
+        whole = bf.find(self.empty, self.truth, tipped, K, D, grid=True)
+        some = bf.find(self.full, self.truth, tipped, K, D, grid=True)
+        self.assertIn('the pieces left in view', some['how'])
+        self.assertLess(cm.furthest_mm(whole['board'], some['board']), 0.7)
+        # A first look that saw only some corners: the warp of the others filled in from them.
+        full = bf.filled(some['offsets'], some['board'])
+        self.assertFalse(np.isnan(full).any())
+        self.assertLess(np.linalg.norm(full - whole['offsets'], axis=1).max() * 1000, 1.0)
+
+    def test_corners_that_are_not_the_board_s_are_left_out_of_the_one_grid(self):
+        px, _ = bf.to_pixels(bf.grid_points(self.truth), self.camera, K, D)
+        which = list(range(0, 49, 2))
+        seen = px[which].copy()
+        seen[[3, 9, 15]] += (7.0, -5.0)
+        keep, full = bf.one_grid(seen, K, D, which)
+        self.assertEqual(sorted(np.flatnonzero(~keep).tolist()), [3, 9, 15])
+        self.assertLess(np.linalg.norm(full - px, axis=1).max(), 0.1)
+        self.assertIsNone(bf.one_grid(px[:21], K, D, range(21)), 'three rows say too little of the rest')
+
     def test_an_empty_board_is_found_from_its_whole_grid_wherever_it_is(self):
         found = bf.find(self.empty, self.nudged(0.02, -0.01, 2.0), self.camera, K, D)
         self.assertTrue(found['how'].startswith('the whole grid (49'))
@@ -2156,6 +2191,32 @@ class LookFirst(unittest.TestCase):
         self.assertEqual(asked, [], 'limp there, it would fall on the pieces')
         self.assertTrue(cm.at_look(self.rig.arm.positions()))
         self.assertTrue(any(self.rig.arm.torque_state().values()))
+
+    def test_a_board_not_found_at_first_is_looked_for_again(self):
+        import board_find  # noqa: PLC0415
+        find, calls = board_find.find, []
+
+        def dim(*a, **kw):
+            if kw.get('grid'):
+                calls.append(1)
+                if len(calls) <= misses:
+                    raise board_find.NotFound('too dark')
+            return find(*a, **kw)
+        misses = 1
+        with mock.patch.object(board_find, 'find', dim):
+            trial = self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', wait='board')
+            self.assertEqual(trial['outcome'], 'done')
+            self.assertTrue(any('too dark: looking again' in s for s in self.rig.said))
+            kept = list((cm.OUT).glob('look-move-*/not-found.yaml'))
+            self.assertEqual(len(kept), 1)
+            self.assertIn('shoulder_lift', yaml.safe_load(kept[0].read_text())['joints_rad'])
+            misses, calls[:] = 99, []
+            args = types.SimpleNamespace(pieces=str(self.pieces_path), board=str(self.board_path),
+                                         fen='8/8/8/8/4P3/8/8/8 w - - 0 1', move='e4e5',
+                                         port='/dev/cu.usbmodemTEST', camera=None, plan_only=False,
+                                         step=False, no_look=False, wait='board')
+            self.assertEqual(cm.cmd_move(args), 1)
+            self.assertEqual(len(calls), cm.LOOK_TRIES)
 
     def test_rest_takes_a_waiting_arm_off_the_board_before_it_lets_go(self):
         self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', wait='board')

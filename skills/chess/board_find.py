@@ -68,6 +68,15 @@ WIDE_PLATEAU = 0.85
 WIDE_KEEP = 0.8
 OUTLIER = 0.002          # m: a corner this far from the fit is dropped
 FIT_RMS_MAX = 0.0012     # m
+#: The corners held to one flat board first, wherever the camera really is (find's `grid`):
+#: 2026-12-23, over a game, 25-31 of 31-37 corners were within 2 pixels of one flat grid while
+#: the arm's joints put them 1-4 mm from a board only slid and turned. Dropping the worst of
+#: those threw away up to half of the right ones; which were left moved the board by 1-2 mm
+#: from look to look, and 6 looks in 48 were refused just over FIT_RMS_MAX.
+GRID_PX = 2.0            # pixels: a corner further than this from the one flat grid is dropped
+GRID_SHARE = 0.6         # of the corners found, at least, must be on it
+GRID_SPAN = 4            # files and ranks of corners it must cover: past them it is only guessed
+GRID_RMS_MAX = 0.005     # m: how far the arm's joints may put that grid from the board
 
 
 class NotFound(RuntimeError):
@@ -487,8 +496,67 @@ def fit_corners(board, found, camera_in_base, k, d, offsets=None, drop=True, cor
     return dx, dy, turn, residual, keep, seen
 
 
+def one_grid(px, k, d, which):
+    """
+    The corners at `px` (pixels), `which` their places in INNER, held to one flat grid seen
+    through the lens, wherever the camera is: (kept mask, where all 49 of its corners are,
+    pixels), or None if too few are on one, or they cover too little of the board.
+    """
+    ij = np.array(INNER, float)
+    at = ij[list(which)]
+    flat = cv2.undistortPoints(np.asarray(px, np.float64).reshape(-1, 1, 2), k, d, P=k).reshape(-1, 2)
+    if len(flat) < CORNERS_MIN:
+        return None
+    cv2.setRNGSeed(1)                  # the same picture, the same answer
+    hom, on = cv2.findHomography(at, flat, cv2.RANSAC, GRID_PX, maxIters=4000, confidence=0.999)
+    if hom is None:
+        return None
+    keep = on.ravel().astype(bool)
+    if (keep.sum() < max(CORNERS_MIN, GRID_SHARE * len(flat))
+            or min(len(set(at[keep, 0])), len(set(at[keep, 1]))) < GRID_SPAN):
+        return None
+    hom, _ = cv2.findHomography(at[keep], flat[keep])
+    full = cv2.perspectiveTransform(ij[None], hom)[0]
+    rays = np.c_[(full - (k[0, 2], k[1, 2])) / (k[0, 0], k[1, 1]), np.ones(len(ij))]
+    back, _ = cv2.projectPoints(rays, np.zeros(3), np.zeros(3), k, d)
+    return keep, back.reshape(-1, 2)
+
+
+def filled(offsets, board):
+    """
+    The offsets (49 x 2) with those of the corners not seen that time filled in, from the ones
+    that were: the camera a little off sees one flat grid as another (a homography). Left
+    empty they would count as 0, some corners then moved by the warp and the rest not.
+    """
+    offsets = np.asarray(offsets, float)
+    known = ~np.isnan(offsets).any(axis=1)
+    ij = np.array(INNER)[known]
+    if known.sum() < CORNERS_MIN or min(len(set(ij[:, 0])), len(set(ij[:, 1]))) < GRID_SPAN:
+        return offsets
+    at = (grid_points(board)[:, :2] - board.centre[:2]) * 1000
+    hom, _ = cv2.findHomography(at[known], at[known] + offsets[known] * 1000)
+    return (cv2.perspectiveTransform(at[None], hom)[0] - at) / 1000
+
+
+def fit_grid(board, found, camera_in_base, k, d, offsets=None):
+    """
+    As fit_corners, the corners held to one flat grid (one_grid) and the board slid and turned
+    to fit all 49 of its corners, those the pieces hide too: which are hidden does not matter.
+    None where they are not enough for it.
+    """
+    grid = one_grid([p for _, p in found], k, d, [n for n, _ in found])
+    if grid is None:
+        return None
+    keep, px = grid
+    seen = on_table(px, camera_in_base, k, d, board.centre[2])[:, :2]
+    if offsets is not None:
+        seen = seen - np.nan_to_num(np.asarray(offsets, float))
+    dx, dy, turn, residual = fit_slide(grid_points(board)[:, :2], seen, board.centre[:2])
+    return dx, dy, turn, residual, keep
+
+
 def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX, corners_min=CORNERS_MIN,
-         slide_max=SLIDE_MAX, turns=True, wide=None):
+         slide_max=SLIDE_MAX, turns=True, wide=None, grid=False):
     """
     The board found again near `board` (its top, laid flat) in a picture taken from
     `camera_in_base`. `offsets` (49 x 2, m) are how far the camera saw each corner from
@@ -501,15 +569,23 @@ def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX, 
     fewer corners are in view: `corners_min` and `slide_max` say how few will do, and
     how far it may have gone; without `turns`, the squares' shades are tried slid only
     (the corners then say how it is turned). With `wide`, a board not found within
-    `slide_max` is looked for up to `wide` away (wide_shades).
+    `slide_max` is looked for up to `wide` away (wide_shades). With `grid`, the corners are
+    held to one flat grid first (fit_grid), and `rms_max` is GRID_RMS_MAX where they are.
     """
     level(board)
+    if grid and offsets is not None:
+        offsets = filled(offsets, board)
     whole = whole_grid(image, board, camera_in_base, k, d, offsets)
     if whole is not None:
         which, px = whole
         found = sorted(zip(which, px))
         # The whole grid is one finding: none of its corners is dropped.
-        dx, dy, turn, residual, keep, _ = fit_corners(board, found, camera_in_base, k, d, offsets, drop=False)
+        fit = fit_grid(board, found, camera_in_base, k, d, offsets) if grid else None
+        if fit is not None:
+            dx, dy, turn, residual, keep = fit
+            rms_max = max(rms_max, GRID_RMS_MAX)
+        else:
+            dx, dy, turn, residual, keep, _ = fit_corners(board, found, camera_in_base, k, d, offsets, drop=False)
         rms = float(np.sqrt(np.mean(residual ** 2)))
         if rms > rms_max:
             raise NotFound(f'the board\'s {len(found)} corners do not fit one board: {rms * 1000:.1f} mm apart')
@@ -550,13 +626,19 @@ def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX, 
     if len(found) < corners_min:
         raise NotFound(f'only {len(found)} of the board\'s corners could be seen clearly '
                        f'(at least {corners_min} wanted): pieces in the way, or the light')
-    dx, dy, turn, residual, keep, _ = fit_corners(board, found, camera_in_base, k, d, offsets,
-                                                  corners_min=corners_min)
+    fit = fit_grid(board, found, camera_in_base, k, d, offsets) if grid else None
+    if fit is not None:
+        dx, dy, turn, residual, keep = fit
+        rms_max = max(rms_max, GRID_RMS_MAX)
+    else:
+        dx, dy, turn, residual, keep, _ = fit_corners(board, found, camera_in_base, k, d, offsets,
+                                                      corners_min=corners_min)
     rms = float(np.sqrt(np.mean(residual ** 2)))
     if keep.sum() < corners_min or rms > rms_max:
         raise NotFound(f'the corners seen do not fit one board: {rms * 1000:.1f} mm apart '
                        f'over {int(keep.sum())} corners')
-    if math.hypot(dx, dy) > slide_max or abs(turn) > TURN_MAX:
+    # Found by the shades a little past slide_max, its edge where it should be: as good as wide's.
+    if math.hypot(dx, dy) > max(slide_max, wide or 0.0) or abs(turn) > TURN_MAX:
         raise NotFound(f'the board has moved {math.hypot(dx, dy) * 1000:.0f} mm, '
                        f'{math.degrees(turn):.1f} deg: measure it again (make chess-board)')
     return _result(board, dx, dy, turn, rms, contrast, found, keep, camera_in_base, k, d,
