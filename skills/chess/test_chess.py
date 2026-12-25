@@ -2227,6 +2227,58 @@ class LookFirst(unittest.TestCase):
         self.assertEqual(len(where), 1)
         self.assertTrue(cm.at_park(where[0]), 'upright, clear of the board, when it asks')
 
+    def test_each_captured_piece_goes_beside_the_ones_before_not_onto_them(self):
+        # 2026-12-25: every captured pawn was put down on the same spot, onto the one before.
+        first = self.move('e4d5', '8/8/8/3p4/4P1p1/7P/8/8 w - - 0 1', wait='board')
+        second = self.move('h3g4', '8/8/8/3P4/6p1/7P/8/8 w - - 0 1', wait='board')
+        a, b = (np.array(t['steps'][0]['put_off_mm']) for t in (first, second))
+        self.assertGreaterEqual(np.linalg.norm(a - b), cm.CAPTURE_APART * 1000 - 0.2)
+        self.assertAlmostEqual(a[2], b[2], delta=0.2, msg='both on the table')
+        self.assertNotIn('put_off_mm', second['steps'][1], 'the pawn that captures stays on the board')
+        self.assertTrue(any('1 captured before in this game' in s for s in self.rig.said))
+
+    def test_the_captured_pieces_of_this_game_are_read_from_its_trials(self):
+        first = (np.array([0.2, -0.19, 0.006]), np.array([0.0, 0.0, 1.0]))
+        cm.TRIALS.mkdir(exist_ok=True)
+
+        def trial(n, fen, **step):
+            (cm.TRIALS / f'chess-2026-12-25_00000{n}.yaml').write_text(yaml.safe_dump({
+                'position_before': fen, 'steps': [{'piece': 'pawn', 'to': 'off the board', **step}]}))
+        trial(1, '8/8/8/8/8/8/8/K6k', placed=True)                          # the game before: fewer pieces
+        trial(2, '8/pppp4/8/8/8/8/PPPP4/K6k', placed=True)                  # before the spot was kept
+        trial(3, '8/ppp5/8/8/8/8/PPPP4/K6k', put_off_mm=[245.0, -190.0, 6.0])   # stopped on the way down
+        trial(4, '8/ppp5/8/8/8/8/PPPP4/K6k')                                # a missed grip: nothing there
+        got = cm.put_off_before(cb.parse_fen('8/pp6/8/8/8/8/PPPP4/K6k'), first)
+        self.assertEqual([[round(float(v) * 1000) for v in p] for p, _, _ in got], [[200, -190, 6], [245, -190, 6]])
+
+    def test_a_whole_games_captured_pieces_have_spots_apart_and_a_full_table_says_so(self):
+        arm, board, p = self.rig.arm, cm.planning(self.measured), cm.load_pieces(str(self.pieces_path))
+        first = cm.choose_capture_spot(arm, board, p)[0]
+        p['put_off'] = []
+        for _ in range(8):
+            spot = cm.free_spots(arm, board, p, first)[0]
+            for other, _, _ in p['put_off']:
+                self.assertGreaterEqual(np.linalg.norm(spot[0] - other), cm.CAPTURE_APART - 1e-6)
+            f, r, _ = board.local(spot[0])
+            self.assertTrue(min(f, r) < -0.5 or max(f, r) > 7.5, 'off the board')
+            p['put_off'].append((*spot, 'p'))
+        with mock.patch.object(cm, 'plan_grip_at', side_effect=cm.kin.Unreachable('full')):
+            self.assertIs(cm.free_spots(arm, board, p, first)[0], first)
+        self.assertTrue(any('no free spot left' in s for s in self.rig.said))
+
+    def test_a_spot_the_move_cannot_use_gives_way_to_the_next_any_other_refusal_is_final(self):
+        tried = []
+
+        def plan(spot, words=f'cannot put the pawn down on {cm.OFF_SPOT}: no room'):
+            tried.append(spot)
+            if spot == 1:
+                raise cm.MoveRefused(words)
+            return spot
+        self.assertEqual(cm.on_a_spot([1, 2, 3], plan), 2)
+        with self.assertRaisesRegex(cm.MoveRefused, 'on e4'):
+            cm.on_a_spot([1, 2], lambda spot: plan(spot, 'cannot pick the pawn on e4'))
+        self.assertEqual(tried, [1, 2, 1])
+
     def test_a_square_too_crowded_for_the_jaws_and_the_next_move_is_made_instead(self):
         # As 2026-12-23 20:09: f7f5 with pawns on e5, g5 and f4 leaves the jaws no way in.
         fen = '8/8/4k3/4p1P1/4PP2/8/4P2P/8 w - - 0 1'
