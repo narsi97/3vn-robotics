@@ -2121,6 +2121,83 @@ class LookFirst(unittest.TestCase):
         self.assertTrue(moves)
         self.assertTrue(all(float(ln.split(': ')[1].split(' rad')[0]) < 0.2 for ln in moves), moves)
 
+    def test_it_waits_over_the_board_and_the_next_move_starts_from_there(self):
+        first = self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', wait='board')
+        arm = self.rig.arm
+        self.assertEqual(first['outcome'], 'done')
+        self.assertTrue(cm.at_look(arm.positions()), 'over the board, where it looks from')
+        self.assertTrue(any(arm.torque_state().values()), 'holding itself')
+        self.assertTrue(any('The arm waits over the board, holding itself' in s for s in self.rig.said))
+        self.assertNotIn('waits', first)
+        labels, move = [], cm.ChessArm.move
+
+        def watch(arm_, target, *a, **kw):
+            labels.append(kw.get('label'))
+            return move(arm_, target, *a, **kw)
+        del self.rig.said[:]
+        with mock.patch.object(cm.ChessArm, 'move', watch):
+            second = self.move('e4e5', '8/8/8/8/4P3/8/8/8 w - - 0 1', wait='board')
+        self.assertEqual(second['outcome'], 'done')
+        self.assertLess(second['cycle_s'], first['cycle_s'], 'no way out of a rest')
+        self.assertNotIn('up and back, out of the fold', labels)
+        self.assertNotIn('to the upright rest', labels)
+        self.assertEqual(labels[-1], 'to the wait over the board')
+        self.assertTrue(cm.at_look(arm.positions()))
+
+    def test_a_missed_grip_waits_over_the_board_and_is_not_asked_to_let_go_there(self):
+        fa.STOPS.pop(6)                 # nothing between the jaws
+        args = types.SimpleNamespace(pieces=str(self.pieces_path), board=str(self.board_path),
+                                     fen='8/8/8/8/8/8/4P3/8 w - - 0 1', move='e2e4',
+                                     port='/dev/cu.usbmodemTEST', camera=None, plan_only=False,
+                                     step=False, no_look=False, wait='board')
+        asked = []
+        self.rig.answers.append(('release torque', lambda prompt: asked.append(prompt) or ''))
+        self.assertEqual(cm.cmd_move(args), 1)
+        self.assertEqual(asked, [], 'limp there, it would fall on the pieces')
+        self.assertTrue(cm.at_look(self.rig.arm.positions()))
+        self.assertTrue(any(self.rig.arm.torque_state().values()))
+
+    def test_rest_takes_a_waiting_arm_off_the_board_before_it_lets_go(self):
+        self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', wait='board')
+        where = []
+        self.rig.answers = [('Type go', 'go'),
+                            ('release torque', lambda _p: where.append(self.rig.arm.positions()) or '')]
+        self.assertEqual(cm.cmd_rest(types.SimpleNamespace(port='/dev/cu.usbmodemTEST')), 0)
+        self.assertEqual(len(where), 1)
+        self.assertTrue(cm.at_park(where[0]), 'upright, clear of the board, when it asks')
+
+    def test_a_square_too_crowded_for_the_jaws_and_the_next_move_is_made_instead(self):
+        # As 2026-12-23 20:09: f7f5 with pawns on e5, g5 and f4 leaves the jaws no way in.
+        fen = '8/8/4k3/4p1P1/4PP2/8/4P2P/8 w - - 0 1'
+        refuse, plan_move = [], cm.plan_move
+
+        def crowded(arm, board, pieces_, position, move, *a, **kw):
+            if move == 'e2e3':
+                refuse.append(move)
+                raise cm.MoveRefused('cannot put the pawn down on e3: no room')
+            return plan_move(arm, board, pieces_, position, move, *a, **kw)
+        with mock.patch.object(cm, 'plan_move', crowded):
+            trial = self.move('e2e3', fen, wait='board', instead=['h2h3'])
+        self.assertEqual(refuse, ['e2e3'])
+        self.assertEqual((trial['asked'], trial['move'], trial['outcome']), ('e2e3', 'h2h3', 'done'))
+        self.assertIn('no room', trial['refused']['e2e3'])
+        self.assertIn('P', cb.parse_fen(trial['position_after'])['h3'])
+        self.assertTrue(any(s.strip() == 'INSTEAD of e2e3: h2h3' for s in self.rig.said))
+
+    def test_a_bad_start_is_not_taken_for_a_bad_move(self):
+        tried = []
+
+        def start(_arm, _board, _pieces, _position, move, *_a, **_kw):
+            tried.append(move)
+            raise cm.PlanError('out of the rest: the jaw would pass low over the board')
+        args = types.SimpleNamespace(pieces=str(self.pieces_path), board=str(self.board_path),
+                                     fen='8/8/8/8/8/8/4P2P/8 w - - 0 1', move='e2e4', instead=['h2h3'],
+                                     port='/dev/cu.usbmodemTEST', camera=None, plan_only=False,
+                                     step=False, no_look=False)
+        with mock.patch.object(cm, 'plan_move', start):
+            self.assertEqual(cm.cmd_move(args), 1)
+        self.assertEqual(tried, ['e2e4'])
+
     def test_a_board_that_cannot_be_found_stops_the_move_at_the_upright_rest(self):
         self.rig.answers = [('Type go', 'go')]
         with mock.patch.object(FakeCamera, 'read', lambda _self: (True, np.full((480, 640, 3), 128, np.uint8))):

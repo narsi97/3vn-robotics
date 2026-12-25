@@ -842,6 +842,47 @@ class Server(unittest.TestCase):
         self.app.game.push(move, 'you')
         self.app.choose_arm_move()
 
+    def test_the_arm_is_given_other_moves_and_the_page_follows_the_one_it_makes(self):
+        reach_record(self.app.paths, board_record(self.app.paths.data, '2026-12-21_150000', latest=True))
+        self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
+        self.app.new_game()
+        started = []
+        with mock.patch.object(self.app, 'start', side_effect=lambda *a, **kw: started.append((a, kw))):
+            self.app.human_move('e2e4')
+            asked = self.app.pending['uci']
+            args = started[0][0][1]
+            self.assertEqual(args[args.index('--wait') + 1], 'board')
+            others = args[args.index('--instead') + 1].split(',')
+            self.assertEqual(len(set(others)), engine.INSTEAD)
+            self.assertNotIn(asked, others)
+            # One you chose is made or not: nothing in its place.
+            self.app.set_arm_move('e7e5')
+            self.app.arm_go()
+            self.assertNotIn('--instead', started[1][0][1])
+        self.app.pending = {'uci': asked, 'san': 'x', 'how': 'a random legal move'}
+        fen, made = self.app.game.position.fen(), others[0]
+        trial = self.app.paths.trials / 'chess-2026-12-23_200936.yaml'
+        trial.parent.mkdir(parents=True, exist_ok=True)
+        trial.write_text(yaml.safe_dump({'move': made, 'asked': asked, 'refused': {asked: 'no room'},
+                                         'outcome': 'done', 'cycle_s': 60.0}))
+        job = mock.Mock(title='The arm\'s move x', returncode=0, stopped=False)
+        job.output.return_value = [f'  INSTEAD of {asked}: {made}']
+        self.app._follow_instead(job)
+        self.assertEqual(self.app.pending['uci'], made)
+        self.assertIn('instead of', self.app.pending['how'])
+        self.app._arm_move_ended(job, asked, fen, time.time() - 5)
+        self.assertEqual((self.app.game.moves[-1]['uci'], self.app.game.moves[-1]['by']), (made, 'arm'))
+        self.assertIsNone(self.app.pending)
+
+    def test_an_arm_left_waiting_over_the_board_is_said_so_even_after_a_miss(self):
+        for code in (0, 1):
+            job = mock.Mock(title='The arm\'s move x', returncode=code, stopped=False, meta={})
+            job.name = 'move'
+            job.output.return_value = ['  torque on, holding', '  STOPPED: missed the pawn on e7: nothing in the jaw'
+                                       if code else '', '  The arm waits over the board, holding itself, until']
+            self.app._ended(job)
+            self.assertEqual(self.app.arm['state'], 'waiting over the board')
+
     def test_you_can_choose_the_arms_move_and_one_it_cannot_make_is_yours_by_hand(self):
         self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
         self.app.new_game()
