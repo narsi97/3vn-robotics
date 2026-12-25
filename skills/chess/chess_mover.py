@@ -325,6 +325,15 @@ ROLL_SAFE_SOURCE = ("the wrist camera's cable, it seems, where the roll stopped 
                     '2026-12-22; make arm-range measures it')
 #: The spot a captured piece goes to: on the table this far beyond the board's edge (m).
 CAPTURE_OUT = 0.045
+#: The next captured piece goes this far from the ones already put down there (m): room for the
+#: open jaws round it. 2026-12-25: every one went to the same spot, onto the one before.
+CAPTURE_APART = 0.045
+#: A piece put down off the board is taken to stand up to this far from where it was meant to (m).
+CAPTURE_OFF = 0.006
+#: The spots after the first are this far from the pan axis (m): nearer, the folded arm sweeps.
+CAPTURE_REACH = (0.20, 0.33)
+#: How many free spots are tried for one move, nearest the first spot first.
+CAPTURE_TRIES = 4
 #: The board's edge: the squares, then a 1 inch border and a 0.2 inch inlay strip.
 BORDER = 0.0254 + 0.2 * 0.0254
 
@@ -895,8 +904,9 @@ def obstacles(board, pieces, position, near=None, reach=2):
     The pieces standing on the board (within `reach` squares of `near`,
     if given), each as two cylinders: its base, then its body up to its
     top. (centre on the board, radius, from, to (m over the board), name).
+    Without `near`, also the captured pieces standing on the table (pieces['put_off']).
     """
-    out = []
+    out = [] if near else standing_off(pieces)
     chosen = cb.neighbours(position, near, reach) if near else position
     for sq, letter in chosen.items():
         s = cb.piece_sizes(pieces, letter)
@@ -905,6 +915,18 @@ def obstacles(board, pieces, position, near=None, reach=2):
         base_h = min(s['base_height_mm'], s['height_mm']) / 1000
         out.append((c, s['base_mm'] / 2000, 0.0, base_h, name))
         out.append((c, s['body_mm'] / 2000, base_h, s['height_mm'] / 1000, name))
+    return out
+
+
+def standing_off(pieces):
+    """The captured pieces standing on the table beside the board, as `obstacles` gives those on it."""
+    out = []
+    for point, up, letter in pieces.get('put_off', []):
+        s = cb.piece_sizes(pieces, letter)
+        # As tall and as wide as it is, and as far off as it may stand.
+        wide = max(s['base_mm'], s['body_mm']) / 2000 + CAPTURE_OFF
+        out.append((np.asarray(point, float), wide, 0.0, s['height_mm'] / 1000,
+                    f'the captured {cb.NAMES[letter.lower()]} put down before'))
     return out
 
 
@@ -1062,6 +1084,10 @@ def capture_spots(board, thickness):
     return [(p, board.up) for _, p in sorted(out, key=lambda o: o[0])]
 
 
+#: What a plan, and its refusals, call it.
+OFF_SPOT = 'the spot off the board'
+
+
 def choose_capture_spot(arm, board, pieces):
     """The first capture spot the tallest piece can be put down on, straight down if any can."""
     thickness = pieces.get('board_thickness_mm', 0) / 1000
@@ -1080,6 +1106,94 @@ def choose_capture_spot(arm, board, pieces):
     return best
 
 
+def put_off_before(position, first, folder=None):
+    """
+    Where the arm put this game's captured pieces down, from its trials: [(point on the table, up,
+    letter)], oldest first. Going back from the newest trial, a position with fewer pieces than a
+    later one is of the game before. A trial from before the spot was kept (2026-12-25) put it on
+    `first` (point, up), the one spot there was.
+    """
+    folder = TRIALS if folder is None else pathlib.Path(folder)
+    letters = {name: letter for letter, name in cb.NAMES.items()}
+    count, out = len(position), []
+    for path in sorted(folder.glob('chess-*.yaml'), reverse=True):
+        try:
+            trial = yaml.safe_load(path.read_text()) or {}
+            before = len(cb.parse_fen(trial['position_before']))
+        except (OSError, KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError):
+            continue
+        if before < count:
+            break
+        count = before
+        for step in trial.get('steps') or []:
+            if step.get('to') != 'off the board' or step.get('piece') not in letters:
+                continue
+            if step.get('put_off_mm'):
+                point = np.array(step['put_off_mm'], float) / 1000
+            elif step.get('placed') and first is not None:
+                point = first[0]
+            else:
+                continue
+            up = np.array([0.0, 0.0, 1.0]) if first is None else first[1]
+            out.append((point, up, letters[step['piece']]))
+    return out[::-1]
+
+
+def free_spots(arm, board, pieces, first):
+    """
+    Where the next captured piece may go, `first` (point, up) if nothing stands there, else beside
+    the ones put down before (pieces['put_off']): along the board's edge in a row, then rows further
+    out, nearest `first` first; at most CAPTURE_TRIES that the tallest piece can be put down on.
+    With none free, [`first`]: the person is asked whether it is clear.
+    """
+    point, up = first
+    before = [np.asarray(p, float) for p, _, _ in pieces.get('put_off', [])]
+    if not before:
+        return [first]
+    d = point - board.centre
+    f, r = float(d @ board.file_axis), float(d @ board.rank_axis)
+    out, along = ((board.file_axis * math.copysign(1, f), board.rank_axis) if abs(f) > abs(r) else
+                  (board.rank_axis * math.copysign(1, r), board.file_axis))
+    axis = pan_axis()
+    spots = []
+    for row in range(3):
+        for k in range(-8, 9):
+            p = point + CAPTURE_APART * (row * out + k * along)
+            reach = math.hypot(p[0] - axis[0], p[1] - axis[1])
+            if (row or k) and not CAPTURE_REACH[0] <= reach <= CAPTURE_REACH[1]:
+                continue
+            if all(np.linalg.norm((p - q)[:2]) >= CAPTURE_APART - 1e-6 for q in before):
+                spots.append((math.hypot(row, k), p))
+    tall = max(pieces['pieces'].values(), key=lambda s: s['height_mm'])
+    others = board_block(board, pieces) + standing_off(pieces)
+    good = []
+    for _, p in sorted(spots, key=lambda s: s[0]):
+        try:
+            plan_grip_at(arm, board, p, up, tall, others, 0.05, held=True, table=(p, up))
+        except kin.Unreachable:
+            continue
+        good.append((p, up))
+        if len(good) == CAPTURE_TRIES:
+            break
+    if not good:
+        say('  WARN  no free spot left beside the board for a captured piece: it goes to the first one '
+            'again. Take the captured pieces off the table there')
+        pieces['put_off'] = []
+    return good or [first]
+
+
+def on_a_spot(spots, plan):
+    """plan(spot) with the first of `spots` it can be done with; a refusal not about the spot is final."""
+    for n, spot in enumerate(spots):
+        try:
+            return plan(spot)
+        except PlanError as exc:
+            if n + 1 == len(spots) or OFF_SPOT not in str(exc):
+                raise
+            say(f'  the next spot off the board, then: {exc}')
+    raise PlanError('no spot off the board to try')
+
+
 def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
     """One piece from square a to square b (or the capture spot) at a given lift: both grips."""
     sizes = cb.piece_sizes(pieces, letter)
@@ -1091,7 +1205,7 @@ def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
         raise PlanError(f'cannot pick the {name} on {a}: {exc}') from exc
     if b == cb.CAPTURED:
         point, up = spot
-        where, near_b = 'the spot off the board', board_block(board, pieces)
+        where, near_b = OFF_SPOT, board_block(board, pieces) + standing_off(pieces)
     else:
         point, up, where = board.centre_of(b), board.up, b
         near_b = obstacles(board, pieces, occupied, b)
@@ -3489,6 +3603,9 @@ def run_move(arm, plan, args, seen, look=None, near=None):
             if got is not None:
                 done['near_place'] = got
         step('Put it down')
+        if p['to'] == cb.CAPTURED:
+            # From here on it may stand there, let go or dropped: the next one goes beside it.
+            done['put_off_mm'] = [round(float(v) * 1000, 1) for v in p['plane'][0]]
         arm.move(p['place']['pinch'], speed=bus.SPEED / 2, label='down', careful=True)
         done['nudge_place_mm'] = nudge(arm, p['place']['pinch'])
         if near is not None:
@@ -3529,7 +3646,7 @@ def read_position(args):
     return cb.parse_fen(cb.START), 'the starting position'
 
 
-def plan_first(arm, board, pieces, position, moves, q0, reach, spot, look, wait, record):
+def plan_first(arm, board, pieces, position, moves, q0, reach, spots, look, wait, record):
     """
     The first of `moves` that can be planned: a square too crowded for the jaws refuses a move the
     reach map lets through (2026-12-23 f7f5: pawns on e5, g5 and f4), and only planning it says so.
@@ -3538,7 +3655,8 @@ def plan_first(arm, board, pieces, position, moves, q0, reach, spot, look, wait,
     asked, refused = moves[0], {}
     for move in moves:
         try:
-            plan = plan_move(arm, board, pieces, position, move, q0, reach, spot, look=look, wait=wait)
+            plan = on_a_spot(spots, lambda spot, move=move: plan_move(
+                arm, board, pieces, position, move, q0, reach, spot, look=look, wait=wait))
         except MoveRefused as exc:
             refused[move] = str(exc)
             if len(moves) > 1:
@@ -3551,6 +3669,25 @@ def plan_first(arm, board, pieces, position, moves, q0, reach, spot, look, wait,
     if len(refused) > 1:
         record['refused'] = refused
     raise MoveRefused(refused[asked] + (f' (nor could it make {", ".join(moves[1:])})' if len(moves) > 1 else ''))
+
+
+def capture_row(arm, board, pieces, position, moves, reach):
+    """The spots to try for a captured piece, [None] if no move takes one; those standing go into `pieces`."""
+    if not any(b == cb.CAPTURED for move in moves for _, b, _ in cb.steps(position, move)[0]):
+        return [None]
+    if reach.get('capture_spot_mm'):
+        first = (np.array(reach['capture_spot_mm']) / 1000, board.up)
+    else:
+        found = choose_capture_spot(arm, board, pieces)
+        if found is None:
+            return [None]       # plan_move refuses it by name
+        first = found[0]
+    pieces['put_off'] = put_off_before(position, first)
+    spots = free_spots(arm, board, pieces, first)
+    if pieces['put_off']:
+        say(f'  {len(pieces["put_off"])} captured before in this game: the next goes beside, '
+            f'{np.linalg.norm(spots[0][0] - first[0]) * 1000:.0f} mm from the first spot')
+    return spots
 
 
 def cmd_move(args):
@@ -3566,9 +3703,6 @@ def cmd_move(args):
     camera = args.camera or str(board_record.get('camera', '1'))
     position, source = read_position(args)
     say(f'  board {board_path.name}; position ({source}): {cb.to_fen(position)}')
-    spot = None
-    if reach.get('capture_spot_mm'):
-        spot = (np.array(reach['capture_spot_mm']) / 1000, board.up)
     port = args.port or bus.find_port()
     arm = ChessArm(port)
     say(f'  arm on {port}')
@@ -3590,9 +3724,10 @@ def cmd_move(args):
             state = None
             board = planning(measured)
         wait = look_pose(measured, q0) if getattr(args, 'wait', 'upright') == 'board' else None
+        spots = capture_row(arm, board, pieces, position, [args.move, *getattr(args, 'instead', [])], reach)
         try:
             plan = plan_first(arm, board, pieces, position, [args.move, *getattr(args, 'instead', [])],
-                              q0, reach, spot, look_q, wait, record)
+                              q0, reach, spots, look_q, wait, record)
         except PlanError as exc:
             raise PlanError(f'{exc}.{fold_advice(arm, q0)}') from exc
         move = plan['move']
@@ -3645,14 +3780,16 @@ def cmd_move(args):
                 f'{moved:.1f} mm from where the plan had it, {since:.1f} mm from where it was measured')
             if moved < LOOK_KEEP * 1000:
                 return plan_
-            again = plan_from_look(arm_, planning(now), pieces, position, plan_, spot)
+            again = on_a_spot(spots, lambda spot: plan_from_look(
+                arm_, planning(now), pieces, position, plan_, spot))
             record['plan_after_look'] = plan_record(again)
             return dict(again, position=position)
         if plan['turned']:
             record['turned_aside_deg'] = [round(math.degrees(q0['shoulder_pan']), 1),
                                           round(math.degrees(plan['turned']['shoulder_pan']), 1)]
         if any(p['to'] == cb.CAPTURED for p in plan['steps']):
-            pp.wait('A piece will be put down off the board: is that spot clear?')
+            pp.wait('A piece will be put down off the board'
+                    + (', beside the ones before' if pieces.get('put_off') else '') + ': is that spot clear?')
         record['plan'] = plan_record(plan)
         if args.plan_only:
             say('\n  planned only: nothing moved')
