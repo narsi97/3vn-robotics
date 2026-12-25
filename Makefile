@@ -644,9 +644,10 @@ arm-test: camera-host
 #                                    planned), --no-close-looks (the first look only), --no-look
 #                                    (no wrist camera at all)
 #   make chess-look SQUARE=e4        where the piece landed, from the wrist camera
-#   make chess-rest                  let the arm down from its upright rest, into a hand
+#   make chess-rest                  let the arm down from where it waits, into a hand
 #   make chess-test                  offline tests: no arm, no camera
-# Between moves the arm holds itself folded upright, jaws up, clear of the board.
+# Between moves the arm holds itself over the board, where it looks from (ARGS='--wait upright':
+# folded upright, jaws up, clear of the board).
 # WRIST_CAMERA: chess-board finds it, the camera whose picture shows the gripper's
 # fingers (numbers change as cameras come and go); chess-move and chess-look then use
 # the camera the board was measured with.

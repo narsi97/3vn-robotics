@@ -25,6 +25,12 @@ INSTALL_HINT = ('Stockfish is not installed, so the arm plays random legal moves
                 'this Mac: brew install stockfish (Homebrew, from brew.sh), then restart the app.')
 
 
+#: Moves kept ready in case the arm cannot make the chosen one (a square too crowded for its
+#: jaws, which only planning the move tells), and the engine's think for each: a second in all.
+INSTEAD = 6
+INSTEAD_MS = 150
+
+
 def find_stockfish():
     found = shutil.which('stockfish')
     if found:
@@ -42,6 +48,17 @@ class Opponent:
 
     def choose(self, fen, allowed):
         raise NotImplementedError
+
+    def next_best(self, fen, allowed, first, count=INSTEAD):
+        """Up to `count` moves to make instead of `first`, best first, if the arm turns out unable to."""
+        left, out = [m for m in allowed if m != first], []
+        while left and len(out) < count:
+            out.append(self.quick_choice(fen, left))
+            left.remove(out[-1])
+        return out
+
+    def quick_choice(self, fen, allowed):
+        return self.choose(fen, allowed)[0]
 
     def close(self):
         pass
@@ -95,17 +112,21 @@ class StockfishOpponent(Opponent):
                 return line.strip()
         raise RuntimeError(f'Stockfish did not say {word} in {timeout:.0f} s')
 
-    def choose(self, fen, allowed):
+    def quick_choice(self, fen, allowed):
+        return self.choose(fen, allowed, min(self.think_ms, INSTEAD_MS))[0]
+
+    def choose(self, fen, allowed, think_ms=None):
         if not allowed:
             raise ValueError('no move to choose from')
+        think_ms = think_ms or self.think_ms
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
                 self._start()
             self._send('ucinewgame')
             self._send(f'position fen {fen}')
             # searchmoves: only the moves the arm can make today are looked at.
-            self._send(f'go movetime {self.think_ms} searchmoves {" ".join(sorted(allowed))}')
-            line = self._until('bestmove', timeout=self.think_ms / 1000 + 15)
+            self._send(f'go movetime {think_ms} searchmoves {" ".join(sorted(allowed))}')
+            line = self._until('bestmove', timeout=think_ms / 1000 + 15)
         move = line.split()[1]
         if move not in allowed:
             return random.choice(sorted(allowed)), f'Stockfish gave {move}, not one the arm can make: random'

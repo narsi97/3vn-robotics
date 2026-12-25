@@ -87,7 +87,7 @@ function renderBar(s) {
     arm.by = s.job.title;
   }
   const armWords = {
-    'held upright': 'holding itself upright', holding: 'holding (motors on)', limp: 'limp',
+    'held upright': 'holding itself upright', 'waiting over the board': 'waiting over the board (motors on)', holding: 'holding (motors on)', limp: 'limp',
     unknown: 'not known yet',
   }[arm.state] || arm.state;
   const held = s.game && s.game.held;
@@ -696,7 +696,7 @@ function renderTurn(s) {
       el('p', { class: 'big' }, `The arm is making ${(g.pending && g.pending.san) || job.meta.move}`),
       el('p', {}, job.question ? 'It is waiting for you: answer its question at the top of the page.'
         : lateStop(s) ? 'Stop did not work: what to do is at the top of the page.'
-        : 'Keep your hands clear of the board until it is back at its rest. Stop (top right) holds it where it is.'));
+        : 'Keep your hands clear of the board until it has stopped and it is your turn. Stop (top right) holds it where it is.'));
   } else if (s.busy) {
     parts.push(el('p', { class: 'eyebrow' }, 'Wait'),
       el('p', { class: 'big' }, job.title),
@@ -760,7 +760,7 @@ function armTurn(s) {
     el('p', {}, `${cap(NAME[piece.toLowerCase()])} ${p.uci.slice(0, 2)} → ${p.uci.slice(2, 4)}`, el('span', { class: 'muted' }, ` · ${p.how}`)));
   if (p.cannot) out.push(el('p', { class: 'warn-line' }, `The arm cannot make it: ${p.cannot}. Make it on the real board, then press "I made it by hand".`));
   if (p.note) out.push(el('p', { class: 'warn-line' }, p.note));
-  const refusedPlan = tried && /No safe way|cannot reach that grip|out of the arm's reach/.test(tried.words || '');
+  const refusedPlan = tried && /No safe way|cannot (put|pick) the|cannot reach that grip|out of the arm's reach/.test(tried.words || '');
   if (tried) out.push(el('p', { class: 'problem' }, `Its last try did not finish: ${tried.words}`),
     el('p', { class: 'muted' }, refusedPlan
       ? 'The mover\'s own checks refused this move from here: choose another, or make it by hand.'
@@ -942,6 +942,9 @@ function renderPlaySettings(s, force = false) {
         g.stockfish ? `${g.opponent_note}. Level 0 is the weakest, 20 the strongest; only the moves the arm can make are looked at.` : g.opponent_note)),
     check('step', 'Ask before each phase of a move', 'to the grip, the lift, the put-down: each waits for Go on'),
     check('look', 'Look for the board before each move', 'in case it was nudged since the last look'),
+    el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: st.wait === 'board',
+      onchange: (e) => set({ wait: e.target.checked ? 'board' : 'upright' }) }),
+    el('span', {}, 'Wait over the board between moves', el('small', {}, 'quicker; off: it folds itself upright, clear of the board'))),
     check('plan_only', 'Plan only', 'the arm plans and checks each move, and moves nothing'),
     el('h4', {}, 'The next new game'),
     el('div', { class: 'settings-grid' },

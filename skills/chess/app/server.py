@@ -58,9 +58,15 @@ DEFAULTS = {
     'kinds': ['p', 'k'],        # the pieces in the game: what the arm handles today
     'step': True,               # the mover asks before each phase of a move
     'look': True,               # it looks for the board before each move
+    'wait': 'board',            # between moves the arm waits over the board | upright, clear of it
     'plan_only': False,         # plan and check the arm's moves, move nothing
 }
 
+
+#: What the mover says when it leaves the arm holding itself over the board, and when it could not
+#: make the move asked for and makes one of the others given (--instead).
+WAITS_OVER = 'The arm waits over the board, holding itself'
+INSTEAD = re.compile(r'^\s*INSTEAD of (\w+): (\w+)$')
 
 NOT_MEASURED = 'The board has not been measured yet: do "Measure the board" first.'
 
@@ -157,7 +163,7 @@ class App:
 
     def set_settings(self, changes):
         allowed = {'camera', 'white_sits', 'shots', 'arm_side', 'opponent', 'level', 'kinds', 'step',
-                   'look', 'plan_only'}
+                   'look', 'wait', 'plan_only'}
         bad = set(changes) - allowed
         if bad:
             raise ValueError(f'unknown settings: {", ".join(sorted(bad))}')
@@ -166,6 +172,8 @@ class App:
             changes['kinds'] = sorted(set(kinds) | {'k'}, key='pnbrqk'.index)
         if 'white_sits' in changes and changes['white_sits'] not in (None, 'near', 'far', 'left', 'right'):
             raise ValueError('white sits near, far, left or right of the arm')
+        if 'wait' in changes and changes['wait'] not in ('board', 'upright'):
+            raise ValueError('the arm waits over the board or upright')
         if 'arm_side' in changes and changes['arm_side'] not in ('w', 'b'):
             raise ValueError('the arm plays w or b')
         if 'camera' in changes and changes['camera'] is not None:
@@ -272,6 +280,8 @@ class App:
                 arm = 'limp'
         if job.name in ('move', 'first_look') and job.returncode == 0 and 'planned only' not in text:
             arm = 'held upright'
+        if any(WAITS_OVER in line for line in out):
+            arm = 'waiting over the board'
         if job.name in ('board', 'look') and arm is None and 'torque is on' not in text:
             arm = 'limp'
         with self.lock:
@@ -506,7 +516,13 @@ class App:
             self.pending.pop('note', None)
             move = self.pending['uci']
             fen = self.game.position.fen()
-        args = ['move', move, '--fen', fen, '--pieces', str(self.paths.pieces), *self._camera_arg()]
+            instead = []
+            if self.pending.get('how') != 'chosen by you':        # yours is yours: no other in its place
+                instead = self.opponent.next_best(fen, self.arm_moves()[0], move)
+        args = ['move', move, '--fen', fen, '--pieces', str(self.paths.pieces), *self._camera_arg(),
+                '--wait', self.settings['wait']]
+        if instead:
+            args += ['--instead', ','.join(instead)]
         if not self.settings['step']:
             args.append('--no-step')
         if not self.settings['look']:
@@ -520,14 +536,30 @@ class App:
         return self.start('move', args, f'The arm\'s move {self.pending["san"]}', meta={'move': move},
                           on_end=done)
 
+    def _follow_instead(self, job):
+        """The mover found no way to make the move chosen and makes another: the page's move is that one."""
+        with self.lock:
+            for line in job.output():
+                m = INSTEAD.match(line)
+                if m and self.pending and self.pending.get('uci') == m.group(1):
+                    asked, move = m.groups()
+                    pos = self.game.position
+                    self.pending = {'uci': move, 'san': pos.san(move), 'at': now(),
+                                    'how': f'{self.pending["how"]}, instead of {pos.san(asked)}: '
+                                           'no room there for the jaws'}
+                    job.title = f'The arm\'s move {self.pending["san"]}'
+
     def _arm_move_ended(self, job, move, fen, started):
         trial = None
         for path in sorted(self.paths.trials.glob('chess-*.yaml'), reverse=True):
             if path.stat().st_mtime >= started - 1:
                 record = sf.read_yaml(path) or {}
-                if record.get('move') == move:
+                if record.get('asked', record.get('move')) == move:
                     trial = (path, record)
                     break
+        self._follow_instead(job)
+        if trial:
+            move = trial[1]['move']                 # one of the others, if it could not make that one
         with self.lock:
             outcome = trial[1].get('outcome') if trial else None
             result = {'move': move, 'trial': self.paths.plain(trial[0]) if trial else None,
@@ -628,7 +660,7 @@ class App:
         def look(job):
             if job.returncode == 0 and 'limp' in (self.arm.get('state') or ''):
                 self.start('look', args, f'Measuring the landing on {square}', meta={'square': square})
-        if self.arm.get('state') in ('held upright', 'holding', 'unknown'):
+        if self.arm.get('state') in ('held upright', 'waiting over the board', 'holding', 'unknown'):
             return self.start('rest', ['rest'], 'Letting the arm down, to measure the landing',
                               meta={'then': f'measure {square}'}, on_end=look)
         return self.start('look', args, f'Measuring the landing on {square}', meta={'square': square})
@@ -701,6 +733,8 @@ class App:
 
     def state(self):
         job = self.runner.job
+        if job and job.name == 'move' and self.runner.busy():
+            self._follow_instead(job)
         ports = self.ports()
         return {
             'mode': 'fake' if self.fake else 'real',
