@@ -1104,6 +1104,42 @@ class Page(unittest.TestCase):
         self.assertIn('Reach map', current[0])
         self.assertEqual(still, current[0], 'the next Tab goes on from there, not from the top of the page')
 
+    def test_a_look_that_did_not_find_the_board_shows_its_own_picture_not_the_last_move_s(self):
+        # 2026-12-24: e6 made, then d5 stopped at its look, and the page showed e6's picture as d5's.
+        trials, out = self.app.paths.trials, self.app.paths.out
+        trials.mkdir(parents=True, exist_ok=True)
+        for name in ('look-move-1/seen.png', 'look-move-2/not-found.png'):
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            (out / name).write_bytes(b'png')
+        plain = self.app.paths.plain
+        reach_record(self.app.paths, board_record(self.app.paths.data, '2026-12-21_150000', latest=True), [])
+
+        def ends(move, stamp, **record):
+            fen = self.app.game.position.fen()
+            (trials / f'chess-2026-12-24_{stamp}.yaml').write_text(yaml.safe_dump(dict(record, move=move), width=70))
+            self.app.last = {'name': 'move', 'title': move, 'ok': record['outcome'] == 'done', 'stopped': False}
+            job = mock.Mock(output=lambda: [], returncode=0, stopped=False, title=move)
+            self.app._arm_move_ended(job, move, fen, 0)
+        self.app.arm_go = lambda: None          # the arm's runs are written here, not made
+        self.app.human_move('e2e4')
+        self.app.set_arm_move('e7e6')
+        ends('e7e6', '234147', outcome='done', cycle_s=90.1,
+             board_seen={'how': '20 corners', 'moved_mm': 11.6, 'picture': plain(out / 'look-move-1/seen.png')})
+        self.app.human_move('d2d4')
+        self.app.set_arm_move('d7d5')
+        self.app.last = None
+        ends('d7d5', '234433',
+             outcome='stopped: the board was not found from the look: the corners seen do not fit one board: 1.2 mm '
+                     f'apart over 21 corners (the picture: {plain(out / "look-move-2/not-found.png")})')
+        self.assertEqual([m['san'] for m in self.app.game.moves], ['e4', 'e6', 'd4'], 'the move made is kept')
+        card, arm, pictures = self.page('play', '''
+            return [$('#turn-card').textContent, $('#arm-card').textContent,
+                    $('#arm-card').querySelectorAll('img').map((i) => i.attrs.src)];''')
+        self.assertEqual(len(pictures), 1)
+        self.assertIn('look-move-2/not-found.png', pictures[0])
+        self.assertIn('could not find the board', arm)
+        self.assertNotIn('put it back on', card)
+
     def test_the_play_page_asks_for_what_is_missing_and_never_says_0_squares(self):
         look = '''const card = $('#turn-card'), arm = $('#arm-card').textContent;
                   const open = $('#board-wrap').querySelectorAll('.clickable').length;

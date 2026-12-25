@@ -764,6 +764,7 @@ function armTurn(s) {
   if (tried) out.push(el('p', { class: 'problem' }, `Its last try did not finish: ${tried.words}`),
     el('p', { class: 'muted' }, refusedPlan
       ? 'The mover\'s own checks refused this move from here: choose another, or make it by hand.'
+      : tried.unseen ? 'It stopped at the look, before it touched a piece: there is nothing to put back. The moves made before it stand.'
       : `If the ${NAME[piece.toLowerCase()]} moved, put it back on ${p.uci.slice(0, 2)} before it tries again.`));
   else if (notStarted) out.push(el('p', { class: 'problem' }, s.last.problem));
   out.push(el('div', { class: 'row' },
@@ -835,7 +836,12 @@ function renderArmCard(s) {
         + `${result.promotion ? ` ${result.promotion}` : ''}`));
   } else if (result && !result.ok && !(g.arm_turn && g.pending && g.pending.uci === result.move)) {
     parts.push(el('h3', {}, `The arm's ${result.move}`), el('p', { class: 'problem' }, result.words));
+    if (result.unseen) parts.push(unseenFigure(result.unseen));
     if (result.look && result.look.url) parts.push(lookFigure(result.look));
+    card.replaceChildren(...parts);
+    return;
+  } else if (result && !result.ok && result.unseen) {        // not the last move's look, which found it
+    parts.push(el('h3', {}, 'Its last try'), unseenFigure(result.unseen));
     card.replaceChildren(...parts);
     return;
   } else if (result && !result.ok && result.look && result.look.url) {
@@ -875,6 +881,11 @@ function renderArmCard(s) {
       el('span', { class: 'muted' }, 'how far the piece is from its square\'s centre, with the wrist camera held above it')));
   }
   card.replaceChildren(...parts);
+}
+
+function unseenFigure(url) {
+  return el('figure', { class: 'look' }, picture(url, 'the look that did not find the board'),
+    el('figcaption', {}, 'What the wrist camera saw when it could not find the board.'));
 }
 
 function lookFigure(look) {

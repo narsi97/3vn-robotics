@@ -150,6 +150,7 @@ LOOK_WARMUP = 10          # pictures thrown away while the camera sets its expos
 LOOK_SETTLE_S = 1.0
 LOOK_FRAMES = 2           # pictures, the board found in each: they must agree
 LOOK_AGREE = 0.0015       # m
+LOOK_TRIES = 3            # looks for the whole board, each LOOK_FRAMES pictures, before it gives up
 LOOK_KEEP = 0.0007        # m: a board found no further than this from the plan's is not planned again
 #: How far a hand may have moved the board since the last look: past board_find's 12 mm the
 #: board's own edge tells it from the look-alikes a square away (2026-12-21 16:37: 23 mm).
@@ -1477,23 +1478,32 @@ def look_at_board(arm, eye, measured, board_path, state, look_q):
     if not first:
         offsets = np.array([[math.nan, math.nan] if o is None else o for o in state['reference']['offsets_mm']],
                            float) / 1000
-    founds = []
-    for image, q in eye.pictures(arm):
-        cib = eye.camera_in_base(q)
-        try:
-            found = bf.find(image, prior, cib, k, d, offsets,
-                            rms_max=LOOK_FIRST_RMS if first else bf.FIT_RMS_MAX, wide=LOOK_WIDE)
-        except bf.NotFound as exc:
-            folder = OUT / f'look-move-{stamp()}'
-            folder.mkdir(parents=True, exist_ok=True)
-            import cv2  # noqa: PLC0415
-            cv2.imwrite(str(folder / 'not-found.png'), image)
-            raise RuntimeError(f'the board was not found from the look: {exc} '
-                               f'(the picture: {plain_path(folder / "not-found.png")})') from exc
-        founds.append((found, image, cib))
-    apart = max(furthest_mm(f['board'], founds[0][0]['board']) for f, _, _ in founds)
-    if apart > LOOK_AGREE * 1000:
-        raise RuntimeError(f'the look\'s pictures put the board {apart:.1f} mm apart: was the arm still?')
+    folder = OUT / f'look-move-{stamp()}'
+    for attempt in range(1, LOOK_TRIES + 1):
+        founds, why = [], None
+        for image, q in eye.pictures(arm):
+            cib = eye.camera_in_base(q)
+            try:
+                found = bf.find(image, prior, cib, k, d, offsets,
+                                rms_max=LOOK_FIRST_RMS if first else bf.FIT_RMS_MAX, wide=LOOK_WIDE, grid=True)
+            except bf.NotFound as exc:
+                why = f'the board was not found from the look: {exc}'
+                break
+            founds.append((found, image, cib))
+        if why is None:
+            apart = max(furthest_mm(f['board'], founds[0][0]['board']) for f, _, _ in founds)
+            if apart <= LOOK_AGREE * 1000:
+                break
+            why = f'the look\'s pictures put the board {apart:.1f} mm apart: was the arm still?'
+        folder.mkdir(parents=True, exist_ok=True)
+        import cv2  # noqa: PLC0415
+        path = folder / f'not-found{"" if attempt == 1 else attempt}.png'
+        cv2.imwrite(str(path), image)
+        path.with_suffix('.yaml').write_text(yaml.safe_dump({'joints_rad': pp.rounded(q), 'why_not': why},
+                                                            sort_keys=False))
+        if attempt == LOOK_TRIES:
+            raise RuntimeError(f'{why} (the picture: {plain_path(path)})')
+        say(f'  {why}: looking again')
     found, image, cib = founds[-1]
     picture = bf.draw(image, found, cib, k, d, offsets)
     now = datetime.datetime.now().isoformat(timespec='seconds')
