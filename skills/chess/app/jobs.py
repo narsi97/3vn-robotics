@@ -257,6 +257,10 @@ class Job:
             return 'sent'
         return 'waiting' if self.question is not None else 'still' if self.name in NEVER_MOVE else 'moving'
 
+    def stop_late(self):
+        with self.lock:
+            return self._stopping() not in (None, 'sent')
+
     def kill(self):
         if self.proc is not None and self.proc.poll() is None:
             self.proc.kill()

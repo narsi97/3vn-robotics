@@ -842,6 +842,57 @@ class Server(unittest.TestCase):
         self.app.game.push(move, 'you')
         self.app.choose_arm_move()
 
+    def test_rest_pressed_again_does_not_call_off_the_question_it_waits_for(self):
+        # 2026-12-25: five times Rest, then Rest or Stop again before its button came, and the arm still holding.
+        # A run as the mover's rest: slow to reach the arm, then its question, called off by a Ctrl-C.
+        rest = ("import time\ntime.sleep(1.5)\ntry:\n a = input('>>> Support the arm, then press Enter on an empty line "
+                "to release torque; anything else keeps it holding. ')\nexcept KeyboardInterrupt:\n a = 'keep'\n"
+                "print('  torque off' if a == '' else '  still holding')")
+        move = ("import time\nprint('  torque on, holding', flush=True)\ntry:\n time.sleep(30)\n"
+                "except KeyboardInterrupt:\n print('  STOPPED: stopped by the person at the arm')\n")
+        asks = move + ' time.sleep(1)\n' + '\n'.join(' ' + line for line in rest.split('\n')[2:])
+        script = {'rest': rest, 'move': move}
+
+        def argv(args, first_look=False):
+            ends = '\nraise SystemExit(1)' if args[0] == 'move' else ''      # a stopped move fails
+            return [sys.executable, '-I', '-c', script[args[0]] + ends]
+
+        def question():
+            end = time.monotonic() + 15
+            while time.monotonic() < end:
+                job = self.app.runner.job
+                q = job.state()['question']
+                if q and q['kind'] == 'release':
+                    return job, q
+                time.sleep(0.02)
+            self.fail('its question never came')
+
+        def twice():
+            for _ in range(3):
+                self.assertEqual(self.call('/api/rest', {})[0], 200)
+                time.sleep(0.2)
+        with mock.patch.object(self.app, 'mover_argv', side_effect=argv):
+            twice()
+            job, q = question()
+            self.call('/api/rest', {})                      # at the question itself
+            time.sleep(0.3)
+            self.assertEqual(self.app.runner.job.state()['question']['id'], q['id'])
+            self.call('/api/answer', {'text': '', 'id': q['id']})
+            self.assertTrue(job.wait(10))
+            self.assertEqual(self.app.arm['state'], 'limp')
+            for script['move'] in (move, asks):             # one that ends unasked, and one that asks
+                run = self.app.start('move', ['move'], 'The arm\'s move')
+                while not any('torque on' in line for line in run.output()):
+                    time.sleep(0.02)
+                twice()
+                job, q = question()
+                self.assertEqual(job.name, 'rest' if script['move'] is move else 'move')
+                self.call('/api/answer', {'text': '', 'id': q['id']})
+                self.assertTrue(job.wait(10))
+                self.assertEqual(self.app.arm['state'], 'limp')
+                time.sleep(0.3)
+                self.assertFalse(self.app.runner.busy(), 'let down once, not asked again')
+
     def test_the_arm_is_given_other_moves_and_the_page_follows_the_one_it_makes(self):
         reach_record(self.app.paths, board_record(self.app.paths.data, '2026-12-21_150000', latest=True))
         self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
@@ -1139,6 +1190,53 @@ class Page(unittest.TestCase):
         self.assertIn('look-move-2/not-found.png', pictures[0])
         self.assertIn('could not find the board', arm)
         self.assertNotIn('put it back on', card)
+
+    def test_where_a_question_s_buttons_come_the_page_says_what_it_waits_for(self):
+        question = {'id': 3, 'kind': 'step', 'text': 'Down to it',
+                    'buttons': [{'label': 'Go on', 'answer': '', 'style': 'primary'}]}
+        job = {'name': 'move', 'title': 'The arm\'s move d5', 'meta': {'move': 'd7d5'}, 'question': question,
+               'stopping': None, 'stopped': False, 'started': 1.0, 'log': [], 'output': []}
+        box = '''const box = $('#question');
+                 const seen = () => [box.hidden, box.textContent, box.querySelectorAll('button')
+                   .filter((b) => b.className === 'primary' && b.textContent === 'Go on').length,
+                   $('.value', $('#chip-run')).textContent];
+                 const rest = $('#btn-rest');'''
+        press = box + '''const before = seen();
+                 let took; const real = globalThis.fetch;
+                 globalThis.fetch = (path, how) => (path === '/api/answer' ? new Promise((r) => { took = r; }) : real(path, how));
+                 $('#q-buttons').querySelector('button').click();
+                 await refresh();                                // the app, slow, still shows the question
+                 const sent = seen();
+                 took({ ok: false, statusText: 'no', json: async () => ({ error: 'the app did not take it' }) });
+                 await settle();
+                 return [before, sent, seen()];'''
+        before, sent, back = self.page('play', press, busy=True, job=job)
+        self.assertEqual((before[0], before[2]), (False, 1))
+        self.assertIn('waiting for you', before[3])
+        self.assertEqual((sent[0], sent[2]), (False, 0))
+        self.assertIn('Sending your answer: Go on', sent[1])
+        self.assertNotIn('waiting for you', sent[3])
+        self.assertEqual(back, before, 'an answer not taken: the buttons come back')
+        quiet = dict(job, question=None)
+        for run, words in ((dict(quiet, name='rest'), 'Reaching the arm'),
+                           (dict(quiet, name='rest', output=['>>> Type go to switch torque on: go']), 'goes up off the board'),
+                           (dict(quiet, stopped=True, stopping='sent'), 'Stopping'),
+                           (quiet, None),
+                           (dict(quiet, name='rest', output=['>>> then release torque; ']), None)):
+            hidden, said, rest = self.page('play', box + "return [box.hidden, box.textContent, 'disabled' in rest.attrs || !!rest.disabled];",
+                                           busy=True, job=run)
+            self.assertEqual(hidden, words is None, run)
+            if words:
+                self.assertIn(words, said)
+            self.assertEqual(rest, run['name'] == 'rest')
+
+    def test_an_arm_left_holding_is_offered_to_be_let_down(self):
+        look = '''const card = $('#turn-card');
+                  const b = card.querySelectorAll('button').find((n) => n.textContent === 'Let the arm down');
+                  if (b) { b.click(); await settle(); }
+                  return posted;'''
+        self.assertEqual(self.page('play', look, arm={'state': 'holding'}), [['/api/rest', {}]])
+        self.assertEqual(self.page('play', look, arm={'state': 'limp'}), [])
 
     def test_the_play_page_asks_for_what_is_missing_and_never_says_0_squares(self):
         look = '''const card = $('#turn-card'), arm = $('#arm-card').textContent;
