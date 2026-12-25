@@ -307,7 +307,7 @@ def look_step(paths, board_path=None):
                                          f'last {lst.replace("T", " ")}. Every move looks again first.')
     else:
         out.update(state='todo', summary='The arm has not looked at this board yet. With the pieces set up, '
-                                         'it comes up over the board, finds it, and goes to its upright rest. '
+                                         'it comes up over the board, finds it, and waits there. '
                                          'That look is what later moves are compared with.')
     if last and last.get('outcome') not in (None, 'done'):
         out.update(state='fail' if out['state'] != 'done' else 'warn',
@@ -356,9 +356,30 @@ PLAIN = (
                                                'moved far, or is something covering it? The picture is below.'),
     (r'the look\'s pictures put the board', 'The arm was not still during the look: the two pictures disagree. '
                                             'Try again.'),
-    (r'missed the (\w+) on (\w\d)', 'The jaw closed on nothing: the {0} on {1} was not where the plan had it '
-                                    '(the board moved, or the piece stands off its square). The arm went back up '
-                                    'to its upright rest.'),
+    (r'missed the (\w+) on (\w\d).*does not see it standing', 'The jaw missed the {0} on {1}, and the camera does not '
+                                                             'see it standing there any more. If it fell over, stand '
+                                                             'it up in the middle of {1}.'),
+    (r'missed the (\w+) on (\w\d).*\((\d+) tries\)', 'The arm went down {2} times at the {0} on {1} and could not get '
+                                                     'hold of it. Put it in the middle of {1}.'),
+    (r'missed the (\w+) on (\w\d)', 'The jaw closed on nothing: it was not round the {0} on {1}. Put it in the middle '
+                                    'of {1}.'),
+    (r'cannot bring the jaws down round the (\w+) on (\w\d): it stands (\d+) mm', 'The {0} on {1} stands {2} mm from '
+                                                                               'where the jaws can go down round it. '
+                                                                               'Put it in the middle of {1}.'),
+    (r'lost the (\w+) on the way from (\w\d) (to \w\d|off the board):', 'The {0} from {1} fell out of the jaw on its '
+                                                                       'way {2}. Stand it back up on {1}.'),
+    (r'cannot pick the (\w+) on (\w\d)', 'The jaws have no way down round the {0} on {1}: the pieces beside it are too '
+                                         'near, or the arm cannot reach round them.'),
+    (r'cannot put the (\w+) down on (\w\d)', 'The jaws have no room to put the {0} down on {1}: the pieces beside it '
+                                             'are too near, or the arm cannot reach round them.'),
+    (r'something is in the jaw', 'Something is in the jaw. Press Rest, hold the arm and a hand under the jaw, and let '
+                                 'it go; then fold the arm beside the board and try again.'),
+    (r'straight up, off the board', 'The arm cannot go up from where it stopped without touching a piece. Press Rest, '
+                                    'hold it, let it go, and fold it beside the board; then try again.'),
+    (r'out of the rest: the jaw would pass low|turning aside: ', 'The arm lies limp over the board, and coming up it '
+                                                                 'would sweep the pieces. Fold it beside the board '
+                                                                 'with a hand, its jaw low by the table, then try '
+                                                                 'again.'),
     (r'the arm moved since it was planned', 'The arm was moved by hand after the plan was made: let it settle, '
                                             'then try again.'),
     # so101_bus: a joint left behind its goal (no servo error): the arm holds where it stopped.

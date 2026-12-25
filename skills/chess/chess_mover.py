@@ -45,6 +45,8 @@ where it looks from (LOOK) or, with --wait upright, folded upright (PARK:
 the jaws pointing straight up over the base), or at the start of a session
 from the folded rest: if the fold faces the board, the arm first turns
 itself aside on its pan, still folded, then comes up out of the fold.
+A move stopped part way over the board, the arm kept holding there, goes
+on from there: straight up over the pieces near by first.
 Then it goes up where the wrist camera sees the whole board (LOOK) and
 finds it again: a hand may have nudged it since the last move. The first
 look after `board` takes the board to be where it was measured; every
@@ -53,17 +55,24 @@ again on the board where it is now (skills/chess/board_find.py). Then for
 each piece to move: open the jaw, over the piece; the camera looks again
 from there, close, and if the jaw is off the square as it sees it, the
 grip is planned again there and the arm goes over it again (NEAR); a
-pawn it looks at itself, its round head, over it and down at it, and
-moves the grip onto it (PIECE);
-straight down (a joint the servos left short of its goal sent on by as
-much); down there the camera looks once more; grip, straight up, over
+pawn it looks at itself, its round head, and moves the grip onto it
+(PIECE); straight down, stopping short of it to read what each joint
+lacks of where it was sent, the rest of the way sent on by as much;
+down there the camera looks once more. The jaw closes only with the
+pawn's head where it is held (GRIP_KEEP), and is not moved off a place
+that is good enough; else it goes up, over and down again, moved by what
+it saw, and one that came out worse is taken back between the two. Closed
+on nothing, or the pawn slipped out as it was lifted: up, looked at from
+above again, and another try, PICK_TRIES in all. Then straight up, over
 the new square (the same close look), straight down, where the jaw
 moves sideways by what the camera sees (DOWN), let go, straight up;
-then back to where it waits,
-powered, until the next move. If the jaws have no room for the move, the
-first of the --instead moves they have room for is made. A capture first puts the captured piece
-on a spot off the board; castling is the king's move and then the
-rook's (the rook's first if lifting it over the king leans too far).
+then back to where it waits, powered, until the next move. If the jaws
+have no room for the move, the first of the --instead moves they have
+room for is made. A capture first puts the captured piece on a spot off
+the board; castling is the king's move and then the rook's (the rook's
+first if lifting it over the king leans too far). A move of more than
+one piece that stopped part way goes on with --done, the squares whose
+pieces are moved already (the trial's own `steps` say which).
 Every leg is checked before torque goes on, the fingers against the
 pieces standing beside the square, and a square the reach map refused
 is refused. Each move goes to datasets/trials/chess-<time>.yaml.
@@ -99,6 +108,7 @@ import math
 import pathlib
 import sys
 import time
+import types
 
 import numpy as np
 import yaml
@@ -129,6 +139,11 @@ CALIBRATION = cb.RECORDS                       # the board, its reach, the wrist
 REST = {'shoulder_lift': -1.827, 'elbow_flex': 1.5693, 'wrist_flex': 1.3407,
         'wrist_roll': 1.5815, 'gripper': 0.0598}
 REST_TOLERANCE = 0.15    # rad, any joint but the pan
+START_PAST = 0.08        # rad: a joint left this far past its servo's limits by a hand comes back inside them
+UP_STEP, UP_STEPS = 0.01, 7      # m: straight up from where a move was stopped over the board, so far at a time
+#: rad: the jaw this far more open than it is told to be has something in it. Open and empty it stops
+#: 0.4 deg short; on a piece it is sent 1 to 4 deg past where it stopped (hold_lightly).
+JAW_BLOCKED = math.radians(0.8)
 #: Where the arm waits between moves with --wait upright, powered: folded upright, the jaws pointing straight up
 #: over the base. The whole gripper is then 200 mm or more over the table and within 91 mm of
 #: the pan axis, clear of a board right in front of the arm. The user's pose from the lab,
@@ -147,7 +162,15 @@ PARK = {'shoulder_lift': -1.55, 'elbow_flex': 1.50, 'wrist_flex': -1.50, 'wrist_
 LOOK = {'shoulder_lift': -1.46, 'elbow_flex': 0.55, 'wrist_flex': 1.55, 'wrist_roll': 1.57}
 LOOK_PAN = 0.12
 LOOK_WARMUP = 10          # pictures thrown away while the camera sets its exposure
-LOOK_SETTLE_S = 1.0
+LOOK_SETTLE_S = 1.0       # waited at least at the look, the arm up there swaying longest
+CLOSE_SETTLE_S = 0.4      # over a square and down at it
+#: The arm is still, for a picture, when no joint has turned further than STILL in STILL_S. 2026-12-23
+#: two moves stopped at the look, its pictures 1.6 and 1.7 mm apart, after a fixed second's wait.
+STILL = 0.0025            # rad: a servo's reading steps by 0.0015
+STILL_S = 0.3
+STILL_POLL_S = 0.05
+STILL_MOST_S = 3.0
+STILL_TRIES = 2           # the pictures taken again, had the arm moved while they were taken
 LOOK_FRAMES = 2           # pictures, the board found in each: they must agree
 LOOK_AGREE = 0.0015       # m
 LOOK_TRIES = 3            # looks for the whole board, each LOOK_FRAMES pictures, before it gives up
@@ -190,9 +213,8 @@ NEAR_TRIES = 1            # corrections at most; one more look after it, for the
 #: is clearly off (the board slid, the aim not learned there yet), further than these from
 #: where the aim expected; the look down there moves it for the rest. Not at a pick by the
 #: board's corners (no round top to look at): down there that look does not move the grip, so
-#: over it NEAR_KEEP stays.
+#: over it NEAR_KEEP stays. Nor at a pawn, seen itself (find_pawn): PIECE_KEEP.
 NEAR_KEEP_AIMED = 0.005   # m: over where it lets go
-PIECE_KEEP_AIMED = 0.003  # m: over a pawn's head
 #: Pictures that disagree (the arm still settling, 2026-12-21 16:27: 1.6 mm apart) are
 #: taken again this many times before the look gives up.
 LOOK_AGAIN = 1
@@ -211,19 +233,55 @@ DOWN_MAX = 0.008          # m: further, the look down there is not trusted to mo
 DOWN_TRIES = 1            # sideways moves at most where it lets go, looked at again
 #: rad: no joint turns further than this for a grip moved (aside) over a square or down at it
 #: (2026-12-21, offline: a grip planned again from scratch there took another closing line,
-#: the wrist turning 230 deg by the board).
-ASIDE_TURN = 0.1
-#: The piece to pick, not its square: a pawn's round head, found in the picture over the square
-#: (board_find.find_head) and down at it, between the jaws. The board's corners close by
-#: wandered 2-4 mm from look to look (2026-12-21 17:08, 17:36); the head was found in each of
-#: six pictures over b7. A grip moved by less than PIECE_KEEP (aimed: PIECE_KEEP_AIMED) is not
-#: moved; over the square by no more than PIECE_MAX, down at it (the jaws round it) only from
-#: PIECE_DOWN_KEEP to PIECE_DOWN_MAX, once each.
+#: the wrist turning 230 deg by the board). Close in, 12 mm along the reach turn the elbow 6 deg.
+ASIDE_TURN = 0.2
+#: The piece to pick, not its square: a pawn, found in the picture over the square and down at
+#: it, between the jaws, by its own outline (board_find.find_pawn: in the right place in all 50
+#: pictures of a pawn being picked, 2026-12-21 to 12-23). Over the square the grip is
+#: moved onto it when it is further off than PIECE_KEEP, by PIECE_MAX at most. That look, and
+#: how far the earlier ones were from what the pinch then needed (Aim), told where the pawn is
+#: down there within 2.5 mm along the fingers in 20 of the 21 picks since 2026-12-21 21:42,
+#: every one followed; the aim learned alone, in 8.
 ROUND_TOPS = ('p',)          # pieces whose top is a ball: the pawn's head
 PIECE_KEEP = 0.0015
 PIECE_MAX = 0.016
-PIECE_DOWN_KEEP = 0.0015
-PIECE_DOWN_MAX = 0.005
+#: Down at the pawn: where its head is in the open jaws, from the grip point, in the tool's
+#: frame: across them (+ toward the fixed jaw) and along the fingers' width (+ away from the
+#: camera). The 26 pawns looked at down there from 2026-12-21 to 12-24: the jaws held it with its
+#: head -1.2 to +4.1 mm along the fingers (16 of 16) and closed beside it at -2.7 mm and beyond
+#: or +5.3 and beyond (7 of 7: it is held by its ball, 18 mm up: off its middle it is squeezed out).
+#: Across, anywhere from -6.9 to +1.8 mm held. So the jaws close on a head no further than
+#: GRIP_KEEP from GRIP_ALONG (and from GRIP_ACROSS, a range). Further off, the jaw goes up, moves
+#: by what the camera saw, and comes down again on it, and the camera looks again; moved GRIP_FINE
+#: times it closes on one no further off than GRIP_MOST, else it does not try.
+#: Not moved sideways down there, a millimetre at a time, as before: a joint sent on by a
+#: degree or less sticks, then jumps (the shoulder lift lagged 1.0, 1.5, 2.0, 2.5 deg behind goals
+#: sent on and on, 12-23, and at h6, 20:39, 2.2 mm wanted became 7.3 mm: the pawn missed).
+GRIP_ALONG = 0.001           # m
+GRIP_ACROSS = (-0.0055, 0.0005)
+GRIP_AIM_ACROSS = -0.0005    # m: moved, the head is put here across the jaws, 3.5 mm from the fixed one
+GRIP_KEEP = 0.0025
+GRIP_MOST = 0.0035
+GRIP_FINE = 2                # times it is moved for GRIP_KEEP; after them GRIP_MOST will do
+GRIP_MOVE_MAX = 0.016        # m: further off than this, the head seen is not believed
+GRIP_PART = 0.6              # of what it should move, a neighbour in the way of all of it
+#: m: a pawn seen from above this much out of the way of the jaws, moved as far as they can be, is not gone
+#: down to: they would come down on it. (2026-12-21 23:31 d7 and 12-23 19:47 e7: not moved onto the pawn for
+#: a neighbour 3 mm away, down as planned, and closed beside it.)
+PIECE_LEFT = 0.005
+#: Of how far a pawn is seen off, so much is the arm's own error there, and the pieces beside it are off as
+#: much, the same way: 119 pairs of pawns side by side in 69 of the real pictures (2026-12-21 to 23), aimed as
+#: learned, one 4.0 mm off (median) and the other within 2.3 mm of this share of it. Taken to stand where
+#: the board had them, they were in the way of corrections that had room: d7 (12-21 23:31), e7 (12-23 19:47).
+#: Not so for a pawn found before and then missed: pushed by the jaws, it moved and they did not.
+SHARED = 0.7
+SHARED_MOST = 0.009          # m: further off than this the rest is the pawn's own: aimed as learned, 8 mm at most
+FINGER_GROW = 9              # px round the fingers' outlines, left out of the picture with them
+PICK_TRIES = 4               # times down at a piece, for a head off its place or a jaw closed on nothing
+PICK_TRIES_BLIND = 2         # a piece with no round top to look at: once more, moved as the board said
+#: Held, the jaw reads where it stopped, within 0.1 deg (the 26 pieces carried on 12-23), its goal SQUEEZE
+#: further closed. A jaw this share of the way to its goal has nothing in it any more.
+SLIPPED = 0.4
 #: The arm's own aim (Aim), learned from its camera's looks in the trials: each pick and place
 #: aimed where the looks before found the arm needs its grip. 2026-12-21 the pinch needed the
 #: grip 10 mm aside picking at b7 and 12 mm placing at b5, the same from run to run within
@@ -256,6 +314,25 @@ LANDED_PRIOR = 1.0
 #: 16:27: 6.2 -> 5.0 -> 3.2 mm at b7, 6.5 -> 4.7 -> 2.7 at b5, a third less each time.
 NUDGE_MM = 1.0
 NUDGE_TRIES = 4
+#: Round a pawn the camera sees, the camera says whether the jaw is where it should be: the joints
+#: are only sent on when they are this far short, and no more often than this.
+NUDGE_SEEN_MM = 2.0
+NUDGE_SEEN_TRIES = 2
+#: Going down, the arm stops this far over the piece and reads what each joint lacks of where it was sent
+#: (its weight and friction: 3 to 7 mm at the jaw, 2026-12-21 to 12-23, once 11.5); the rest of the way
+#: is sent that much on, LACK_MOST at most. The same joints going the same way lack the same.
+LACK_STOP = 0.015            # m
+LACK_MOST = 0.06             # rad
+#: ... but no further under where the jaw should be than this: the fingertips are planned 4 mm over the
+#: board, and a jaw stopping 8 mm over where it was sent is taken for one resting on something.
+LACK_LOW = 0.004             # m
+#: The pan carries no weight and does not turn on the way down: where it stops over the square is where the
+#: jaw goes down. Up to 1.1 deg short of where it was sent (12-23), 5 mm at the board; sent on by as
+#: little it sticks. So when it is more than PAN_KEEP off, it goes back PAN_RUNUP and comes again the way
+#: it came, sent on by what it lacked.
+PAN_KEEP = math.radians(0.25)      # 1 mm, 25 cm out
+PAN_RUNUP = 0.05                   # rad
+PAN_LACK_MOST = math.radians(1.5)
 
 # The jaws, from upstream's meshes (gripper_frame_link: z out of the tip,
 # the moving jaw on its -x side). The fixed jaw's inner face is the plane
@@ -675,6 +752,34 @@ class Grips:
             raise kin.Unreachable('the grip point misses its target')
         return q
 
+    def raised(self, q, up, lean=0.0):
+        """
+        q with the jaw `up` m higher, straight above where it is, and leaned out by `lean` rad more: the
+        pan and the roll as they are, only the three joints between them turned (their axes are
+        parallel: the lean is in their sum). Raises kin.Unreachable.
+        """
+        three = ('shoulder_lift', 'elbow_flex', 'wrist_flex')
+        total = sum(q[n] for n in three) - lean
+        goal = self.tool_at(q) + (0.0, 0.0, up)
+        out = goal[:2] - pan_axis()[:2]
+        out = np.append(out / np.linalg.norm(out), 0.0)
+
+        def at(x):
+            return {**q, **dict(zip(three, (x[0], x[1], total - x[0] - x[1])))}
+
+        def missed(x):
+            d = goal - self.tool_at(at(x))
+            return np.array([d @ out, d[2]])
+        x = np.array([q[n] for n in three[:2]])
+        for _ in range(30):
+            miss = missed(x)
+            if np.linalg.norm(miss) < 1e-4:
+                self._check_margin({n: at(x)[n] for n in self.arm_joints})
+                return at(x)
+            slope = np.stack([(miss - missed(x + dx)) / 1e-4 for dx in np.eye(2) * 1e-4], axis=1)
+            x = x + np.clip(np.linalg.lstsq(slope, miss, rcond=None)[0], -0.2, 0.2)
+        raise kin.Unreachable(f'{up * 1000:.0f} mm straight up is out of reach')
+
     def roll_to(self, q, target, pointing, direction):
         """
         q with the wrist rolled so the jaws close toward `direction`, the
@@ -807,6 +912,9 @@ class Planner(Grips, pp.Arm):
         super()._kinematics()
         self._chess_setup()
 
+    def torque_state(self):
+        return {}                # no servos: it holds nothing up
+
 
 class ChessArm(Grips, pp.Arm):
     """The arm on its bus (pick_place.Arm), holding chess pieces."""
@@ -814,6 +922,13 @@ class ChessArm(Grips, pp.Arm):
     def _kinematics(self):
         super()._kinematics()
         self._chess_setup()
+
+    def jaw_blocked(self):
+        """Whether something in the jaw keeps it from closing as far as it is told to."""
+        n = self.gripper
+        told = self.to_rad(n, self.read(self.cal[n]['id'], bus.REG_GOAL, 2))
+        now = self.positions()[n]
+        return now > self.closed_rad + pp.HELD_MIN and now - told > JAW_BLOCKED
 
 
 # ------------------------------------------------------------------ a move, planned
@@ -1200,39 +1315,63 @@ def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
     name = cb.NAMES[letter.lower()]
     near_a = obstacles(board, pieces, occupied, a)
     try:
-        pick = plan_grip_at(arm, board, board.centre_of(a), board.up, sizes, near_a, rise, held=False)
+        pick = plan_grip_at(arm, board, board.centre_of(a), board.up, sizes, near_a, rise, held=False, every=True)
     except kin.Unreachable as exc:
         raise PlanError(f'cannot pick the {name} on {a}: {exc}') from exc
+    others = [g for g in pick.pop('options') if g['line'] != pick['line']]
     if b == cb.CAPTURED:
         point, up = spot
         where, near_b = OFF_SPOT, board_block(board, pieces) + standing_off(pieces)
     else:
         point, up, where = board.centre_of(b), board.up, b
         near_b = obstacles(board, pieces, occupied, b)
-    lines = [tuple(pick['line'])] + [ln for ln in lines_for(sizes) if list(ln) != pick['line']]
+
+    def put(pick):
+        lines = [tuple(pick['line'])] + [ln for ln in lines_for(sizes) if list(ln) != pick['line']]
+        return plan_grip_at(arm, board, point, up, sizes, near_b, rise, held=True, lines=lines,
+                            table=(point, up), roll_from=pick['hover']['wrist_roll'])
     try:
-        place = plan_grip_at(arm, board, point, up, sizes, near_b, rise, held=True, lines=lines,
-                             table=(point, up), roll_from=pick['hover']['wrist_roll'])
+        place = put(pick)
     except kin.Unreachable as exc:
         raise PlanError(f'cannot put the {name} down on {where}: {exc}') from exc
+    # The best grip there may need half a turn of the wrist from the best grip here: another of the
+    # piece's grips, the wrist turned less from it, is taken instead (2026-12-23 e5f4 turned 220 deg).
+    for g in sorted(others, key=lambda g: (g['tilt'], -min(g['clear_m'], 0.02))):
+        if place['turn'] <= CARRY_TURN:
+            break
+        try:
+            other = put(g)
+        except kin.Unreachable:
+            continue
+        if other['turn'] < place['turn']:
+            pick, place = g, other
     return {'from': a, 'to': b, 'piece': letter, 'sizes': sizes, 'pick': pick, 'place': place,
             'rise_mm': round(rise * 1000), 'where': where, 'plane': (point, up),
             'held_jaw': arm.jaws.angle_for(sizes['grip_width_mm'] / 1000, grip_offset(sizes, True)[2])}
 
 
-def check_step(arm, board, pieces, occupied, p, here, tuck):
+def check_step(arm, board, pieces, occupied, p, here, tuck, board_b=None):
     """
     Every leg of one step, from `here`; along each, the gripper and the
     piece it holds against every piece standing (the one picked is off
     `occupied` already: the jaws go round it) and the surface under it.
+    `board_b`: the board as the arm has it where the piece goes, if it is off there by
+    another amount than where it picks (aimed): each end against the pieces round it there.
     Returns the least room any leg leaves, m.
     """
     a, b = p['from'], p['where']
+    board_b = board if board_b is None else board_b
     over_board = (board.centre, board.up)
-    under_b = p['plane'] if p['to'] == cb.CAPTURED else over_board
-    others = obstacles(board, pieces, occupied)
+    under_b = p['plane'] if p['to'] == cb.CAPTURED else (board_b.centre, board_b.up)
+    others = near_b = between = obstacles(board, pieces, occupied)
+    if board_b is not board and p['to'] != cb.CAPTURED:
+        near_b = obstacles(board_b, pieces, occupied)
+        far = {sq for sq in occupied if np.linalg.norm(board.centre_of(sq) - board.centre_of(a))
+               > np.linalg.norm(board.centre_of(sq) - board.centre_of(p['to']))}
+        between = (obstacles(board, pieces, {sq: v for sq, v in occupied.items() if sq not in far})
+                   + obstacles(board_b, pieces, {sq: v for sq, v in occupied.items() if sq in far}))
     # Down to the table beside a thick board, and up again: its side is in the way too.
-    at_b = others + (board_block(board, pieces) if p['to'] == cb.CAPTURED else [])
+    at_b = near_b + (board_block(board, pieces) if p['to'] == cb.CAPTURED else [])
     open_a, open_b = (p['pick']['jaw'], None), (p['place']['jaw'], None)
     held = (p['held_jaw'], p['sizes'])
     # Over the piece, before the jaws go down round it and once they have let go of it, they clear
@@ -1243,22 +1382,23 @@ def check_step(arm, board, pieces, occupied, p, here, tuck):
     for which, square in (('pick', a), ('place', p['to'])):
         if square == cb.CAPTURED:
             continue
-        gaps = arm.clearance(p[which]['hover'], p[which]['jaw'], over_board,
-                             obstacles(board, pieces, {square: p['piece']}))
+        on = board if which == 'pick' else board_b
+        gaps = arm.clearance(p[which]['hover'], p[which]['jaw'], (on.centre, on.up),
+                             obstacles(on, pieces, {square: p['piece']}))
         gap = min(g for g, w in gaps if w != 'the board')
         if gap < CLEAR_MIN:
             raise PlanError(f'over {square}: the open jaws {gap * 1000:.1f} mm from the top of the '
                             f'{cb.NAMES[p["piece"].lower()]} they '
                             + ('go down round' if which == 'pick' else 'let go of'))
-    legs = [(f'-> over {a}', here, p['pick']['hover'], 'transit', open_a, over_board),
-            (f'over {a} -> down', p['pick']['hover'], p['pick']['pinch'], 'vertical', open_a, over_board),
-            (f'{a} -> up', p['pick']['pinch'], p['pick']['hover'], 'vertical', held, over_board),
-            (f'over {a} -> over {b}', p['pick']['hover'], p['place']['hover'], 'transit', held, over_board),
-            (f'over {b} -> down', p['place']['hover'], p['place']['pinch'], 'vertical', held, under_b),
-            (f'{b} -> up', p['place']['pinch'], p['place']['hover'], 'vertical', open_b, under_b)]
+    legs = [(f'-> over {a}', here, p['pick']['hover'], 'transit', open_a, over_board, others),
+            (f'over {a} -> down', p['pick']['hover'], p['pick']['pinch'], 'vertical', open_a, over_board, others),
+            (f'{a} -> up', p['pick']['pinch'], p['pick']['hover'], 'vertical', held, over_board, others),
+            (f'over {a} -> over {b}', p['pick']['hover'], p['place']['hover'], 'transit', held, over_board, between),
+            (f'over {b} -> down', p['place']['hover'], p['place']['pinch'], 'vertical', held, under_b, at_b),
+            (f'{b} -> up', p['place']['pinch'], p['place']['hover'], 'vertical', open_b, under_b, at_b)]
     p['carry'] = 'straight'
     room = math.inf
-    for name, qa, qb, rule, (jaw, holding), under in legs:
+    for name, qa, qb, rule, (jaw, holding), under, standing in legs:
         try:
             arm.check_leg(name, qa, qb, rule)
         except PlanError:
@@ -1268,12 +1408,11 @@ def check_step(arm, board, pieces, occupied, p, here, tuck):
             for n2, x, y in ((f'over {a} -> tuck', qa, tuck), (f'tuck -> over {b}', tuck, qb)):
                 arm.check_leg(n2, x, y, 'transit')
                 arm.keep_clear_leg(n2, x, y, jaw)
-                room = min(room, arm.leg_clearance(n2, x, y, jaw, over_board, others, holding))
+                room = min(room, arm.leg_clearance(n2, x, y, jaw, over_board, between, holding))
             p['carry'] = 'by the tuck'
             continue
         arm.keep_clear_leg(name, qa, qb, jaw)
-        room = min(room, arm.leg_clearance(name, qa, qb, jaw, under,
-                                           at_b if under is under_b else others, holding))
+        room = min(room, arm.leg_clearance(name, qa, qb, jaw, under, standing, holding))
     return room
 
 
@@ -1281,51 +1420,163 @@ class MoveRefused(PlanError):
     """This move cannot be made on this board from any start: another move still may."""
 
 
-def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None, look=None, wait=None):
+def steps_left(position, move, done=()):
     """
-    Every leg of a move, planned and checked, before anything moves; with `look` (a pose),
-    by way of it, where the camera looks for the board. It ends at `wait` (a pose), else at the
-    upright rest. Returns {'move', 'steps', 'start', 'parked' (held up already, upright or over
-    the board: no fold to come out of), 'turned', 'tuck', 'park' (where it ends), 'wait', 'after',
-    'look', 'board'} or raises PlanError: MoveRefused if it is the move, not the start.
+    A move's steps (chess_board.steps) but the ones made already, named by the square each
+    one's piece stood on (`done`): (the steps left, the position with those made, the position after
+    the move). A move stopped part way goes on where it stopped: 2026-12-23 two captures put the piece
+    taken off the board, missed the piece taking it, and tried again went to lift the one already gone.
     """
     moves, after = cb.steps(position, move)
-    refused = set((reach or {}).get('refused', []))
-    for a, b, _ in moves:
-        for sq in (a, b):
-            if sq in refused:
-                raise MoveRefused(f'{sq} failed the reach check: the arm cannot work there')
-    if spot is None and any(b == cb.CAPTURED for _, b, _ in moves):
-        found = choose_capture_spot(arm, board, pieces)
-        if found is None:
-            raise MoveRefused('no spot off the board the arm can put a captured piece on')
-        spot = found[0]
+    unknown = sorted(set(done) - {a for a, _, _ in moves})
+    if unknown:
+        raise PlanError(f'{move} moves no piece from {", ".join(unknown)}')
+    now, left = dict(position), []
+    for a, b, letter in moves:
+        if a not in done:
+            left.append((a, b, letter))
+            continue
+        del now[a]
+        if b != cb.CAPTURED:
+            now[b] = letter
+    if not left:
+        raise PlanError(f'every piece of {move} has been moved already')
+    return left, now, after
+
+
+def inside_limits(arm, q):
+    """
+    Pose q with each joint a little past what its servo is set to (START_PAST at most) just inside it:
+    a hand folds the arm harder than its motors do, and a servo takes no goal past its limits.
+    2026-12-23 seven moves were refused for a wrist bent 1.1 and 4.3 deg too far.
+    """
+    out = dict(q)
+    for n in arm.arm_joints:
+        lo, hi = arm.stored_limits()[n]
+        if hi == 0:
+            continue
+        ends = sorted((arm.to_rad(n, lo + 2), arm.to_rad(n, hi - 2)))
+        best = min(max(q[n], ends[0]), ends[1])
+        if 0 < abs(best - q[n]) <= START_PAST:
+            say(f'  {n} is {math.degrees(abs(best - q[n])):.1f} deg past where its motor goes: '
+                'it comes back that much first')
+            out[n] = best
+    return out
+
+
+def left_over(arm, board, q):
+    """Whether the arm holds itself over the board, where the move before was stopped part way."""
+    torque = arm.torque_state()
+    if not torque or not all(torque.values()):
+        return False                 # limp, it leans on something or a hand has it: to be folded first
+    pts = arm.gripper_points(q, q[arm.gripper]) - board.centre
+    edge = 4 * board.square + BORDER
+    return bool(np.any((np.abs(pts @ board.file_axis) < edge) & (np.abs(pts @ board.rank_axis) < edge)))
+
+
+def past_pieces(arm, name, qa, qb, jaw, board, standing, start=None, clear=CLEAR_MIN):
+    """
+    Refuse a leg on which the gripper comes within `clear` of a piece of `standing` (obstacles), or, of
+    one it is nearer to than that at `start` (else at qa), nearer still.
+    """
+    def gaps(q):
+        return arm.clearance(q, jaw, (board.centre, board.up), standing)[1:]
+    least = [min(clear, gap) - 0.0005 for gap, _ in gaps(start or qa)]
+    a, b = np.array(arm.arm_q(qa)), np.array(arm.arm_q(qb))
+    for s in np.linspace(0.0, 1.0, LEG_CHECKS):
+        for (gap, what), wanted in zip(gaps(dict(zip(arm.arm_joints, a + s * (b - a)))), least):
+            if gap < wanted:
+                raise PlanError(f'{name}: the gripper comes {gap * 1000:.0f} mm from {what}')
+
+
+def straight_up(arm, board, pieces, position, q0, to):
+    """
+    From where a move was stopped over the board (left_over), straight up until the gripper is over the
+    pieces near by and the way on `to` a pose high over the board is clear: the poses to go through, none
+    where it is so already. The jaw leans out a little more where the wrist would bend too far. On the way
+    up the gripper comes no nearer than it is already to a piece it has less than CLEAR_MIN from; the one
+    its jaws are round it only leaves. Raises PlanError. 2026-12-23 19:58 a move was stopped with the jaw
+    20 mm over d7 and kept holding there: trying again was refused, "fold it by hand".
+    """
+    if arm.jaw_blocked():
+        raise PlanError('something is in the jaw: a hand under it, then let it go first (make chess-rest)')
+    name, jaw, plane = 'straight up, off the board', q0[arm.gripper], (board.centre, board.up)
+    tool = arm.tool_at(q0)
+
+    def near(squares):
+        return {sq: v for sq, v in position.items()
+                if np.linalg.norm((board.centre_of(sq) - tool)[:2]) < squares * board.square}
+    beside = obstacles(board, pieces, {sq: v for sq, v in position.items() if sq not in near(0.5)})
+    over = tallest(pieces, near(2.2)) + CLEAR_MIN
+    here, out, last, lean = q0, [], 'not over the pieces near by', 0.0
+    while True:
+        if arm.clearance(here, jaw, plane, [])[0][0] >= over:
+            try:
+                arm.leg_clearance('on from there', here, to, jaw, plane, obstacles(board, pieces, position))
+                arm.keep_clear_leg('on from there', here, to, jaw)
+                arm.check_leg('on from there', here, to, 'transit')
+                return out
+            except PlanError as exc:
+                last = exc
+        if len(out) >= UP_STEPS:
+            raise PlanError(f'{name}: {last}')
+        for lean in (lean, lean + math.radians(5)):
+            try:
+                q = arm.raised(q0, UP_STEP * (len(out) + 1), lean)
+                break
+            except kin.Unreachable as exc:
+                q, last = None, exc
+        if q is None:
+            raise PlanError(f'{name}: {last}')
+        arm.check_leg(name, here, q, 'vertical')
+        arm.keep_clear_leg(name, here, q, jaw)
+        past_pieces(arm, name, here, q, jaw, board, beside, start=q0)
+        here = q
+        out.append(here)
+
+
+def plan_start(arm, board, pieces, position, q0, look=None, wait=None):
+    """
+    The way from where the arm is up to its look (a pose; None: no look), every leg checked, and that
+    it can go from there to the upright rest and to where it ends: `wait` (a pose), else
+    the upright rest. Returns the plan so far: 'start', 'parked' (held up already, upright or over the
+    board: no fold to come out of), 'up' (straight_up's poses, if a move was stopped over the board and
+    the arm holds itself there; else None), 'turned', 'tuck', 'park' (where it ends), 'wait', 'look',
+    and 'here', where the steps start from. Raises PlanError.
+    """
     start = {n: q0[n] for n in arm.names}
     over = at_look(q0)
-    parked = at_park(q0) or over
+    up = None
+    if not over and not at_park(q0) and left_over(arm, board, q0):
+        up = straight_up(arm, board, pieces, position, start, look or park_pose(arm, board, start))
+    parked = over or at_park(q0) or up is not None
+    from_ = start if parked else inside_limits(arm, start)
     turned = None
     if not parked:
         try:
-            arm.exit_leg(start, arm.tuck(start), board)
+            arm.exit_leg(start, arm.tuck(from_), board)
         except PlanError:
-            aside = turn_to_leave(arm, board, start, extra=math.radians(10))
+            aside = turn_to_leave(arm, board, from_, extra=math.radians(10))
             if aside is None:
                 raise
-            turned = dict(start, shoulder_pan=aside[0])
-            arm.turn_aside_leg(start, turned, board)
+            turned = dict(from_, shoulder_pan=aside[0])
+            arm.turn_aside_leg(from_, turned, board)
+            # Not through them, from a jaw left low among the pieces; a fold passes rank 1 near by.
+            past_pieces(arm, 'turning aside', from_, turned, start[arm.gripper], board,
+                        obstacles(board, pieces, position), clear=0.001)
             say(f'  ok  the fold faces the board: the arm turns itself aside first, still folded, '
                 f'{math.degrees(start["shoulder_pan"]):+.0f} -> {math.degrees(aside[0]):+.0f} deg, '
                 f'{aside[1]}')
     out_of = turned or start
     # Carries that cannot go straight go up by the tuck: the folded rest's, wherever the arm is.
-    tuck = arm.tuck(dict(start, **REST) if parked else out_of)
-    park = wait or park_pose(arm, board, start)
-    say(f'\n  planning {move}: ' + ', then '.join(
-        f'{cb.NAMES[p.lower()]} {a} -> {"off the board" if b == cb.CAPTURED else b}' for a, b, p in moves))
+    tuck = arm.tuck(dict(start, **REST) if parked else turned or from_)
+    upright = park_pose(arm, board, start)
+    park = wait or upright
     say('\n  checking every leg:')
     if parked:
-        here = start
-        say(f'  ok  starting from {"over the board, where it waited" if over else "the upright rest"}')
+        here = up[-1] if up else start
+        say('  ok  starting from ' + ('over the board, where it waited' if over else 'the upright rest' if up is None
+                                      else 'over the board, where it was stopped'))
     else:
         arm.exit_leg(out_of, tuck, board)
         arm.keep_clear_leg('rest -> tuck (up and back)', out_of, tuck, start[arm.gripper])
@@ -1334,37 +1585,65 @@ def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None, loo
     if look is not None:
         jaw = start[arm.gripper]
         for name, a, b in (('up to look at the board', here, look),
-                           (f'from the look to {place_name(park)} (the board not found)', look, park)):
+                           ('from the look to the upright rest', look, upright)):
             arm.check_leg(name, a, b, 'transit')
             arm.keep_clear_leg(name, a, b, jaw)
             arm.leg_clearance(name, a, b, jaw, (board.centre, board.up), obstacles(board, pieces, position))
         say('  ok  up to where the wrist camera sees the whole board, to look for it')
         here = look
+    return {'start': start, 'parked': parked, 'up': up, 'turned': turned, 'tuck': tuck, 'park': park,
+            'wait': wait, 'look': look, 'here': here}
+
+
+def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None, look=None, wait=None, done=()):
+    """
+    Every leg of a move, planned and checked, before anything moves; with `look` (a pose),
+    by way of it, where the camera looks for the board. It ends at `wait` (a pose), else at the
+    upright rest. `done`: the squares whose pieces an earlier try moved already. Returns
+    plan_start's plan with 'move', 'moves', 'steps', 'position' (with those pieces moved), 'after',
+    'board' and 'pieces', or raises PlanError: MoveRefused if it is the move, not the start.
+    """
+    moves, now, after = steps_left(position, move, done)
+    refused = set((reach or {}).get('refused', []))
+    for a, b, _ in moves:
+        for sq in (a, b):
+            if sq in refused:
+                raise MoveRefused(f'{sq} failed the reach check: the arm cannot work there')
+    spot = capture_spot(arm, board, pieces, moves, spot)
+    say(f'\n  planning {move}: ' + ', then '.join(
+        f'{cb.NAMES[p.lower()]} {a} -> {"off the board" if b == cb.CAPTURED else b}' for a, b, p in moves)
+        + (f' (done already: {", ".join(done)})' if done else ''))
+    plan = plan_start(arm, board, pieces, now, q0, look, wait)
     try:
-        plans = steps_and_back(arm, board, pieces, position, moves, after, spot, tuck, here, park)
+        plans = steps_and_back(arm, board, pieces, now, moves, after, spot, plan, plan['here'])
     except PlanError as exc:
         raise MoveRefused(str(exc)) from exc
-    return {'move': move, 'steps': plans, 'start': start, 'parked': parked, 'turned': turned,
-            'tuck': tuck, 'park': park, 'wait': wait, 'after': after, 'look': look, 'board': board}
+    return dict(plan, move=move, moves=moves, steps=plans, position=now, after=after, board=board, pieces=pieces)
 
 
-def plan_from_look(arm, board, pieces, position, plan, spot=None):
+def capture_spot(arm, board, pieces, moves, spot=None):
+    """Where a captured piece goes: `spot`, or one found if a step needs it; raises MoveRefused if there is none."""
+    if spot is not None or not any(b == cb.CAPTURED for _, b, _ in moves):
+        return spot
+    found = choose_capture_spot(arm, board, pieces)
+    if found is None:
+        raise MoveRefused('no spot off the board the arm can put a captured piece on')
+    return found[0]
+
+
+def plan_from_look(arm, board, pieces, plan, spot=None):
     """The rest of a planned move from its look, on the board where the look found it."""
-    moves, after = cb.steps(position, plan['move'])
-    if spot is None and any(b == cb.CAPTURED for _, b, _ in moves):
-        found = choose_capture_spot(arm, board, pieces)
-        if found is None:
-            raise PlanError('no spot off the board the arm can put a captured piece on')
-        spot = found[0]
-    park = plan.get('wait') or park_pose(arm, board, plan['start'])
+    spot = capture_spot(arm, board, pieces, plan['moves'], spot)
+    plan = dict(plan, park=plan['wait'] or park_pose(arm, board, plan['start']))
     say('\n  planned again from the look, on the board where it is now:')
-    plans = steps_and_back(arm, board, pieces, position, moves, after, spot, plan['tuck'], plan['look'], park)
-    return dict(plan, steps=plans, park=park, after=after, board=board)
+    plans = steps_and_back(arm, board, pieces, plan['position'], plan['moves'], plan['after'], spot, plan,
+                           plan['look'])
+    return dict(plan, steps=plans, board=board)
 
 
-def steps_and_back(arm, board, pieces, position, moves, after, spot, tuck, here, park):
-    """Each step from `here`, castling's other order if need be, then to `park`: the plans."""
-    first_here = here
+def steps_and_back(arm, board, pieces, position, moves, after, spot, plan, here):
+    """Each step from `here`, castling's other order if need be, then to where it ends (plan['park']): the plans."""
+    first_here, tuck, park = here, plan['tuck'], plan['park']
     try:
         plans, here = plan_steps(arm, board, pieces, position, moves, spot, tuck, here)
     except PlanError as first:
@@ -1377,29 +1656,42 @@ def steps_and_back(arm, board, pieces, position, moves, after, spot, tuck, here,
             plans, here = plan_steps(arm, board, pieces, position, moves[::-1], spot, tuck, first_here)
         except PlanError as second:
             raise PlanError(f'{first}; the rook first: {second}') from second
-    over = (board.centre, board.up)
-    jaw = plans[-1]['place']['jaw']
     place = place_name(park)
-    arm.check_leg(f'-> {place}', here, park, 'transit')
-    arm.keep_clear_leg(f'-> {place}', here, park, jaw)
-    arm.leg_clearance(f'-> {place}', here, park, jaw, over, obstacles(board, pieces, after))
+    way_back(arm, board, pieces, after, f'-> {place}', here, park, plans[-1]['place']['jaw'])
     # A grip that closes on nothing goes back up and there, the jaw open.
     standing = dict(position)
     for p in plans:
         standing.pop(p['from'], None)
-        name = f'over {p["from"]} -> {place} (a missed grip)'
-        try:
-            arm.check_leg(name, p['pick']['hover'], park, 'transit')
-            arm.keep_clear_leg(name, p['pick']['hover'], park, p['pick']['jaw'])
-            arm.leg_clearance(name, p['pick']['hover'], park, p['pick']['jaw'], over,
-                              obstacles(board, pieces, standing))
-            p['missed'] = 'straight'
-        except PlanError:
-            p['missed'] = 'by the tuck'
+        missed_leg(arm, board, pieces, standing, p, plan)
         if p['to'] != cb.CAPTURED:
             standing[p['to']] = p['piece']
     say(f'  ok  back to {place}')
     return plans
+
+
+def way_back(arm, board, pieces, standing, name, here, wait, jaw):
+    """The way from over a square, the jaw empty, to where the arm waits: raises PlanError."""
+    arm.check_leg(name, here, wait, 'transit')
+    arm.keep_clear_leg(name, here, wait, jaw)
+    arm.leg_clearance(name, here, wait, jaw, (board.centre, board.up), obstacles(board, pieces, standing))
+
+
+def missed_leg(arm, board, pieces, standing, p, plan):
+    """
+    How step p's hover is left for where the arm waits, its grip having missed: 'straight', 'by the
+    tuck', or None if neither way is clear of the pieces (the arm then stays up over the square).
+    """
+    name, over, jaw = f'over {p["from"]} -> where it waits (a missed grip)', p['pick']['hover'], p['pick']['jaw']
+    p['missed'] = None
+    for how, legs in (('straight', ((over, plan['park']),)),
+                      ('by the tuck', ((over, plan['tuck']), (plan['tuck'], plan['park'])))):
+        try:
+            for a, b in legs:
+                way_back(arm, board, pieces, standing, name, a, b, jaw)
+        except PlanError:
+            continue
+        p['missed'] = how
+        return
 
 
 def at_park(q, tolerance=REST_TOLERANCE):
@@ -1504,6 +1796,27 @@ def open_look_camera(camera, model):
             time.sleep(CAMERA_PAUSE_S)
 
 
+def turned_most(a, b):
+    """The most any joint of pose `a` is from its place in `b`, rad."""
+    return max(abs(a[n] - b[n]) for n in a)
+
+
+def still(arm, least=0.0, most=STILL_MOST_S):
+    """
+    The joints read once they have stopped: none more than STILL from where it was STILL_S
+    before, `least` s waited at least and `most` at most.
+    """
+    start = since = time.monotonic()
+    held = arm.positions()
+    while True:
+        time.sleep(STILL_POLL_S)
+        q, now = arm.positions(), time.monotonic()
+        if turned_most(held, q) > STILL:
+            held, since = q, now
+        if (now - since >= STILL_S and now - start >= least) or now - start >= most:
+            return q
+
+
 def finger_shift(warm, folder=None):
     """
     (record name, shift m) from the newest wrist-fingers record (skills/chess/wrist_fingers.py): how far
@@ -1555,21 +1868,36 @@ class WristCamera:
     def camera_in_base(self, q):
         return self.warm.link_pose(q) @ self.on_link
 
-    def pictures(self, arm, count=LOOK_FRAMES):
-        """The arm still: `count` pictures, each with the joints read just after it."""
-        if self.cam is None:
-            self.cam = open_look_camera(self.number, self.model)
-            for _ in range(LOOK_WARMUP):
-                self.cam.read()
-        time.sleep(LOOK_SETTLE_S)
-        for _ in range(LOOK_FLUSH):
-            self.cam.read()
-        out = []
-        for _ in range(count):
+    def _read(self):
+        """A picture; a camera that gives none is opened again, CAMERA_AGAIN times."""
+        for again in range(CAMERA_AGAIN + 1):
+            if self.cam is None:
+                self.cam = open_look_camera(self.number, self.model)
+                for _ in range(LOOK_WARMUP):
+                    self.cam.read()
             ok, frame = self.cam.read()
-            if not ok:
-                raise RuntimeError('the wrist camera gave no picture')
-            out.append((frame, arm.positions()))
+            if ok:
+                return frame
+            self.close()
+            if again < CAMERA_AGAIN:
+                say('  the wrist camera gave no picture: opening it again')
+                time.sleep(CAMERA_PAUSE_S)
+        raise RuntimeError('the wrist camera gave no picture')
+
+    def pictures(self, arm, count=LOOK_FRAMES, least=LOOK_SETTLE_S):
+        """
+        The arm still: `count` pictures, each with the joints read just after it. It waits for the
+        joints to stop, `least` s or more, and takes the pictures again if they moved meanwhile.
+        """
+        self._read()          # opened first: that takes a second or two
+        out = []
+        for _ in range(STILL_TRIES):
+            before = still(arm, least)
+            for _ in range(LOOK_FLUSH):
+                self._read()
+            out = [(self._read(), arm.positions()) for _ in range(count)]
+            if turned_most(before, out[-1][1]) <= STILL:
+                break
         return out
 
     def close(self):
@@ -1636,6 +1964,23 @@ def look_at_board(arm, eye, measured, board_path, state, look_q):
     return state, found, picture, first
 
 
+def lifts(rise, tall):
+    """
+    The lifts to try for a carry, in turn: `rise` and up to `tall`, over everything standing; then under
+    `rise`, highest first, down to MIN_RISE, by the pieces rather than over them. The legs are checked
+    against every piece at each. Lifted higher the arm reaches over a far square at a lean its jaws have
+    no room to go down at: 2026-12-23 f7f5 was refused at 65 mm and up, by a king on e6, and has 7 mm
+    of room at 50.
+    """
+    up = [rise]
+    while up[-1] < tall - 1e-6:
+        up.append(min(tall, up[-1] + RISE_STEP))
+    down = []
+    while (down or [rise])[-1] > MIN_RISE + 1e-6:
+        down.append(max(MIN_RISE, (down or [rise])[-1] - RISE_STEP))
+    return up + down
+
+
 def plan_steps(arm, board, pieces, position, moves, spot, tuck, here):
     """Each piece's step in turn, from `here`: (plans, the pose the last leaves the arm in)."""
     occupied = dict(position)
@@ -1646,23 +1991,22 @@ def plan_steps(arm, board, pieces, position, moves, spot, tuck, here):
         to_point = spot[0] if b == cb.CAPTURED else board.centre_of(b)
         rise = carry_rise(board, pieces, occupied, board.centre_of(a), to_point,
                           cb.piece_sizes(pieces, letter))
-        last = None
-        while True:
+        first = last = None
+        for rise in lifts(rise, tall):
             try:
                 p = plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise)
                 p['clear_m'] = check_step(arm, board, pieces, occupied, p, here, tuck)
                 break
             except PlanError as exc:
-                last = exc
-                if rise >= tall:
-                    raise PlanError(f'{exc} (lifting it as high as {rise * 1000:.0f} mm)') from exc
-                rise = min(tall, rise + RISE_STEP)
+                first, last = first or exc, exc
+        else:
+            raise PlanError(f'{first} (at any lift from {MIN_RISE * 1000:.0f} to {tall * 1000:.0f} mm)') from last
         turn = math.degrees(p['place'].get('turn', 0.0))
         say(f'  {cb.NAMES[letter.lower()]} {a}: jaw {p["pick"]["tilt"]} deg from straight down, '
             f'closing {line_name(p["pick"]["line"])}; lifted {p["rise_mm"]} mm; {p["where"]}: jaw '
             f'{p["place"]["tilt"]} deg' + (f', the wrist turned {turn:.0f} deg' if turn >= 10 else '')
             + f'; nothing nearer than {p["clear_m"] * 1000:.0f} mm on the way'
-            + ('' if last is None else f' (lower: {last})'))
+            + ('' if last is None else f' (another lift first: {last})'))
         if b != cb.CAPTURED:
             occupied[b] = letter
         plans.append(p)
@@ -2770,10 +3114,10 @@ def check_start(arm):
     refused (plan_move), with how to fold it.
     """
     q = pp.show_state(arm)
-    if at_park(q):
+    if at_look(q):
+        say('  over the board, where it waits between moves')
+    elif at_park(q):
         say('  at the upright rest')
-    elif at_look(q):
-        say('  over the board, where it looks from')
     elif at_rest(q):
         say('  folded')
     else:
@@ -2806,7 +3150,7 @@ def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS, w
     import cv2  # noqa: PLC0415
     prior = lowered(board)
     for _ in range(LOOK_AGAIN + 1):
-        shots = eye.pictures(arm)
+        shots = eye.pictures(arm, least=CLOSE_SETTLE_S)
         founds, why, unsteady = [], None, False
         for image, q in shots:
             cib = eye.camera_in_base(q)
@@ -2854,20 +3198,29 @@ def occupied_at(position, steps, k):
     return out
 
 
-def grip_again(arm, board, pieces, occupied, p, which):
-    """Step p's pick or place planned again on `board`: its closing line if it still will do."""
-    sizes, rise, old = p['sizes'], p['rise_mm'] / 1000, p[which]
-    square = p['from'] if which == 'pick' else p['to']
-    point = board.centre_of(square)
-    table = None if which == 'pick' else (point, board.up)
-    near = obstacles(board, pieces, occupied, square)
-    lines = [tuple(old['line'])] + [ln for ln in lines_for(sizes) if list(ln) != list(old['line'])]
-    try:
-        return plan_grip_at(arm, board, point, board.up, sizes, near, rise, which == 'place',
-                            lines=lines[:1], seed=old['pinch'], table=table)
-    except kin.Unreachable:
-        return plan_grip_at(arm, board, point, board.up, sizes, near, rise, which == 'place',
-                            lines=lines, seed=old['pinch'], table=table)
+def another_line(arm, board, pieces, plan, k, p, point):
+    """
+    Step k's pick planned again at `point` (on the board), the jaws closing along another line than
+    now: one the wrist turns no more than CARRY_TURN to, and on from, every leg checked from over the
+    old one. Raises PlanError or kin.Unreachable.
+    """
+    old, last = p['pick'], None
+    near = obstacles(board, pieces, occupied_at(plan['position'], plan['steps'], k), p['from'])
+    grips = plan_grip_at(arm, board, point, board.up, p['sizes'], near, p['rise_mm'] / 1000, held=False,
+                         lines=[ln for ln in lines_for(p['sizes']) if list(ln) != list(old['line'])],
+                         seed=old['pinch'], every=True)['options']
+    for g in sorted(grips, key=lambda g: (g['tilt'], -min(g['clear_m'], 0.02))):
+        roll = g['hover']['wrist_roll']
+        if max(abs(roll - old['hover']['wrist_roll']), abs(roll - p['place']['hover']['wrist_roll'])) > CARRY_TURN:
+            continue
+        new = dict(p, pick=dict(g, slant=False))
+        try:
+            check_again(arm, board, pieces, plan, k, new, 'pick', old['hover'])
+        except PlanError as exc:
+            last = exc
+            continue
+        return new
+    raise last or PlanError('every other line turns the wrist too far')
 
 
 def check_again(arm, board, pieces, plan, k, p, which, here):
@@ -2875,16 +3228,8 @@ def check_again(arm, board, pieces, plan, k, p, which, here):
     occupied = occupied_at(plan['position'], plan['steps'], k)
     over = (board.centre, board.up)
     if which == 'pick':
-        check_step(arm, board, pieces, occupied, p, here, plan['tuck'])
-        name = f'over {p["from"]} -> {place_name(plan["park"])} (a missed grip)'
-        try:
-            arm.check_leg(name, p['pick']['hover'], plan['park'], 'transit')
-            arm.keep_clear_leg(name, p['pick']['hover'], plan['park'], p['pick']['jaw'])
-            arm.leg_clearance(name, p['pick']['hover'], plan['park'], p['pick']['jaw'], over,
-                              obstacles(board, pieces, occupied))
-            p['missed'] = 'straight'
-        except PlanError:
-            p['missed'] = 'by the tuck'
+        check_step(arm, board, pieces, occupied, p, here, plan['tuck'], p.get('board_place', plan['board']))
+        missed_leg(arm, board, pieces, occupied, p, plan)
         return
     b, held, open_b = p['to'], (p['held_jaw'], p['sizes']), (p['place']['jaw'], None)
     after = dict(occupied, **{b: p['piece']})     # up from it the jaws go round it, as check_step has it
@@ -2993,8 +3338,8 @@ def aim_samples(folder=None):
     The trials' looks over and down at each square, oldest first, as Aim learns from them:
     {'which', 'at' (the square's middle, base x, y), 'hover', 'pinch' (the grip shift each
     look needed, or None), 'landed' (a place: the shift its piece needed to land centred, where
-    its landing was measured, else None), m}. From each step's 'aim' where kept, else worked
-    out from its looks.
+    its landing was measured, else None), m, 'pair' (whether what one look needed beyond the other
+    is to be learned from them)}. From each step's 'aim' where kept, else worked out from its looks.
     """
     folder = TRIALS if folder is None else pathlib.Path(folder)
     samples, boards = [], {}
@@ -3034,8 +3379,14 @@ def aim_samples(folder=None):
                     landed = released + -(landed[0] * board.file_axis + landed[1] * board.rank_axis)[:2] / 1000
                 else:
                     landed = None
+                # Until 2026-12-23 a pawn was found by a circle in the picture, now and then the wrong one
+                # of its head's and its collar's: fine on the mean, 7 to 9 mm off between two looks.
+                # What the pinch needs beyond what the hover saw is not learned from those (they
+                # keep no 'score'). Replayed, that brings 12 of the 13 picks since within 2.5 mm, not 11.
+                pawns = [(step.get(look) or {}).get('piece') or {} for look in ('near_pick', 'down_pick')]
+                pair = which == 'place' or not any(s.get('found') and 'score' not in s for s in pawns)
                 if at is not None and (hover is not None or pinch is not None or landed is not None):
-                    samples.append({'which': which, 'at': _xy_m(at), 'hover': hover, 'pinch': pinch,
+                    samples.append({'which': which, 'at': _xy_m(at), 'hover': hover, 'pinch': pinch, 'pair': pair,
                                     'landed': landed, 'trial': path.stem, 'board': name})
     return samples
 
@@ -3050,9 +3401,9 @@ class Aim:
     turned with the arm (along its reach and round its pan axis). The look over it then expects
     what the hover sees to differ from where the grip goes down as before, and the look down at
     it what the camera sees there to differ from where the pieces landed centred. The look over
-    it moves the grip only for a rest clearly off (NEAR_KEEP_AIMED, PIECE_KEEP_AIMED: a board
-    slid, an aim not yet learned), the look down for the rest. Each difference is learned from
-    the looks that saw both, so a few looks do not make one up.
+    a square a piece is put down on moves the grip only for a rest clearly off (NEAR_KEEP_AIMED: a
+    board slid, an aim not yet learned), the look down for the rest; the look over a pawn always
+    does. Each difference is learned from the looks that saw both, so a few looks do not make one up.
     """
 
     def __init__(self, samples, axis=None, board=None, landings=True):
@@ -3111,7 +3462,8 @@ class Aim:
         def apart(a, b, turn):
             return None if a is None or b is None else turn @ (a - b)
         landings = self.landings and which == 'place'
-        sag, _, _ = self._mean(near, lambda s, t: apart(s['pinch'], s['hover'], t))
+        paired = [entry for entry in near if entry[1].get('pair', True)]
+        sag, _, _ = self._mean(paired, lambda s, t: apart(s['pinch'], s['hover'], t))
         gap, gap_weight, _ = (self._mean(near, lambda s, t: apart(s.get('landed'), s['pinch'], t), LANDED_PRIOR)
                               if landings else (np.zeros(2), 0.0, 0))
 
@@ -3152,13 +3504,36 @@ class NearLooks:
     """
     Over each square, before going down, the camera close by; and down at the piece, before
     the jaw closes or opens, again. Picking a piece with a round top (ROUND_TOPS), it looks
-    at the piece itself and moves the grip onto it; otherwise, and where it lets go, at the
+    at the piece itself: over it, it moves the grip onto it, and down there it says whether the
+    jaws are round it, or where to come down instead. Otherwise, and where it lets go, at the
     board's corners close by, and moves the grip onto the square.
     """
 
     def __init__(self, eye, pieces, folder, aim=None, looking=True):
         self.eye, self.pieces, self.folder, self.learned = eye, pieces, folder, aim
         self.looking = looking and eye is not None     # False: aimed (if learned), not looked at
+        self._clear = {}         # the picture's pixels the fingers are not over, by the jaw's degree
+        self.known = False       # whether a look at this piece, a pawn, has found it
+        self.tried = []          # this piece's times down with its head seen: where, and what it needed
+        self.needs = None        # what the board said the last pick down at a piece needed (m)
+        self.hovered = None      # where the last look over it had the pinch needed, from the plan (m)
+        self.expect = None       # what the last time down needed beyond what the look over it saw (m)
+
+    def clear_of_fingers(self, jaw):
+        """The picture's pixels the gripper's fingers are not over, the jaw at `jaw`; drawn once a degree (1 s)."""
+        import cv2  # noqa: PLC0415
+        key = round(math.degrees(jaw))
+        if key not in self._clear:
+            masks = finger_masks(self.eye.warm, math.radians(key))
+            over = (masks['fixed'] | masks['moving']).astype(np.uint8)
+            self._clear[key] = ~cv2.dilate(over, np.ones((FINGER_GROW, FINGER_GROW), np.uint8)).astype(bool)
+        return self._clear[key]
+
+    def ready(self, plan):
+        """What the looks on the way need, made before the arm moves."""
+        for p in plan['steps']:
+            if self.looking and p['piece'].lower() in ROUND_TOPS:
+                self.clear_of_fingers(p['pick']['jaw'])
 
     def aim(self, arm, plan, k, p):
         """
@@ -3205,113 +3580,239 @@ class NearLooks:
                 + (': down to it a little sideways' if new[which]['slant'] else ''))
         return p
 
-    def piece(self, arm, plan, k, p, where):
+    def head(self, arm, plan, k, p, where):
         """
-        The piece step k picks, seen itself: its round top found close by, `where` 'over' (the
-        hover) or 'down' (the jaws round it). Returns (the step, its grip moved onto the piece
-        if the jaw was off it; what was seen, its 'found' False if the top was not found).
+        The pawn step k picks, seen from where the arm is (`where` names the pictures): what
+        board_find.find_pawn found in two pictures that agree, and the joints at the last of them
+        (None, None if it did not); and the look as the trials keep it, its 'found' saying which.
         """
         import board_find as bf  # noqa: PLC0415
         import cv2  # noqa: PLC0415
-        sizes, square = p['sizes'], p['from']
-        radius = sizes['body_mm'] / 2000
-        board = p.get('board_pick', plan['board'])     # as the plans have it, ARM_LOW up
-        true = lowered(board)
-        centre = true.centre_of(square) + true.up * (sizes['height_mm'] / 1000 - radius)
+        square, true = p['from'], lowered(p.get('board_pick', plan['board']))   # as the plans have it: ARM_LOW up
+        keep = self.clear_of_fingers(p['pick']['jaw'])
         name = f'{k}-pick-{square}-piece-{where}'
         self.folder.mkdir(parents=True, exist_ok=True)
-        shots = self.eye.pictures(arm)
-        cv2.imwrite(str(self.folder / f'{name}-raw.png'), shots[-1][0])
-        (self.folder / f'{name}-raw.yaml').write_text(yaml.safe_dump({'joints_rad': pp.rounded(shots[-1][1])},
-                                                                     sort_keys=False))
-        seen = {'found': False, 'picture': plain_path(self.folder / f'{name}-raw.png')}
-        try:
-            heads = [bf.find_head(image, centre, radius, self.eye.camera_in_base(q), self.eye.k, self.eye.d)
-                     for image, q in shots]
-        except bf.NotFound as exc:
-            seen['not_found'] = str(exc)
-            say(f'  {where} {square}, the camera did not find the {cb.NAMES["p"]}\'s head ({exc})')
-            return p, seen
-        apart = max(np.linalg.norm(h['centre'] - heads[0]['centre']) for h in heads) * 1000
-        if apart > LOOK_AGREE * 1000:
-            seen['not_found'] = f'its pictures put it {apart:.1f} mm apart: was the arm still?'
-            say(f'  {where} {square}, the camera\'s pictures of the head disagree by {apart:.1f} mm: '
-                'not moved for it')
-            return p, seen
+        for _ in range(LOOK_AGAIN + 1):
+            shots, heads, why = self.eye.pictures(arm, least=CLOSE_SETTLE_S), [], None
+            try:
+                heads = [bf.find_pawn(image, true, square, p['sizes'], p['piece'].islower(),
+                                      self.eye.camera_in_base(q), self.eye.k, self.eye.d, keep=keep)
+                         for image, q in shots]
+            except bf.NotFound as exc:
+                why = str(exc)
+                continue
+            apart = max(np.linalg.norm(h['centre'] - heads[0]['centre']) for h in heads) * 1000
+            if apart <= LOOK_AGREE * 1000:
+                break
+            why = f'its pictures put it {apart:.1f} mm apart: was the arm still?'
         image, q = shots[-1]
+        path = self.folder / f'{name}-raw.png'
+        cv2.imwrite(str(path), image)
+        (self.folder / f'{name}-raw.yaml').write_text(yaml.safe_dump({'joints_rad': pp.rounded(q)}, sort_keys=False))
+        if why is not None:
+            say(f'  {where_at(where)} {square}, the camera did not find the {cb.NAMES[p["piece"].lower()]} ({why})')
+            return None, None, {'found': False, 'not_found': why, 'picture': plain_path(path)}
         x, y, r = heads[-1]['circle']
         drawn = image.copy()
         cv2.circle(drawn, (int(round(x)), int(round(y))), int(round(r)), (0, 255, 0), 2)
         cv2.imwrite(str(self.folder / f'{name}.png'), drawn)
-        # Where the grip point is, or will be down there, against the piece's middle, in the board's plane.
-        arm.use_grip(grip_offset(sizes, False))
-        grip = arm.pinch_at(arm.positions() if where == 'down' else p['pick']['pinch'])
-        gap = grip - heads[-1]['centre']
-        gap = gap - true.up * float(gap @ true.up)
-        h, r8 = float(gap @ true.file_axis) * 1000, float(gap @ true.rank_axis) * 1000
-        off = math.hypot(h, r8)
-        seen.update(found=True, picture=plain_path(self.folder / f'{name}.png'),
-                    jaw_off_mm=[round(h, 1), round(r8, 1)], circle_px=[round(v, 1) for v in heads[-1]['circle']],
-                    r_px_expected=heads[-1]['r_px_expected'])
-        say(f'  {where} {square}, the camera sees the {cb.NAMES["p"]}: the jaw {off:.1f} mm off its middle, '
-            f'{h:+.1f} toward h, {r8:+.1f} toward 8')
-        needed = -gap
+        return heads[-1], q, {'found': True, 'picture': plain_path(self.folder / f'{name}.png'),
+                              'score': heads[-1]['score'], 'circle_px': [round(v, 1) for v in heads[-1]['circle']],
+                              'r_px_expected': heads[-1]['r_px_expected'],
+                              **{n: heads[-1][n] for n in ('outline',) if n in heads[-1]}}
+
+    def off_middle(self, plan, p, seen, off):
+        """How far the grip point is from the pawn's middle (`off`, m, in the board's plane), as the board has it."""
+        board = lowered(p.get('board_pick', plan['board']))
+        h, r8 = float(off @ board.file_axis) * 1000, float(off @ board.rank_axis) * 1000
+        seen['jaw_off_mm'] = [round(h, 1), round(r8, 1)]
+        return f'{math.hypot(h, r8):.1f} mm off its middle, {h:+.1f} toward h, {r8:+.1f} toward 8'
+
+    def onto(self, arm, plan, k, p, needed, board):
+        """Step k with its pick's grip moved `needed` (m, base frame), the pieces round it on `board`: every leg
+        checked again."""
+        new = dict(p, pick=aside(arm, p, 'pick', needed), board_pick=board)
+        check_again(arm, board, self.pieces, plan, k, new, 'pick', p['pick']['hover'])
         aim = (p.get('aim') or {}).get('pick')
-        keep, most = (PIECE_KEEP, PIECE_MAX) if where == 'over' else (PIECE_DOWN_KEEP, PIECE_DOWN_MAX)
-        if aim is not None:
-            aim.setdefault('hover' if where == 'over' else 'pinch', aim['shift'] + needed)
-            if where == 'over' and aim.get('expect') is not None:
-                # Aimed: the hover sees what the pinch will need less what it saw before; under
-                # PIECE_KEEP_AIMED the look down at the pawn moves the grip for it.
-                needed = needed + aim['expect']
-                off = float(np.linalg.norm(needed)) * 1000
-                keep = PIECE_KEEP_AIMED
-                seen['aim_off_mm'] = round(off, 1)
-                say(f'    {off:.1f} mm from where the aim expected it'
-                    + (f': under {keep * 1000:.0f}, left for the look down at it' if off < keep * 1000 else ''))
-        if off < keep * 1000:
-            return p, seen
-        if off > most * 1000:
-            seen['too_far'] = True
-            say(f'    more than {most * 1000:.0f} mm: not moved for it')
-            return p, seen
-        occupied = occupied_at(plan['position'], plan['steps'], k)
-        new = dict(p)
-        try:
-            new['pick'] = aside(arm, p, 'pick', needed)
-            if where == 'down':
-                check_aside(arm, board, self.pieces, occupied, p, new, 'pick')
-            check_again(arm, board, self.pieces, plan, k, new, 'pick', p['pick']['hover'])
-        except (PlanError, kin.Unreachable) as exc:
-            seen['not_planned'] = str(exc)
-            say(f'    not planned again there ({exc}): as it is')
-            return p, seen
-        lack = {n: arm.goal[n] - p['pick']['pinch'][n] for n in arm.arm_joints}   # what nudges added
-        p = plan['steps'][k] = new
         if aim is not None:
             aim['shift'] = aim['shift'] + needed
-        if where == 'over' and p['pick']['slant']:
+        plan['steps'][k] = new
+        return new
+
+    def bring(self, arm, plan, k, p, needed, seen, share=SHARED):
+        """
+        Step k with its pick moved onto a pawn that stands `needed` (m, in the board's plane) from where
+        the jaws would close, the pieces beside it off by `share` of that: all the way there; with a
+        neighbour in the way of that, another grip there, closing along another line, or some of the
+        way. Returns the step and how far off it still is, m; how goes into `seen`.
+        """
+        off, why, square = float(np.linalg.norm(needed)), None, p['from']
+        short = off * (1 - GRIP_PART)
+        board = translated(p.get('board_pick', plan['board']), share * min(1.0, SHARED_MOST / off) * needed)
+        for way in ('all', 'part', 'line') if short <= GRIP_KEEP else ('all', 'line', 'part'):
+            try:
+                if way == 'line':
+                    middle = board.centre_of(square)
+                    arm.use_grip(grip_offset(p['sizes'], False))
+                    new = another_line(arm, board, self.pieces, plan, k, p, middle + flat(
+                        arm.pinch_at(p['pick']['pinch']) + needed - middle, board.up))
+                    new['board_pick'] = board
+                    aim = (p.get('aim') or {}).get('pick')
+                    if aim is not None:
+                        aim['shift'] = aim['shift'] + needed
+                    plan['steps'][k] = new
+                else:
+                    new = self.onto(arm, plan, k, p, needed * (GRIP_PART if way == 'part' else 1.0), board)
+            except (PlanError, kin.Unreachable) as exc:
+                why = why or str(exc)            # the first: why not simply over it
+                continue
+            seen['moved_mm'] = round((off - short if way == 'part' else off) * 1000, 1)
+            if why:
+                seen['not_planned'] = why
+                say(f'    not straight over it ({why}): '
+                    + (f'closing {line_name(new["pick"]["line"])} instead' if way == 'line' else 'part of the way'))
+            if way == 'line':
+                seen['line'] = list(new['pick']['line'])
+            return new, short if way == 'part' else 0.0
+        seen['not_planned'] = why
+        return p, off
+
+    def piece_over(self, arm, plan, k, p, n):
+        """
+        Over the pawn step k picks, before going down (the `n`th time over it: 0 the first): the
+        step, its grip moved onto the pawn as far as the look tells what the pinch will need; and what
+        was seen, its 'found' False if the pawn was not. Raises EmptyJaw if the jaws cannot be brought
+        over it: gone down there, they would come down on it.
+        """
+        head, _, seen = self.head(arm, plan, k, p, f'over{n or ""}')
+        if head is None:
+            return p, seen
+        square, up = p['from'], plan['board'].up
+        # Where the grip point will be down there, against the pawn's middle, in the board's plane.
+        arm.use_grip(grip_offset(p['sizes'], False))
+        needed = flat(head['centre'] - arm.pinch_at(p['pick']['pinch']), up)
+        say(f'  over {square}, the camera sees the {cb.NAMES[p["piece"].lower()]}: the jaw '
+            f'{self.off_middle(plan, p, seen, -needed)}')
+        aim = (p.get('aim') or {}).get('pick')
+        if aim is not None and n == 0:
+            aim['hover'] = aim['shift'] + needed
+        self.hovered = None if aim is None else aim['shift'] + needed
+        expect = self.expect if n and self.expect is not None else None if aim is None else aim.get('expect')
+        if expect is not None:
+            needed = needed + expect        # the hover sees what the pinch will need less what it saw before
+        # Onto the place between the jaws that holds it best.
+        needed = needed - flat(arm.pose(p['pick']['pinch'])[:3, :3] @ (GRIP_AIM_ACROSS, GRIP_ALONG, 0.0), up)
+        off = float(np.linalg.norm(needed)) * 1000
+        share, self.known = 0.0 if n and self.known else SHARED, True
+        seen['aim_off_mm'] = round(off, 1)
+        say(f'    {off:.1f} mm from where the grip should be for it'
+            + ('' if expect is None else ', going by what the looks before saw down there')
+            + ('' if off >= PIECE_KEEP * 1000 else ': near enough'))
+        if off < PIECE_KEEP * 1000:
+            return p, seen
+        left, why = off / 1000, 'that is too far from its square\'s middle'
+        if off <= PIECE_MAX * 1000:
+            p, left = self.bring(arm, plan, k, p, needed, seen, share)
+            why = seen.get('not_planned')
+        if left > PIECE_LEFT:
+            raise EmptyJaw(f'cannot bring the jaws down round the {cb.NAMES[p["piece"].lower()]} on {square}: it '
+                           f'stands {left * 1000:.0f} mm from where they would close, and {why}')
+        if p['pick']['slant']:
             say(f'    over the {cb.NAMES["p"]} is out of reach: down to it a little sideways')
             seen['slant'] = True
-        elif where == 'over':
-            arm.move(p['pick']['hover'], speed=bus.SPEED / 2, label=f'over the {cb.NAMES["p"]} on {square}')
-        else:
-            arm.move({n: p['pick']['pinch'][n] + lack[n] for n in arm.arm_joints}, speed=bus.SPEED / 4,
-                     label=f'round the {cb.NAMES["p"]} on {square}', careful=True)
-            seen['nudge_mm'] = nudge(arm, p['pick']['pinch'])
-        seen['moved_mm'] = round(off, 1)
         return p, seen
+
+    def round_it(self, arm, plan, k, p, n, last):
+        """
+        Down at the pawn step k picks, the jaws open round it (the `n`th time down: 0 the first):
+        where its head is between them. Returns what to do, the step, and what was seen:
+        'close' on it; 'again', up and down once more, the step moved by what was seen; 'no', the
+        `last` time and still off; None, the pawn not found.
+        """
+        head, q, seen = self.head(arm, plan, k, p, f'down{n or ""}')
+        if head is None:
+            return None, p, seen
+        square, up, name = p['from'], plan['board'].up, cb.NAMES[p['piece'].lower()]
+        arm.use_grip(grip_offset(p['sizes'], False))
+        pose, grip = arm.pose(q), arm.pinch_at(q)
+        across, along, _ = pose[:3, :3].T @ (head['centre'] - grip)
+        off, self.known = grip_off(across, along), True
+        keep = GRIP_KEEP if n < GRIP_FINE else GRIP_MOST
+        needed = flat(head['centre'] - grip, up)
+        said = self.off_middle(plan, p, seen, -needed)
+        seen.update(across_mm=round(float(across) * 1000, 1), along_mm=round(float(along) * 1000, 1),
+                    off_mm=round(off * 1000, 1))
+        aim = (p.get('aim') or {}).get('pick')
+        if aim is not None:
+            if n == 0:
+                aim['pinch'] = aim['shift'] + needed
+            if self.hovered is not None:
+                self.expect = aim['shift'] + needed - self.hovered
+        say(f'  down at {square}, the camera sees the {name}: the jaw {said}; {off * 1000:.1f} mm from where it '
+            'holds one well' + (': round it' if off <= keep else ''))
+        if off <= keep:
+            return 'close', p, seen
+        if last or off > GRIP_MOVE_MAX:
+            close = off <= GRIP_MOST
+            say('    near enough to try' if close else '    not closed on it: it would be squeezed out')
+            return 'close' if close else 'no', p, seen
+        needed = flat(pose[:3, :3] @ (across - GRIP_AIM_ACROSS, along - GRIP_ALONG, 0.0), up)
+        here = {'at': arm.pinch_at(p['pick']['pinch']), 'needed': needed, 'off': off}
+        best = min(self.tried, key=lambda t: t['off'], default=None)
+        self.tried.append(here)
+        if best is not None and best['off'] <= off and float(best['needed'] @ needed) < 0:
+            # Moved for the best one yet it went past, and is worse: between the two, nearer the better.
+            say(f'    worse than the {best["off"] * 1000:.1f} mm before it moved: back between the two')
+            share = best['off'] / (best['off'] + off)
+            needed = flat(best['at'] + share * (here['at'] - best['at']) - here['at'], up)
+        p, _ = self.bring(arm, plan, k, p, needed, seen)
+        if 'moved_mm' not in seen:
+            say(f'    not planned again there ({seen["not_planned"]})')
+            close = off <= GRIP_MOST
+            return 'close' if close else 'no', p, seen
+        say(f'    up, {seen["moved_mm"]:.1f} mm over, and down on it again')
+        return 'again', p, seen
+
+    def after_miss(self, arm, plan, k, p, n):
+        """
+        Up over the piece the jaw closed on and did not hold: the step for the `n`th time down (1:
+        the second), and what was seen. A pawn is looked for again, where it stands now; another
+        piece's grip is moved by what the board said down there. Raises EmptyJaw if the pawn is
+        not seen any more, or cannot be gone down to where it is.
+        """
+        name, square = cb.NAMES[p['piece'].lower()], p['from']
+        self.tried = []                    # it may have been pushed: what was seen before is of before
+        if p['piece'].lower() in ROUND_TOPS:
+            p, seen = self.piece_over(arm, plan, k, p, n)
+            if not seen['found']:
+                raise EmptyJaw(f'missed the {name} on {square}: nothing in the jaw, and the camera does not see it '
+                               'standing there any more. Did it fall over?')
+            return p, {'piece': seen}
+        needed, self.needs = self.needs, None
+        if needed is None:
+            return self.board_over(arm, plan, k, p, 'pick')
+        off = float(np.linalg.norm(needed)) * 1000
+        if not PIECE_KEEP * 1000 <= off <= DOWN_MAX * 1000:
+            return p, None
+        try:
+            p = self.onto(arm, plan, k, p, needed, translated(p.get('board_pick', plan['board']), needed))
+        except (PlanError, kin.Unreachable) as exc:
+            return p, {'by_the_board_mm': round(off, 1), 'not_planned': str(exc)}
+        say(f'  the {name} on {square} again, {off:.1f} mm over: as the board, seen down there, said')
+        return p, {'by_the_board_mm': round(off, 1), 'moved_mm': round(off, 1)}
 
     def over(self, arm, plan, k, p, which):
         """
         At step k's hover: (the step, planned again if the jaw was off; what was seen). For a
-        piece with a round top, picked, the piece itself; the board if its top is not found.
+        piece with a round top, picked, the piece itself; the board if it is not found.
         """
+        if which == 'pick':
+            self.tried, self.needs, self.expect, self.hovered, self.known = [], None, None, None, False
         if (which == 'place' and p['to'] == cb.CAPTURED) or not self.looking:
             return p, None
         piece = None
         if which == 'pick' and p['piece'].lower() in ROUND_TOPS:
-            p, piece = self.piece(arm, plan, k, p, 'over')
+            p, piece = self.piece_over(arm, plan, k, p, 0)
             if piece['found']:
                 return p, {'piece': piece}
         p, seen = self.board_over(arm, plan, k, p, which)
@@ -3374,26 +3875,34 @@ class NearLooks:
                 say(f'    over where the camera sees {square} is out of reach: down to it a little sideways')
                 tries[-1]['slant'] = True
                 break
-            arm.move(p[which]['hover'], speed=bus.SPEED / 2, label=f'over {square}, where the camera sees it')
+            be_over(arm, p[which]['hover'], way_over(arm, plan, k, p, which),
+                    f'over {square}, where the camera sees it')
         return p, {'tries': tries}
 
-    def down(self, arm, plan, k, p, which):
+    def down(self, arm, plan, k, p, n, last):
         """
-        Down at the piece, before the jaw closes or opens: (the step, moved if the jaw was off;
-        what was seen). Picking a piece with a round top, the piece itself (piece); otherwise,
-        and if its top is not found, the board (board_down).
+        Down at the piece step k picks, before the jaw closes on it (the `n`th time down: 0 the
+        first): (what to do, as round_it has it; the step; what was seen). A piece with a round
+        top by itself; otherwise, and if it is not found, the board is looked at, for the record.
         """
-        if (which == 'place' and p['to'] == cb.CAPTURED) or not self.looking:
-            return p, None
+        if not self.looking:
+            return 'close', p, None
         piece = None
-        if which == 'pick' and p['piece'].lower() in ROUND_TOPS:
-            p, piece = self.piece(arm, plan, k, p, 'down')
-            if piece['found']:
-                return p, {'piece': piece}
-        p, seen = self.board_down(arm, plan, k, p, which)
-        return p, dict(seen, piece=piece) if piece else seen
+        if p['piece'].lower() in ROUND_TOPS:
+            what, p, piece = self.round_it(arm, plan, k, p, n, last)
+            if what is not None:
+                return what, p, {'piece': piece}
+            piece['nudge_mm'] = nudge(arm, p['pick']['pinch'])      # the camera is no help: by the joints then
+        p, seen = self.board_down(arm, plan, k, p, 'pick', n)
+        return 'close', p, dict(seen, piece=piece) if piece else seen
 
-    def board_down(self, arm, plan, k, p, which):
+    def down_there(self, arm, plan, k, p):
+        """Down where step k's piece is let go: (the step, moved if the jaw was off; what was seen)."""
+        if p['to'] == cb.CAPTURED or not self.looking:
+            return p, None
+        return self.board_down(arm, plan, k, p, 'place')
+
+    def board_down(self, arm, plan, k, p, which, n=0):
         """
         Down at the piece, the board close by: (the step, moved if the jaw was off; what was
         seen). The camera sees the square against the jaw where it is now (the joints read).
@@ -3405,7 +3914,7 @@ class NearLooks:
         tries, moves = [], DOWN_TRIES if which == 'place' else 0
         for attempt in range(moves + 1):
             seen, found, path = near_look(arm, self.eye, board, square, self.folder,
-                                          f'{k}-{which}-{square}-down{attempt or ""}',
+                                          f'{k}-{which}-{square}-down{attempt or n or ""}',
                                           corners_min=NEAR_GRIP_CORNERS, windows=(DOWN_SLIDE_MAX, NEAR_SLIDE_MAX))
             if seen is None:
                 tries.append({'not_found': found, 'picture': plain_path(path)})
@@ -3420,6 +3929,8 @@ class NearLooks:
             landed = None if aim is None else aim.get('down_expect')
             if aim is not None:
                 aim.setdefault('pinch', aim['shift'] + shift)
+            if which == 'pick':
+                self.needs = shift
             tries.append({'how': found['how'], 'jaw_off_mm': [round(h, 1), round(r, 1)],
                           'picture': plain_path(path)})
             say(f'    down at {square}, the camera sees the jaw {off:.1f} mm off the square '
@@ -3459,6 +3970,22 @@ class NearLooks:
         return p, {'tries': tries}
 
 
+def where_at(where):
+    """A look's name ('over', 'down', 'down2') in words."""
+    return 'over' if where.startswith('over') else 'down at'
+
+
+def flat(v, up):
+    """A vector's part in the board's plane."""
+    v = np.asarray(v, float)
+    return v - up * float(v @ up)
+
+
+def grip_off(across, along):
+    """How far a head is from where the jaws hold one well (GRIP_ACROSS, GRIP_ALONG), m: the farther of the two ways."""
+    return float(max(abs(along - GRIP_ALONG), across - GRIP_ACROSS[1], GRIP_ACROSS[0] - across))
+
+
 def aside(arm, p, which, shift):
     """
     Step p's pick or place with its grip point moved `shift` (m, base frame) and nothing else:
@@ -3495,11 +4022,15 @@ def check_aside(arm, board, pieces, occupied, p, new, which):
     arm.leg_clearance(name, qa, qb, jaw, (board.centre, board.up), obstacles(board, pieces, occupied), holding)
 
 
-def nudge(arm, goal):
+class EmptyJaw(RuntimeError):
+    """A step stopped with the jaw open and empty, up over the board: the arm can go to where it waits."""
+
+
+def nudge(arm, goal, keep=NUDGE_MM, tries=NUDGE_TRIES):
     """
-    Down at a piece: while the jaw is more than NUDGE_MM from where `goal` puts it (by the
-    joints read), the joints are sent on by what they lack. Returns how far off it was, mm,
-    before each.
+    Down at a piece: while the jaw is more than `keep` mm from where `goal` puts it (by the
+    joints read), the joints are sent on by what they lack, `tries` times at most. Returns how
+    far off it was, mm, before each.
     """
     sent = {n: arm.goal[n] for n in arm.arm_joints}
     offs = []
@@ -3507,26 +4038,248 @@ def nudge(arm, goal):
         q = arm.positions()
         off = float(np.linalg.norm(arm.pinch_at(q) - arm.pinch_at(goal))) * 1000
         offs.append(round(off, 1))
-        if off <= NUDGE_MM or len(offs) > NUDGE_TRIES:
+        if off <= keep or len(offs) > tries:
             return offs
         sent = {n: sent[n] + (goal[n] - q[n]) for n in arm.arm_joints}
         arm.move(sent, speed=bus.SPEED / 4, label=f'on by what the joints lack ({off:.1f} mm)',
                  careful=True)
 
 
+def way_over(arm, plan, k, p, which):
+    """
+    For be_over: a function that raises PlanError where the way from one pose to another, over
+    the square step k picks from or puts down on, is not clear of the pieces standing.
+    """
+    board = p.get(f'board_{which}', plan['board'])
+    standing = occupied_at(plan['position'], plan['steps'], k)
+    under, jaw, holding = (board.centre, board.up), p['pick']['jaw'], None
+    if which == 'pick':
+        standing[p['from']] = p['piece']
+    else:
+        jaw, holding = p['held_jaw'], p['sizes']
+    others = obstacles(board, plan['pieces'], standing)
+    if which == 'place' and p['to'] == cb.CAPTURED:
+        under, others = p['plane'], others + board_block(board, plan['pieces'])
+
+    def clear(name, a, b):
+        arm.check_leg(name, a, b, 'transit')
+        arm.keep_clear_leg(name, a, b, jaw)
+        arm.leg_clearance(name, a, b, jaw, under, others, holding)
+    return clear
+
+
+def be_over(arm, goal, clear, label):
+    """
+    The arm at the pose `goal` over a square, the pan too: sent on by a degree or less it sticks
+    where it is, so when it is more than PAN_KEEP off it goes back PAN_RUNUP first and comes
+    again the way it came before, sent on by what it lacked then. `clear(name, a, b)`
+    raises PlanError where the way is not clear (way_over): then straight there.
+    """
+    q, n = arm.positions(), 'shoulder_pan'
+    rest = max(abs(goal[j] - arm.goal[j]) for j in arm.arm_joints if j != n)
+    if abs(goal[n] - q[n]) <= PAN_KEEP and rest < 1e-3:
+        return
+    if abs(goal[n] - q[n]) > PAN_KEEP:
+        lack = arm.goal[n] - q[n]
+        way, lack = (1.0 if lack >= 0 else -1.0), min(abs(lack), PAN_LACK_MOST)
+        here = {j: arm.goal[j] for j in arm.names}
+        for side in (way, -way):
+            back = {j: goal[j] for j in arm.arm_joints}
+            back[n] = goal[n] - side * PAN_RUNUP
+            on = dict(back, **{n: goal[n] + side * lack})
+            if not (arm.lower[n] <= back[n] <= arm.upper[n] and arm.lower[n] <= on[n] <= arm.upper[n]):
+                continue
+            try:
+                clear(f'{label}, the pan coming again', here, dict(here, **back))
+                clear(label, dict(here, **back), dict(here, **on))
+            except PlanError:
+                continue
+            arm.move(back, speed=bus.SPEED / 2, label=f'{label}: the pan back, to come at it again')
+            arm.move(on, speed=bus.SPEED / 2, label=label)
+            return
+    arm.move({j: goal[j] for j in arm.arm_joints}, speed=bus.SPEED / 2, label=label)
+
+
+def come_down(arm, hover, pinch):
+    """
+    Down from `hover` to `pinch` the way that leg was checked, stopping LACK_STOP over it to read
+    what each joint lacks of where it was sent; the rest of the way is sent that much on.
+    Returns what they lacked, deg.
+    """
+    rise = float(arm.tool_at(hover)[2] - arm.tool_at(pinch)[2])
+    share = LACK_STOP / rise if rise > 1.5 * LACK_STOP else 0.5
+    nearly = {n: pinch[n] + share * (hover[n] - pinch[n]) for n in arm.arm_joints}
+    pan = arm.goal['shoulder_pan'] - hover['shoulder_pan']      # what be_over sent it on by: kept
+    if abs(pan) <= PAN_LACK_MOST:
+        nearly['shoulder_pan'] += pan
+    arm.move(nearly, speed=bus.SPEED / 2, label='down', careful=True)
+    q = arm.positions()
+    lack = {n: max(-LACK_MOST, min(LACK_MOST, arm.goal[n] - q[n])) for n in arm.arm_joints}
+    low = float(arm.tool_at(pinch)[2] - arm.tool_at({n: pinch[n] + lack[n] for n in arm.arm_joints})[2])
+    share = min(1.0, LACK_LOW / low) if low > 0 else 1.0
+    arm.move({n: pinch[n] + share * lack[n] for n in arm.arm_joints}, speed=bus.SPEED / 2,
+             label='down the rest of the way, sent on by what the joints lacked', careful=True)
+    return {n: round(math.degrees(v), 2) for n, v in lack.items()}
+
+
+def still_held(arm, jaw, goal):
+    """Whether the jaw, which stopped at `jaw` on a piece and was then sent to `goal`, still has it."""
+    return jaw - arm.positions()[arm.gripper] < SLIPPED * (jaw - goal)
+
+
+def hold_lightly(arm, jaw, done):
+    """
+    A piece in the jaw, which stopped at `jaw` on it: at once, before anything waits, no long
+    push on toward fully closed. Lighter still while the servo works harder than
+    HOLD_LOAD_WARN. Returns the jaw's goal.
+    """
+    for squeeze in (SQUEEZE, SQUEEZE / 2, SQUEEZE / 4):
+        goal = max(arm.closed_rad, jaw - squeeze)
+        arm.move({arm.gripper: goal}, label='hold it lightly')
+        load = abs(arm.states()[arm.gripper]['load'])
+        if load <= HOLD_LOAD_WARN:
+            break
+    done['jaw_hold'] = {'squeeze_deg': round(math.degrees(squeeze), 1), 'load': round(load, 2)}
+    say(f'  holding it {math.degrees(squeeze):.0f} deg past where the jaw stopped, with '
+        f'{load:.0%} of the jaw servo\'s strength'
+        + (' (WARN: a long hold this hard may trip its overload protection)' if load > HOLD_LOAD_WARN else ''))
+    return goal
+
+
+def pick_up(arm, plan, k, p, step, near, done):
+    """
+    Step k's piece into the jaw: over it, down, closed on it, up. Where the camera sees a pawn out
+    of its place between the jaws, or the jaw closed on nothing, or what it held slipped out as it was
+    lifted, the jaw goes up and comes down again, PICK_TRIES times in all: moved by what was seen
+    down there, or looked at from above again. The first time down is kept in `done` as ever, the
+    others in its 'again'. Returns the step as it was done, where the jaw stopped on the piece and
+    its goal since; raises EmptyJaw, up over the square, once it gives up.
+    """
+    name, square = cb.NAMES[p['piece'].lower()], p['from']
+    seeing = near is not None and near.looking
+    pawn = seeing and p['piece'].lower() in ROUND_TOPS
+    tries = PICK_TRIES if pawn else PICK_TRIES_BLIND if seeing else 1
+    why = 'nothing in the jaw'
+    missed = False           # the last time down it closed, and held nothing
+    for n in range(tries):
+        log = done if n == 0 else {}
+        if n:
+            done.setdefault('again', []).append(log)
+        if near is not None and (n == 0 or missed):
+            if n:
+                say(f'  the {name} on {square} again ({n + 1} of {tries})')
+            else:
+                done['stage'] = f'looking at the {name} on {square}'
+            p, got = near.over(arm, plan, k, p, 'pick') if n == 0 else near.after_miss(arm, plan, k, p, n)
+            if got is not None:
+                log['near_pick'] = got
+        be_over(arm, p['pick']['hover'], way_over(arm, plan, k, p, 'pick'), f'over the {name} on {square}')
+        step('Down to it')
+        done['stage'] = f'going down to the {name} on {square}'
+        log['lack_pick_deg'] = come_down(arm, p['pick']['hover'], p['pick']['pinch'])
+        log['nudge_pick_mm'] = nudge(arm, p['pick']['pinch'],
+                                     *((NUDGE_SEEN_MM, NUDGE_SEEN_TRIES) if pawn else ()))
+        what, was = 'close', p
+        if near is not None:
+            what, p, got = near.down(arm, plan, k, p, n, n == tries - 1)
+            if got is not None:
+                log['down_pick'] = got
+        log['reached_pick'] = pp.rounded(arm.positions())      # where the jaw closes
+        missed = what == 'close'
+        if not missed:
+            arm.move(was['pick']['hover'], speed=bus.SPEED / 2, label='up')
+            if what == 'no':
+                why = 'the jaw could not be brought round it, so it was not closed'
+                break
+            continue
+        step('Close the jaw')
+        done['stage'] = f'gripping the {name} on {square}'
+        jaw = arm.gripper_to(arm.closed_rad, 'close')
+        log['jaw_closed_deg'] = round(math.degrees(jaw), 1)
+        log['jaw_expected_deg'] = round(math.degrees(p['held_jaw']), 1)
+        held = jaw > arm.closed_rad + HELD_MIN
+        if held:
+            goal = hold_lightly(arm, jaw, log)
+        say(f'  jaw stopped at {math.degrees(jaw):+.1f} deg (the piece\'s width says about '
+            f'{math.degrees(p["held_jaw"]):+.0f}): {"holding it" if held else "closed on nothing"}')
+        why = 'nothing in the jaw'
+        if held:
+            if abs(jaw - p['held_jaw']) > JAW_SPAN:
+                say('  WARN  the jaw stopped far from where the piece\'s width says: held off centre, '
+                    'or the width in the pieces file is off')
+            step('Lift it')
+            done['stage'] = f'lifting the {name} off {square}'
+            arm.move(p['pick']['hover'], speed=bus.SPEED / 2, label='up')
+            if still_held(arm, jaw, goal):
+                return p, jaw, goal
+            log['slipped'] = True
+            why = 'nothing in the jaw: it slipped out as it was lifted'
+            say(f'  the {name} slipped out of the jaw as it was lifted')
+        arm.move({arm.gripper: p['pick']['jaw']}, label='open again')
+        arm.move(p['pick']['hover'], speed=bus.SPEED / 2, label='up')
+    raise EmptyJaw(f'missed the {name} on {square}: {why}' + (f' ({n + 1} tries)' if n else ''))
+
+
+def put_down(arm, plan, k, p, step, near, done, jaw, goal):
+    """Step k's piece, held (the jaw stopped at `jaw` on it and was sent to `goal`), carried over and let go."""
+    name = cb.NAMES[p['piece'].lower()]
+    to = 'off the board' if p['to'] == cb.CAPTURED else p['to']
+    step(f'Carry it over {to}')
+    done['stage'] = f'carrying the {name} from {p["from"]} to {p["where"]}'
+    if p['carry'] != 'straight':
+        arm.move(plan['tuck'], label='up by the tuck', clip=False)
+    arm.move(p['place']['hover'], label=f'over {to}')
+    if not still_held(arm, jaw, goal):
+        done['dropped'] = True
+        arm.move({arm.gripper: p['place']['jaw']}, label='open the jaw')
+        way = to if p['to'] == cb.CAPTURED else f'to {to}'
+        raise EmptyJaw(f'lost the {name} on the way from {p["from"]} {way}: the jaw is empty')
+    if near is not None:
+        p, got = near.over(arm, plan, k, p, 'place')
+        if got is not None:
+            done['near_place'] = got
+    be_over(arm, p['place']['hover'], way_over(arm, plan, k, p, 'place'), f'over {to}')
+    step('Put it down')
+    done['stage'] = f'putting the {name} down on {p["where"]}'
+    if p['to'] == cb.CAPTURED:
+        # From here on it may stand there, let go or dropped: the next one goes beside it.
+        done['put_off_mm'] = [round(float(v) * 1000, 1) for v in p['plane'][0]]
+    done['lack_place_deg'] = come_down(arm, p['place']['hover'], p['place']['pinch'])
+    done['nudge_place_mm'] = nudge(arm, p['place']['pinch'])
+    if near is not None:
+        p, got = near.down_there(arm, plan, k, p)
+        if got is not None:
+            done['down_place'] = got
+    done['reached_place'] = pp.rounded(arm.positions())      # where the jaw opens
+    arm.move({arm.gripper: p['place']['jaw']}, label='let go')
+    done['placed'] = True              # stopped from here on, it is down already
+    done.pop('stage', None)
+    arm.move(p['place']['hover'], speed=bus.SPEED / 2, label='up')
+    return p
+
+
+def go_wait(arm, plan, straight=True):
+    """To where the arm waits for the next move (the plan's `park`), held there: over the board, or upright."""
+    if not straight:
+        arm.move(plan['tuck'], label='up and back', clip=False)
+    arm.move(plan['park'], label=f'to {place_name(plan["park"])}', clip=False)
+
+
 def run_move(arm, plan, args, seen, look=None, near=None):
     """
     Drive a planned move. What happens goes into `seen` as it happens. At the plan's look,
     `look(arm, plan)` gives the plan to go on with (planned again on the board where it is
-    now); if it fails, the arm goes to where it waits first (the plan's `park`). `near` (NearLooks) looks again
-    over each square before going down.
+    now). `near` (NearLooks) looks again over each square before going down, and down there.
+    The move done, or stopped with the jaw empty over the board (the board not found, a piece
+    missed), the arm goes to where it waits for the next one (the plan's `park`): `waits` in `seen`.
     """
     step = pp.go_on if args.step else (lambda _text: None)
-    to_wait = f'to {place_name(plan["park"])}'
     pp.arm_with_go(arm, plan['start'])
     seen['moving_since'] = time.monotonic()
     if plan.get('turned'):
         arm.move(plan['turned'], speed=bus.SPEED / 2, label='turn aside, still folded', clip=False)
+    for q in plan.get('up') or []:
+        arm.move({n: q[n] for n in arm.arm_joints}, speed=bus.SPEED / 2, label='straight up, off the board')
     if not plan['parked']:
         arm.move(plan['tuck'], label='up and back, out of the fold', clip=False)
     if plan.get('look') is not None:
@@ -3535,7 +4288,7 @@ def run_move(arm, plan, args, seen, look=None, near=None):
             try:
                 plan = look(arm, plan)
             except Exception:
-                arm.move(plan['park'], label=to_wait, clip=False)
+                go_wait(arm, plan)
                 seen['waits'] = True
                 raise
     for k, p in enumerate(plan['steps']):
@@ -3543,82 +4296,33 @@ def run_move(arm, plan, args, seen, look=None, near=None):
         to = 'off the board' if p['to'] == cb.CAPTURED else p['to']
         seen.setdefault('steps', []).append({'piece': name, 'from': p['from'], 'to': to})
         done = seen['steps'][-1]
+        done['stage'] = f'going over the {name} on {p["from"]}'
         if near is not None:
             p = near.aim(arm, plan, k, p)
             done['aim'] = p['aim']      # kept up as the looks go on; mm when the trial is saved
         arm.move({arm.gripper: p['pick']['jaw']}, label='open the jaw')
         step(f'Go over the {name} on {p["from"]}')
         arm.move(p['pick']['hover'], label=f'over {p["from"]}')
-        if near is not None:
-            p, got = near.over(arm, plan, k, p, 'pick')
-            if got is not None:
-                done['near_pick'] = got
-        step('Down to it')
-        arm.move(p['pick']['pinch'], speed=bus.SPEED / 2, label='down', careful=True)
-        done['nudge_pick_mm'] = nudge(arm, p['pick']['pinch'])
-        if near is not None:
-            p, got = near.down(arm, plan, k, p, 'pick')
-            if got is not None:
-                done['down_pick'] = got
-        done['reached_pick'] = pp.rounded(arm.positions())      # where the jaw closes
-        step('Close the jaw')
-        jaw = arm.gripper_to(arm.closed_rad, 'close')
-        done['jaw_closed_deg'] = round(math.degrees(jaw), 1)
-        done['jaw_expected_deg'] = round(math.degrees(p['held_jaw']), 1)
-        held = jaw > arm.closed_rad + HELD_MIN
-        if held:
-            # At once, before anything waits: no long push on toward fully closed. Lighter
-            # still while the servo works harder than HOLD_LOAD_WARN.
-            for squeeze in (SQUEEZE, SQUEEZE / 2, SQUEEZE / 4):
-                arm.move({arm.gripper: max(arm.closed_rad, jaw - squeeze)}, label='hold it lightly')
-                load = abs(arm.states()[arm.gripper]['load'])
-                if load <= HOLD_LOAD_WARN:
-                    break
-            done['jaw_hold'] = {'squeeze_deg': round(math.degrees(squeeze), 1), 'load': round(load, 2)}
-            say(f'  holding it {math.degrees(squeeze):.0f} deg past where the jaw stopped, with '
-                f'{load:.0%} of the jaw servo\'s strength'
-                + (' (WARN: a long hold this hard may trip its overload protection)'
-                   if load > HOLD_LOAD_WARN else ''))
-        say(f'  jaw stopped at {math.degrees(jaw):+.1f} deg (the piece\'s width says about '
-            f'{math.degrees(p["held_jaw"]):+.0f}): {"holding it" if held else "closed on nothing"}')
-        if not held:
-            arm.move({arm.gripper: p['pick']['jaw']}, label='open again')
-            arm.move(p['pick']['hover'], speed=bus.SPEED / 2, label='up')
-            if p['missed'] != 'straight':
-                arm.move(plan['tuck'], label='up and back', clip=False)
-            arm.move(plan['park'], label=to_wait, clip=False)
+        try:
+            p, jaw, goal = pick_up(arm, plan, k, p, step, near, done)
+            put_down(arm, plan, k, p, step, near, done, jaw, goal)
+        except EmptyJaw as exc:
+            p = plan['steps'][k]
+            if done.get('dropped'):
+                try:
+                    way_back(arm, plan['board'], plan['pieces'], occupied_at(plan['position'], plan['steps'], k),
+                             'back, the jaw empty', p['place']['hover'], plan['park'], p['place']['jaw'])
+                except PlanError:
+                    raise exc from None        # it stays up there, holding itself
+            elif p['missed'] is None:
+                raise
+            go_wait(arm, plan, bool(done.get('dropped')) or p['missed'] == 'straight')
             seen['waits'] = True
-            raise RuntimeError(f'missed the {name} on {p["from"]}: nothing in the jaw')
-        if abs(jaw - p['held_jaw']) > JAW_SPAN:
-            say('  WARN  the jaw stopped far from where the piece\'s width says: held off centre, '
-                'or the width in the pieces file is off')
-        step('Lift it')
-        arm.move(p['pick']['hover'], speed=bus.SPEED / 2, label='up')
-        step(f'Carry it over {to}')
-        if p['carry'] != 'straight':
-            arm.move(plan['tuck'], label='up by the tuck', clip=False)
-        arm.move(p['place']['hover'], label=f'over {to}')
-        if near is not None:
-            p, got = near.over(arm, plan, k, p, 'place')
-            if got is not None:
-                done['near_place'] = got
-        step('Put it down')
-        if p['to'] == cb.CAPTURED:
-            # From here on it may stand there, let go or dropped: the next one goes beside it.
-            done['put_off_mm'] = [round(float(v) * 1000, 1) for v in p['plane'][0]]
-        arm.move(p['place']['pinch'], speed=bus.SPEED / 2, label='down', careful=True)
-        done['nudge_place_mm'] = nudge(arm, p['place']['pinch'])
-        if near is not None:
-            p, got = near.down(arm, plan, k, p, 'place')
-            if got is not None:
-                done['down_place'] = got
-        done['reached_place'] = pp.rounded(arm.positions())      # where the jaw opens
-        arm.move({arm.gripper: p['place']['jaw']}, label='let go')
-        arm.move(p['place']['hover'], speed=bus.SPEED / 2, label='up')
-        done['placed'] = True
+            raise
         if p['to'] == cb.CAPTURED and k + 1 < len(plan['steps']):
             say('  (the captured piece is off the board)')
-    arm.move(plan['park'], label=to_wait, clip=False)
+    go_wait(arm, plan)
+    seen['waits'] = True
     seen['back_at_rest'] = time.monotonic()
 
 
@@ -3646,7 +4350,7 @@ def read_position(args):
     return cb.parse_fen(cb.START), 'the starting position'
 
 
-def plan_first(arm, board, pieces, position, moves, q0, reach, spots, look, wait, record):
+def plan_first(arm, board, pieces, position, moves, q0, reach, spots, look, wait, record, done=()):
     """
     The first of `moves` that can be planned: a square too crowded for the jaws refuses a move the
     reach map lets through (2026-12-23 f7f5: pawns on e5, g5 and f4), and only planning it says so.
@@ -3656,7 +4360,7 @@ def plan_first(arm, board, pieces, position, moves, q0, reach, spots, look, wait
     for move in moves:
         try:
             plan = on_a_spot(spots, lambda spot, move=move: plan_move(
-                arm, board, pieces, position, move, q0, reach, spot, look=look, wait=wait))
+                arm, board, pieces, position, move, q0, reach, spot, look=look, wait=wait, done=done))
         except MoveRefused as exc:
             refused[move] = str(exc)
             if len(moves) > 1:
@@ -3671,18 +4375,22 @@ def plan_first(arm, board, pieces, position, moves, q0, reach, spots, look, wait
     raise MoveRefused(refused[asked] + (f' (nor could it make {", ".join(moves[1:])})' if len(moves) > 1 else ''))
 
 
-def capture_row(arm, board, pieces, position, moves, reach):
-    """The spots to try for a captured piece, [None] if no move takes one; those standing go into `pieces`."""
-    if not any(b == cb.CAPTURED for move in moves for _, b, _ in cb.steps(position, move)[0]):
+def capture_row(arm, board, pieces, position, moves, reach, done=()):
+    """
+    The spots to try for a captured piece, [None] if no move takes one; those standing go into `pieces`.
+    A capture whose piece is off the board already (`done`) needs no spot: it only keeps clear of it.
+    """
+    taken = [a for move in moves for a, b, _ in cb.steps(position, move)[0] if b == cb.CAPTURED]
+    if not taken:
         return [None]
     if reach.get('capture_spot_mm'):
         first = (np.array(reach['capture_spot_mm']) / 1000, board.up)
     else:
         found = choose_capture_spot(arm, board, pieces)
-        if found is None:
-            return [None]       # plan_move refuses it by name
-        first = found[0]
+        first = None if found is None else found[0]
     pieces['put_off'] = put_off_before(position, first)
+    if first is None or all(a in done for a in taken):
+        return [None]           # with none to be found, plan_move refuses it by name
     spots = free_spots(arm, board, pieces, first)
     if pieces['put_off']:
         say(f'  {len(pieces["put_off"])} captured before in this game: the next goes beside, '
@@ -3703,6 +4411,9 @@ def cmd_move(args):
     camera = args.camera or str(board_record.get('camera', '1'))
     position, source = read_position(args)
     say(f'  board {board_path.name}; position ({source}): {cb.to_fen(position)}')
+    done = tuple(getattr(args, 'done', None) or ())
+    if done:
+        say(f'  going on with {args.move} where it stopped: the piece from {", from ".join(done)} is moved already')
     port = args.port or bus.find_port()
     arm = ChessArm(port)
     say(f'  arm on {port}')
@@ -3713,6 +4424,8 @@ def cmd_move(args):
               'started': datetime.datetime.now().isoformat(timespec='seconds'),
               'provenance': 'measured', 'board': board_path.name, 'move': args.move,
               'position_before': cb.to_fen(position), 'outcome': None}
+    if done:
+        record['done_before'] = list(done)      # the squares whose pieces an earlier try moved already
     path = TRIALS / f'chess-{stamp()}.yaml'
     seen, eye, side = {}, None, None
     try:
@@ -3724,14 +4437,13 @@ def cmd_move(args):
             state = None
             board = planning(measured)
         wait = look_pose(measured, q0) if getattr(args, 'wait', 'upright') == 'board' else None
-        spots = capture_row(arm, board, pieces, position, [args.move, *getattr(args, 'instead', [])], reach)
+        spots = capture_row(arm, board, pieces, position, [args.move, *getattr(args, 'instead', [])], reach, done)
         try:
             plan = plan_first(arm, board, pieces, position, [args.move, *getattr(args, 'instead', [])],
-                              q0, reach, spots, look_q, wait, record)
+                              q0, reach, spots, look_q, wait, record, done)
         except PlanError as exc:
             raise PlanError(f'{exc}.{fold_advice(arm, q0)}') from exc
         move = plan['move']
-        plan['position'] = position
         folder = OUT / f'look-move-{stamp()}'
         eye = None if args.no_look else WristCamera(camera)
         # Each extra has its own switch, and the move goes on without it (no second camera,
@@ -3781,9 +4493,9 @@ def cmd_move(args):
             if moved < LOOK_KEEP * 1000:
                 return plan_
             again = on_a_spot(spots, lambda spot: plan_from_look(
-                arm_, planning(now), pieces, position, plan_, spot))
+                arm_, planning(now), pieces, plan_, spot))
             record['plan_after_look'] = plan_record(again)
-            return dict(again, position=position)
+            return again
         if plan['turned']:
             record['turned_aside_deg'] = [round(math.degrees(q0['shoulder_pan']), 1),
                                           round(math.degrees(plan['turned']['shoulder_pan']), 1)]
@@ -3805,8 +4517,11 @@ def cmd_move(args):
             say('  the laptop camera not used (--no-side-camera): where the piece lands is not measured')
         if side:
             record['side_camera'] = side.record()
+        if near is not None:
+            near.ready(plan)
         say('\n  Hand on the power switch. ' + (
             'The arm is over the board already, and goes on from there.' if at_look(q0) else
+            'The arm goes straight up from where it was stopped, then on from there.' if plan['up'] is not None else
             'From the upright rest the arm unfolds over the board.' if plan['parked'] else
             'The arm comes up out of its fold first, then goes over the board.'))
         run_move(arm, plan, args, seen, look=None if args.no_look else look, near=near)
@@ -3816,7 +4531,7 @@ def cmd_move(args):
         POSITION.write_text(cb.to_fen(plan['after']) + '\n')
         say(f'\n  {move} done. The position is now {cb.to_fen(plan["after"])}')
         if side:
-            record['landed'] = side.landed(position, plan['after'], pieces)
+            record['landed'] = side.landed(plan['position'], plan['after'], pieces)
         last = plan['steps'][-1]['to']
         if last != cb.CAPTURED and not any('offset_mm' in r for r in record.get('landed', [])):
             say(f'  How far did it land? make chess-look SQUARE={last}')
@@ -3845,24 +4560,35 @@ def cmd_move(args):
                 step['aim'] = aim_record(step['aim'])
         record['ended'] = datetime.datetime.now().isoformat(timespec='seconds')
         if record['outcome'] is not None or 'plan' in record:
-            path.write_text(yaml.safe_dump(record, sort_keys=False))
+            path.write_text(yaml.safe_dump(plain(record), sort_keys=False))
             say(f'  saved {plain_path(path)}')
         try:
-            if waits and at_look(plan['park']):
+            if waits:
                 # A move that came to nothing (a missed grip, the board not found) too: let go here,
-                # the arm would fall on the pieces. make chess-rest takes it off the board first.
-                say('  The arm waits over the board, holding itself, until the next move. '
-                    'To let it down: make chess-rest')
+                # the arm would fall, on the pieces if it waits over them. make chess-rest lets it down.
+                say(waits_where(plan))
                 arm.armed = False      # nothing more from this run; the servos keep holding
-            elif record['outcome'] == 'done':
-                # Held upright: limp, it would fall. make chess-rest lets it down.
-                say('  The arm holds itself at the upright rest until the next move. '
-                    'To let it down: make chess-rest')
             else:
                 arm.release()
         finally:
             arm.link.close()
     return 0 if record['outcome'] in ('done', None) else 1
+
+
+def plain(value):
+    """`value`, numpy's numbers and arrays in it made Python's: yaml writes no others, and a trial must be kept."""
+    if isinstance(value, dict):
+        return {plain(k): plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [plain(v) for v in value]
+    return value.item() if isinstance(value, np.generic) else value
+
+
+def waits_where(plan):
+    """What a run says last, the arm held where it waits for the next move (the chess app reads it)."""
+    return ('  The arm waits over the board, holding itself, until the next move. To let it down: make chess-rest'
+            if at_look(plan['park']) else
+            '  The arm holds itself at the upright rest until the next move. To let it down: make chess-rest')
 
 
 def cmd_rest(args):
@@ -4107,6 +4833,9 @@ def main(argv=None):
                            help='where the arm holds itself until the next move: over the board, where it looks '
                                 'from (default), or folded upright, clear of it')
             s.add_argument('--plan-only', action='store_true', help='plan and check, move nothing')
+            s.add_argument('--done', type=lambda text: tuple(text.lower().replace(',', ' ').split()),
+                           help='go on with a move that stopped part way: the squares whose pieces it moved '
+                                'already, e.g. f4 for e5f4, its pawn on f4 already off the board')
             s.add_argument('--step', action=argparse.BooleanOptionalAction, default=True,
                            help='ask before each phase (default on)')
             s.add_argument('--no-look', action='store_true',

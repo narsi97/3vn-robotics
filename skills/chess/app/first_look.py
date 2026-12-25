@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 The setup's last step: the arm comes up to where the wrist camera sees
-the whole board, finds it, and goes to the upright rest, moving no piece.
+the whole board, finds it, and waits there for the first move, moving no
+piece.
 
 It is a move with no pieces, built from chess_mover's own parts and run
 by its own run_move: the same legs out of the rest and up to the look
-that every move plans and checks (plan_move's, the leg from the look to
-the upright rest being the one a move takes when the board is not
-found), the same questions before torque goes on, the same look
+that every move plans and checks (plan_start's), the same questions
+before torque goes on, the same look
 (look_at_board) and the same file of where the looks found the board
 (datasets/chess/board-seen.yaml). The first look after the board was
 measured is the reference later moves are compared with; a later one
@@ -38,48 +38,13 @@ import so101_bus as bus  # noqa: E402
 from so101_bus import PlanError, say  # noqa: E402
 
 
-def plan_look(arm, board, pieces, position, q0, look):
+def plan_look(arm, board, pieces, position, q0, look, wait=None):
     """
-    The legs of a look on its own, checked as plan_move checks a move's: out of the
-    folded rest (turned aside first if it faces the board), up to the look, and from
-    the look to the upright rest. Returns a plan run_move takes, with no steps.
+    The legs of a look on its own, planned and checked as a move's first ones are (chess_mover's
+    plan_start). Returns a plan run_move takes, with no steps.
     """
-    start = {n: q0[n] for n in arm.names}
-    parked = cm.at_park(q0)
-    turned = None
-    if not parked:
-        try:
-            arm.exit_leg(start, arm.tuck(start), board)
-        except PlanError:
-            aside = cm.turn_to_leave(arm, board, start, extra=math.radians(10))
-            if aside is None:
-                raise
-            turned = dict(start, shoulder_pan=aside[0])
-            arm.turn_aside_leg(start, turned, board)
-            say(f'  ok  the fold faces the board: the arm turns itself aside first, still folded, '
-                f'{math.degrees(start["shoulder_pan"]):+.0f} -> {math.degrees(aside[0]):+.0f} deg, '
-                f'{aside[1]}')
-    out_of = turned or start
-    tuck = arm.tuck(dict(start, **cm.REST) if parked else out_of)
-    park = cm.park_pose(arm, board, start)
-    say('\n  checking every leg:')
-    if parked:
-        here = start
-        say('  ok  starting from the upright rest')
-    else:
-        arm.exit_leg(out_of, tuck, board)
-        arm.keep_clear_leg('rest -> tuck (up and back)', out_of, tuck, start[arm.gripper])
-        say('  ok  out of the folded rest, beside the board')
-        here = tuck
-    jaw = start[arm.gripper]
-    for name, a, b in (('up to look at the board', here, look),
-                       ('from the look to the upright rest', look, park)):
-        arm.check_leg(name, a, b, 'transit')
-        arm.keep_clear_leg(name, a, b, jaw)
-        arm.leg_clearance(name, a, b, jaw, (board.centre, board.up), cm.obstacles(board, pieces, position))
-    say('  ok  up to where the wrist camera sees the whole board, and from there to the upright rest')
-    return {'move': None, 'steps': [], 'start': start, 'parked': parked, 'turned': turned,
-            'tuck': tuck, 'park': park, 'after': position, 'look': look}
+    plan = cm.plan_start(arm, board, pieces, position, q0, look, wait)
+    return dict(plan, move=None, moves=[], steps=[], position=position, after=position, board=board, pieces=pieces)
 
 
 def cmd_look(args):
@@ -99,7 +64,7 @@ def cmd_look(args):
     result = {'what': 'a look at the board from the arm, no piece moved (skills/chess/app/first_look.py)',
               'board': board_path.name, 'started': datetime.datetime.now().isoformat(timespec='seconds'),
               'outcome': None}
-    seen, eye = {}, None
+    seen, eye, plan = {}, None, None
     try:
         q0 = cm.check_start(arm)
         look_q = cm.look_pose(measured, q0)
@@ -109,7 +74,7 @@ def cmd_look(args):
             state = None
             board = cm.planning(measured)
         try:
-            plan = plan_look(arm, board, pieces, position, q0, look_q)
+            plan = plan_look(arm, board, pieces, position, q0, look_q, look_q if args.wait == 'board' else None)
         except PlanError as exc:
             raise PlanError(f'{exc}.{cm.fold_advice(arm, q0)}') from exc
         eye = cm.WristCamera(camera)     # opened at its first picture, as the mover's move does
@@ -140,11 +105,13 @@ def cmd_look(args):
             pp.wait('The arm turns itself aside first, still folded, its jaw low over the table: '
                     'is the table clear beside it on that side?')
         say('\n  Hand on the power switch. ' + (
+            'The arm looks again from where it waits over the board.' if cm.at_look(q0) else
+            'The arm goes straight up from where it was stopped, then up to look.' if plan['up'] is not None else
             'From the upright rest the arm comes up over the board to look.' if plan['parked'] else
             'The arm comes up out of its fold first, then up over the board to look.'))
         cm.run_move(arm, plan, types.SimpleNamespace(step=False), seen, look=look)
         result['outcome'] = 'done'
-        say('\n  looked; the arm holds itself at the upright rest. To let it down: Rest')
+        say('\n  looked: the board is where the arm will look for it')
     except KeyboardInterrupt:
         arm.hold()
         result['outcome'] = 'stopped by the person at the arm'
@@ -163,7 +130,9 @@ def cmd_look(args):
         (folder / 'look.yaml').write_text(yaml.safe_dump(result, sort_keys=False))
         say(f'  saved {cm.plain_path(folder / "look.yaml")}')
         try:
-            if result['outcome'] != 'done':
+            if seen.get('waits'):
+                say(cm.waits_where(plan))
+            else:
                 arm.release()
         finally:
             arm.link.close()
@@ -177,6 +146,8 @@ def main(argv=None):
     p.add_argument('--port', help='the servo board (default: the only one plugged in)')
     p.add_argument('--camera', help='the wrist camera\'s number (default: the one the board was measured with)')
     p.add_argument('--fen', help='the pieces on the board now (default: the last position saved)')
+    p.add_argument('--wait', choices=('board', 'upright'), default='board',
+                   help='where the arm then holds itself: over the board (default), or folded upright, clear of it')
     args = p.parse_args(argv)
     cm.OUT.mkdir(parents=True, exist_ok=True)
     bus._log = cm.LOG_PATH.open('a', buffering=1)

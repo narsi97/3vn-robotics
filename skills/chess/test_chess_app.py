@@ -465,6 +465,32 @@ class Questions(unittest.TestCase):
                                                               for b in buttons] if buttons else None})
             self.assertEqual([b['answer'] for b in left['buttons']], answers, asked)
 
+    def test_a_run_is_over_only_once_the_app_has_noted_how_it_ended(self):
+        # For a moment the page had the arm free and what it had done not known yet: a new try would not have
+        # known the piece already off the board.
+        runner, noting, noted = jobs.Runner(), threading.Event(), threading.Event()
+        move, look, other = (jobs.Job(name, [PYTHON, '-I', '-c', 'pass'], cwd=str(ROOT), title=name)
+                             for name in ('move', 'look', 'other'))
+
+        def note(job):
+            noting.set()
+            noted.wait(20)
+            runner.start(look)                      # what follows it may start from here, and nothing else
+        move.on_end.append(note)
+        self.addCleanup(noted.set)
+        runner.start(move)
+        self.assertTrue(noting.wait(20))
+        self.assertIsNotNone(move.proc.poll(), 'the program is gone')
+        self.assertTrue(runner.busy())
+        self.assertTrue(move.state()['running'])
+        with self.assertRaisesRegex(RuntimeError, 'move is still running'):
+            runner.start(other)
+        noted.set()
+        self.assertTrue(move.wait(20))
+        self.assertIs(runner.job, look)
+        self.assertTrue(look.wait(20))
+        self.assertFalse(runner.busy())
+
     def test_the_app_closing_leaves_the_arm_holding(self):
         runner = jobs.Runner()
         job = self.mover()
@@ -498,7 +524,27 @@ class FailureWords(unittest.TestCase):
                 ('  the reach map is for datasets/a.yaml, not the board in use', 'run the reach map again'),
                 ('  STOPPED: a1 failed the reach check: the arm cannot work there', 'a1 is out of the arm'),
                 ('  STOPPED: the board was not found from the look: 12 corners', 'could not find the board'),
-                ('  STOPPED: missed the pawn on e7: nothing in the jaw', 'the pawn on e7 was not where'),
+                ('  STOPPED: missed the pawn on e7: nothing in the jaw', 'not round the pawn on e7'),
+                ('  STOPPED: missed the pawn on e5: nothing in the jaw (4 tries)',
+                 'went down 4 times at the pawn on e5'),
+                ('  STOPPED: missed the pawn on e5: nothing in the jaw (2 tries), and the camera does not see it '
+                 'standing there any more. Did it fall over?', 'If it fell over, stand it up in the middle of e5'),
+                ('  STOPPED: cannot bring the jaws down round the pawn on e7: it stands 8 mm from where they would '
+                 'close, and over e7 -> down: the gripper comes 3 mm from the king on e8',
+                 'Put it in the middle of e7'),
+                ('  STOPPED: lost the pawn on the way from f4 off the board: the jaw is empty',
+                 'fell out of the jaw on its way off the board. Stand it back up on f4'),
+                ('  STOPPED: lost the pawn on the way from e5 to f4: the jaw is empty', 'on its way to f4. Stand it'),
+                ('  STOPPED: something is in the jaw: a hand under it, then let it go first (make chess-rest). Fold '
+                 'it by hand: the shoulder back', 'Press Rest, hold the arm and a hand under the jaw'),
+                ('  STOPPED: straight up, off the board: the gripper comes 2 mm from the king on e6. Fold it by hand',
+                 'without touching a piece'),
+                ('  STOPPED: turning aside: the gripper comes 0 mm from the pawn on d2. Fold it by hand',
+                 'Fold it beside'),
+                ('  STOPPED: out of the rest: the jaw would pass low over the board. Fold the arm to its rest',
+                 'Fold it beside the board'),
+                ('  STOPPED: cannot put the pawn down on f5: along the file toward 1: the wrist cannot roll the jaws '
+                 'onto that line at 30 deg', 'no room to put the pawn down on f5'),
                 ('  STOPPED: over e4 -> down: the gripper comes 1 mm from the pawn on d5', '1 mm from the pawn on d5'),
                 ('  STOPPED: servo error flags before arming: {"gripper": 32}', 'Rest), then power it off and on'),
                 # A joint left behind is no servo error: the arm holds itself up, so never "power it off".
@@ -537,7 +583,7 @@ class FailureWords(unittest.TestCase):
                 ('it ended well all the same', ['  wrote x', 'Exception ignored in: <x>', *ctrl_c], 0, True, None)):
             self.assertEqual(sf.explain(out, code, stopped), words, why)
         for why, out, words in (
-                ('a miss, then Stop', [missed, *ctrl_c], 'the pawn on e7 was not where'),
+                ('a miss, then Stop', [missed, *ctrl_c], 'not round the pawn on e7'),
                 ('a fault with no plain words, then Stop at the question it asks',
                  ['  STOPPED: the lens is fogged', '  Left holding, torque ON.'], 'the lens is fogged'),
                 ('a crash Stop came on top of', [*crash, *during, *ctrl_c], 'stopped with an error'),
@@ -639,7 +685,7 @@ class SetupSteps(unittest.TestCase):
         self.assertEqual((sm['records'], sm['tried'], sm['done'], sm['stopped']), (3, 2, 1, 1))
         self.assertEqual((sm['cycle_s_mean'], sm['landing_mm_mean']), (60.0, 6.7))
         self.assertIsNone(out['trials'][2]['plan'][0]['clear_mm'], 'inf is no number for the page')
-        self.assertIn('the pawn on b7 was not where', out['trials'][1]['outcome_words'])
+        self.assertIn('it was not round the pawn on b7', out['trials'][1]['outcome_words'])
         self.assertTrue(out['trials'][0]['planned_only'])
 
     def test_the_wrists_turn_on_the_carry_from_the_mover_or_from_its_rolls(self):
@@ -1015,10 +1061,129 @@ class Server(unittest.TestCase):
         self.assertIn('let go of the pawn from c7 into your hand', state['pending']['note'])
         state = json.loads(self.call('/api/game/arm/by-hand', {'move': 'c7c6'})[1])
         self.assertEqual(state['moves'][-1]['by'], 'hand (for the arm)')
+        # Gripped at the second try, or slipped out as it was lifted: what its last time down says.
+        step = {'piece': 'pawn', 'from': 'c7', 'to': 'c6', 'jaw_closed_deg': 1.0,
+                'again': [{'jaw_hold': {'load': 0.2}}]}
+        self.assertEqual(server.held_in_jaw({'steps': [step]})['from'], 'c7')
+        for changes in ({'again': [{'jaw_hold': {'load': 0.2}, 'slipped': 'as it was lifted'}]}, {'placed': True},
+                        {'dropped': 'on the way'}):
+            self.assertIsNone(server.held_in_jaw({'steps': [dict(step, **changes)]}), changes)
         # "The jaw is empty now": let go some other way.
         self.app.held = {'piece': 'pawn', 'from': 'd7', 'to': 'd6', 'move': 'd7d6'}
         state = json.loads(self.call('/api/game/held/clear', {})[1])
         self.assertIsNone(state['held'])
+
+
+    # -- a capture stopped part way
+    TAKES = '4k3/pppp1ppp/8/4p3/4PP2/8/PPPP2PP/4K3'
+
+    def takes(self):
+        """The game of 2026-12-23 22:00: the arm to take the pawn on f4 with the one on e5."""
+        self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
+        self.app.new_game()
+        for move in ('e2e4', 'e7e5', 'f2f4'):
+            self.app.game.push(move, 'you')
+        self.app.choose_arm_move()
+        self.app.set_arm_move('e5f4')
+        self.app.pending['how'] = 'at random'
+        self.app.paths.trials.mkdir(parents=True, exist_ok=True)
+
+    def tried(self, steps, outcome, stamp, before=(), code=1, ended=True):
+        """A try of e5f4 as the mover kept it, `steps` [(from, to, placed or the stage it stopped at)]."""
+        trial = self.app.paths.trials / f'chess-{stamp}.yaml'
+        trial.write_text(yaml.safe_dump({
+            'started': f'{stamp[:10]}T{stamp[11:13]}:{stamp[13:15]}:{stamp[15:]}', 'move': 'e5f4',
+            'position_before': self.TAKES, 'outcome': outcome, 'done_before': list(before),
+            'steps': [{'piece': 'pawn', 'from': a, 'to': b, **({'placed': True} if how is True else {'stage': how})}
+                      for a, b, how in steps]}))
+        if ended:
+            job = mock.Mock(title='The arm\'s move exf4', returncode=code, stopped=False, meta={})
+            job.name, job.output.return_value = 'move', ['  torque on, holding', f'  STOPPED: {outcome}']
+            self.app._ended(job)
+            self.app._arm_move_ended(job, 'e5f4', self.app.game.position.fen(), time.time() - 60)
+
+    def goes(self):
+        """The mover's words for the arm's try, as Try again would run it."""
+        started = []
+        with mock.patch.object(self.app, '_need_setup'), \
+                mock.patch.object(self.app, 'start', side_effect=lambda *a, **kw: started.append(a)):
+            self.app.arm_go()
+        return started[0][1]
+
+    def test_try_again_goes_on_with_the_pawn_it_had_not_moved(self):
+        # 2026-12-23 22:01: the pawn on f4 taken off, the one on e5 missed; Try again went to lift the one on f4.
+        self.takes()
+        reach_record(self.app.paths, board_record(self.app.paths.data, '2026-12-21_150000', latest=True))
+        self.assertIn('--instead', self.goes(), 'nothing moved yet: another move would do')
+        self.tried([('f4', 'off the board', True), ('e5', 'f4', 'gripping the pawn on e5')],
+                   'stopped: missed the pawn on e5: nothing in the jaw (4 tries)', '2026-12-23_220130')
+        state = json.loads(self.call('/api/state')[1])['game']
+        self.assertEqual([(s['from'], s['to'], s['done']) for s in state['steps']],
+                         [('f4', 'off the board', True), ('e5', 'f4', False)])
+        self.assertEqual(state['pending']['stopped_at'],
+                         {'from': 'e5', 'stage': 'gripping the pawn on e5', 'tries': 1})
+        args = self.goes()
+        self.assertEqual(args[args.index('--done') + 1], 'f4')
+        self.assertEqual(args[args.index('--fen') + 1].split()[0], self.TAKES, 'the position before the move')
+        self.assertNotIn('--instead', args, 'a move half made is finished')
+        # Another miss: what the try before it did is kept.
+        self.tried([('e5', 'f4', 'going down to e5')], 'stopped by the person at the arm', '2026-12-23_220346',
+                   before=['f4'])
+        self.assertEqual(self.app.pending['done'], ['f4'])
+        self.assertEqual(self.app.pending['stopped_at']['stage'], 'going down to e5')
+        # Nothing that would leave the pawn off the board unsaid.
+        for path, body in (('/api/game/arm/set', {'move': 'd7d6'}), ('/api/game/arm/by-hand', {'move': 'd7d6'}),
+                           ('/api/game/undo', {})):
+            status, said = self.call(path, body)
+            self.assertEqual(status, 400, path)
+            self.assertIn('exf4 is half made: the pawn from f4 is off the board', json.loads(said)['error'])
+        self.assertEqual(self.app.set_arm_move('e5f4')['pending']['done'], ['f4'], 'chosen again, it is as made')
+        # Kept when the app is closed and started again.
+        again = server.App(self.app.paths, fake_world=self.app.fake_world, seed=1)
+        self.addCleanup(again.close)
+        self.assertEqual([s['done'] for s in again.steps()], [True, False])
+        # You put the pawn back: the arm takes it off again. Or you moved one yourself.
+        state = json.loads(self.call('/api/game/arm/step', {'square': 'f4', 'done': False})[1])
+        self.assertEqual([s['done'] for s in state['steps']], [False, False])
+        self.assertNotIn('--done', self.goes())
+        state = json.loads(self.call('/api/game/arm/step', {'square': 'f4', 'done': True})[1])
+        self.assertEqual(state['pending']['done'], ['f4'])
+        status, said = self.call('/api/game/arm/step', {'square': 'e5', 'done': True})
+        self.assertEqual(status, 400)
+        self.assertIn('I made it by hand', json.loads(said)['error'])
+        self.assertEqual(self.call('/api/game/arm/step', {'square': 'a7', 'done': True})[0], 400)
+        # The rest by hand.
+        state = json.loads(self.call('/api/game/arm/by-hand', {'move': 'e5f4'})[1])
+        self.assertEqual((state['moves'][-1]['san'], state['pending'], state['steps']), ('exf4', None, []))
+
+    def test_a_move_whose_pieces_all_stand_is_made_though_the_arm_stopped_on_its_way_back(self):
+        self.takes()
+        self.tried([('f4', 'off the board', True), ('e5', 'f4', True)], 'stopped: elbow_flex fell 12 deg behind its '
+                   'goal mid-move: blocked or overloaded. Holding where it is.', '2026-12-23_220130')
+        self.assertEqual(self.app.game.moves[-1]['uci'], 'e5f4')
+        self.assertEqual(self.app.game.moves[-1]['by'], 'arm')
+        self.assertIsNone(self.app.pending)
+        self.assertTrue(self.app.last['arm_move']['ok'])
+        self.assertIn('elbow_flex joint fell 12 deg behind', self.app.last['arm_move']['after'])
+
+    def test_what_tries_did_before_the_app_kept_it_is_found_as_it_starts(self):
+        self.takes()
+        self.app.pending['at'] = '2026-12-23T22:00:02'
+        self.app.save()
+        for stamp, steps in (('2026-12-23_215828', [('f4', 'off the board', True), ('e5', 'f4', True)]),  # before it
+                             ('2026-12-23_220005', [('f4', 'off the board', 'gripping the pawn on f4')]),
+                             ('2026-12-23_220130', [('f4', 'off the board', True), ('e5', 'f4', 'gripping')]),
+                             ('2026-12-23_220346', [])):
+            self.tried(steps, 'stopped', stamp, ended=False)
+        again = server.App(self.app.paths, fake_world=self.app.fake_world, seed=1)
+        self.addCleanup(again.close)
+        self.assertEqual(again.pending['done'], ['f4'])
+        self.assertIn('put the pawn from f4 off the board at 22:01', again.pending['note'])
+        # You say you put it back: not found again the next time.
+        again.mark_step('f4', False)
+        third = server.App(self.app.paths, fake_world=self.app.fake_world, seed=1)
+        self.addCleanup(third.close)
+        self.assertNotIn('done', third.pending)
 
 
 # ------------------------------------------------------------------ the page's own script
@@ -1238,6 +1403,26 @@ class Page(unittest.TestCase):
         self.assertEqual(self.page('play', look, arm={'state': 'holding'}), [['/api/rest', {}]])
         self.assertEqual(self.page('play', look, arm={'state': 'limp'}), [])
 
+    def test_an_arm_left_holding_goes_on_from_there_unless_it_has_to_be_let_down_first(self):
+        look = '''const card = $('#turn-card');
+                  const b = card.querySelectorAll('button').find((n) => n.textContent === 'Let the arm down');
+                  return [card.textContent, b.className];'''
+        goes_on, first = ('It can start its next move from there', 'quiet'), ('before it moves again', 'primary')
+
+        def says(wanted, last):
+            said, button = self.page('play', look, arm={'state': 'holding'}, last=last)
+            self.assertIn(wanted[0], said)
+            self.assertNotIn((first if wanted is goes_on else goes_on)[0], said)
+            self.assertEqual(button, wanted[1])
+        says(first, None)                           # no board measured yet: that needs the arm limp
+        reach_record(self.app.paths, board_record(self.app.paths.data, '2026-12-21_150000', latest=True))
+        stopped = {'name': 'move', 'title': 'd5', 'ok': False, 'stopped': True, 'problem': 'Stopped: you pressed Stop.'}
+        says(goes_on, None)
+        says(goes_on, stopped)
+        for why in ('straight up, off the board: the gripper comes 2 mm from the king on e8', 'servo error flags 0x20'):
+            says(first, dict(stopped, problem=sf.plain(why)))
+            says(first, dict(stopped, problem=None, arm_move={'move': 'd7d5', 'ok': False, 'words': sf.plain(why)}))
+
     def test_the_play_page_asks_for_what_is_missing_and_never_says_0_squares(self):
         look = '''const card = $('#turn-card'), arm = $('#arm-card').textContent;
                   const open = $('#board-wrap').querySelectorAll('.clickable').length;
@@ -1265,6 +1450,64 @@ class Page(unittest.TestCase):
             self.assertIn('Your move', card)
             self.assertIn(words, arm)
             self.assertEqual(clickable, 64)
+
+    def test_a_capture_stopped_part_way_shows_what_is_done_and_what_comes_next(self):
+        reach_record(self.app.paths, board_record(self.app.paths.data, '2026-12-21_150000', latest=True))
+        for move in ('e2e4', 'e7e5', 'f2f4'):
+            self.app.game.push(move, 'you')
+        self.app.pending = {'uci': 'e5f4', 'san': 'exf4', 'how': 'at random', 'at': '2026-12-23T22:00:02',
+                            'done': ['f4'],
+                            'stopped_at': {'from': 'e5', 'stage': 'gripping the pawn on e5', 'tries': 4}}
+        self.app.last = {'name': 'move', 'ok': False, 'arm_move': {
+            'move': 'e5f4', 'ok': False, 'words': 'The arm went down 4 times at the pawn on e5.'}}
+        rows, buttons, card, off, posted = self.page('play', '''const card = $('#turn-card');
+            const rows = card.querySelectorAll('li').map((li) => li.textContent);
+            const buttons = card.querySelectorAll('button');
+            const words = buttons.map((b) => b.textContent);
+            const off = buttons.filter((b) => 'disabled' in b.attrs).map((b) => b.textContent);
+            buttons.find((b) => b.textContent === 'I put it back').click();
+            await settle();
+            return [rows, words, card.textContent, off, posted];''')
+        self.assertEqual(rows, ['Pawn f4 → off the board doneI put it back',
+                                'Pawn e5 → f4 stopped while gripping the pawn on e5'])
+        self.assertEqual(buttons, ['I put it back', 'Try again', 'I made it by hand', 'Choose another'])
+        self.assertEqual(off, ['Choose another'], 'half made, it is finished or put back first')
+        self.assertIn('Try again goes on with the pawn on e5: see that it stands in the middle', card)
+        self.assertEqual(posted, [['/api/game/arm/step', {'square': 'f4', 'done': False}]])
+        del self.app.pending['done']                   # nothing moved yet: either may be yours
+        rows, buttons, card, off, _ = self.page('play', '''const card = $('#turn-card');
+            return [card.querySelectorAll('li').map((li) => li.textContent),
+                    card.querySelectorAll('button').map((b) => b.textContent), card.textContent, [], 0];''')
+        self.assertEqual(buttons, ['It is done', 'It is done', 'Try again', 'I made it by hand', 'Choose another'])
+        self.assertIn('Try again starts with the pawn on f4', card)
+
+    def test_a_half_made_capture_stopped_at_its_next_look_has_the_pieces_left_as_they_are(self):
+        # Not "nothing to put back": the captured pawn is off the board, and stays there.
+        picture = self.app.paths.out / 'look-move-2/not-found.png'
+        for folder in (self.app.paths.trials, picture.parent):
+            folder.mkdir(parents=True, exist_ok=True)
+        picture.write_bytes(b'png')
+        reach_record(self.app.paths, board_record(self.app.paths.data, '2026-12-21_150000', latest=True))
+        for move in ('e2e4', 'e7e5', 'f2f4'):
+            self.app.game.push(move, 'you')
+        self.app.pending = {'uci': 'e5f4', 'san': 'exf4', 'how': 'at random', 'at': '2026-12-24T23:44:33',
+                            'done': ['f4'],
+                            'stopped_at': {'from': 'e5', 'stage': 'gripping the pawn on e5', 'tries': 4}}
+        self.app.last = {'name': 'move', 'title': 'exf4', 'ok': False, 'stopped': False}
+        (self.app.paths.trials / 'chess-2026-12-24_234433.yaml').write_text(yaml.safe_dump({
+            'move': 'e5f4', 'done_before': ['f4'],
+            'outcome': 'stopped: the board was not found from the look: the corners seen do not fit one board '
+                       f'(the picture: {self.app.paths.plain(picture)})'}))
+        self.app._arm_move_ended(mock.Mock(output=lambda: [], returncode=0, stopped=False, title='exf4'), 'e5f4',
+                                 self.app.game.position.fen(), 0)
+        rows, card, pictures = self.page('play', '''const card = $('#turn-card');
+            return [card.querySelectorAll('li').map((li) => li.textContent), card.textContent,
+                    $('#arm-card').querySelectorAll('img').map((i) => i.attrs.src)];''')
+        self.assertEqual(rows, ['Pawn f4 → off the board doneI put it back', 'Pawn e5 → f4'])
+        self.assertIn('leave the pieces as they are. Try again goes on with the pawn on e5.', card)
+        self.assertNotIn('nothing to put back', card)
+        self.assertEqual(len(pictures), 1)
+        self.assertIn('look-move-2/not-found.png', pictures[0])
 
 
 # ------------------------------------------------------------------ on the fakes, the real mover
@@ -1351,7 +1594,7 @@ class OnTheFakes(unittest.TestCase):
         self.assertEqual(look['state'], 'done', look['summary'])
         self.assertTrue(look['last']['first_look'])
         self.assertTrue(look['last']['url'], 'the look\'s picture can be shown')
-        self.assertEqual(app.arm['state'], 'held upright')
+        self.assertEqual(app.arm['state'], 'waiting over the board')
 
         # A hand nudges the board: 4 mm toward the arm's left, 3 mm away, after the first look.
         state = yaml.safe_load((world / 'world.yaml').read_text())

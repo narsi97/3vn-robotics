@@ -32,9 +32,11 @@ Every move the arm makes is recorded in `datasets/trials/`
 (`chess-*.yaml`), which is this skill's; the site counts them.
 
 The app's Stop is Ctrl-C to the run: the arm holds where it is, and is let
-go only when you say you hold it. When a run has not stopped after 3
-seconds the page says so, and what to do: switch the arm's power off, or
-answer the question the run still waits at.
+go only when you say you hold it. Kept holding, it can go on from there: Try
+again takes it straight up over the pieces, looks at the board again and goes
+on with the first piece that is not where it goes yet. When a run has not
+stopped after 3 seconds the page says so, and what to do: switch the arm's
+power off, or answer the question the run still waits at.
 
 ## Interface
 

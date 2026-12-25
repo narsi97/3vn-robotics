@@ -307,7 +307,7 @@ function armEdge(whiteSits, bottom) {
 }
 
 function drawBoard({ board, bottom = 'w', refused = [], last = null, picked = null, targets = [],
-  onSquare = null, whiteSits = 'far', small = false, tilt = null, check = null, plan = [] }) {
+  onSquare = null, whiteSits = 'far', small = false, tilt = null, check = null, plan = [], moved = [] }) {
   const grid = el('div', { class: `board${small ? ' small' : ''}` });
   const ranks = bottom === 'w' ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
   const files = bottom === 'w' ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
@@ -326,8 +326,10 @@ function drawBoard({ board, bottom = 'w', refused = [], last = null, picked = nu
         onclick: onSquare ? () => onSquare(name) : null,
       });
       if (piece) {
-        sq.append(el('span', { class: `piece ${piece === piece.toUpperCase() ? 'white' : 'black'}`,
-          title: `${piece === piece.toUpperCase() ? 'white' : 'black'} ${NAME[piece.toLowerCase()]} on ${name}` },
+        const gone = moved.find((st) => st.from === name);
+        sq.append(el('span', { class: `piece ${piece === piece.toUpperCase() ? 'white' : 'black'}${gone ? ' moved' : ''}`,
+          title: `${piece === piece.toUpperCase() ? 'white' : 'black'} ${NAME[piece.toLowerCase()]} on ${name}`
+            + `${gone ? `: already ${gone.to === 'off the board' ? gone.to : `on ${gone.to}`}` : ''}` },
         GLYPH[piece.toLowerCase()]));
       } else if (tilt && tilt[name] !== undefined && tilt[name] !== null && tilt[name] !== 'x') {
         sq.append(el('span', { class: `tilt${typeof tilt[name] === 'number' ? '' : ' why'}` },
@@ -547,7 +549,7 @@ const STEP_VIEW = {
     return [
       el('h2', {}, '6 · First look'),
       el('p', {}, 'With the pieces set up, the arm comes up out of its rest to where the wrist camera sees the whole board, '
-        + 'finds it, and goes to its upright rest, where it holds itself. It moves no piece. This first look is what later '
+        + 'finds it, and waits there, holding itself. It moves no piece. This first look is what later '
         + 'moves are compared with: each move looks again first, in case the board was nudged.'),
       stateLine(step),
       el('div', { class: 'row' }, runButton(step.state === 'done' ? 'Look again' : 'Look at the board', 'first_look')),
@@ -624,7 +626,9 @@ function recordDetail(t) {
       t.steps.length ? el('ul', {}, t.steps.map((s) => el('li', {},
         `${s.piece} ${s.from} → ${s.to}: the jaw stopped at ${s.jaw_closed_deg ?? '?'}° (the piece's width says ${s.jaw_expected_deg ?? '?'}°)`
         + `${s.hold_load !== null && s.hold_load !== undefined ? `, held at ${Math.round(100 * s.hold_load)}% of the jaw's strength` : ''}`
-        + `${s.placed ? '; put down' : '; not put down'}`))) : null,
+        + `${s.placed ? '; put down' : `; not put down${s.stage ? `: it stopped while ${s.stage}` : ''}`}`
+        + `${s.tries > 1 ? ` (went down at it ${s.tries} times)` : ''}`))) : null,
+      t.done_before.length ? el('p', { class: 'muted' }, `Went on from a try before it: the piece from ${t.done_before.join(' and ')} was moved already.`) : null,
       el('p', {}, el('strong', {}, 'Outcome: '), t.outcome || 'planned only'),
       t.note ? el('p', { class: 'muted' }, t.note) : null,
       el('p', { class: 'muted' }, `Record: ${t.path}; board ${t.board}`)),
@@ -705,6 +709,7 @@ function renderPlay(force = false) {
     picked: ui.picked, targets: ui.picked ? [...new Set((g.legal[ui.picked] || []).map((t) => t.slice(0, 2)))] : [],
     onSquare: pickable ? onPlaySquare : null, check: g.in_check ? kingSquare(g.board, g.turn) : null,
     plan: pending && !ui.choosing ? [pending.slice(0, 2), pending.slice(2, 4)] : [],
+    moved: (g.steps || []).filter((st) => st.done),
   }), ...(ui.promo ? [promoPicker(g)] : []));
   $('#fen').textContent = g.fen;
   renderTurn(s);
@@ -761,15 +766,20 @@ function renderTurn(s) {
   } else {
     parts.push(...armTurn(s));
   }
-  if (!s.busy && !g.status && !g.held && s.arm.state === 'holding') parts.push(...leftHolding());
+  if (!s.busy && !g.status && !g.held && s.arm.state === 'holding') parts.push(...leftHolding(s));
   card.replaceChildren(...parts);
 }
 
-// Stopped and not let go: the arm holds itself where it stopped, often low over the board.
-function leftHolding() {
-  return [el('p', { class: 'warn-line' }, 'The arm holds itself where it stopped. Let it down and fold it to its rest beside the board '
-    + 'before it moves again. Do not switch its power off: it would drop.'),
-    el('div', { class: 'row' }, el('button', { class: 'primary', onclick: () => act('/api/rest') }, 'Let the arm down'))];
+// Stopped and not let go: the arm holds itself where it stopped, often low over the board. Its next move can
+// start from there; not if it said it has to be let down first (its words name Rest), or to measure the board.
+function leftHolding(s) {
+  const last = s.last || {};
+  const must = (s.game.needs && s.game.needs.step === 'board') || /\bRest\b/.test(`${last.problem} ${(last.arm_move || {}).words}`);
+  return [el('p', { class: 'warn-line' }, `The arm holds itself where it stopped. ${must
+    ? 'Let it down and fold it to its rest beside the board before it moves again.'
+    : 'It can start its next move from there: over the board it goes straight up first. Or let it down and fold it to its rest beside the board.'}`
+    + ' Do not switch its power off: it would drop.'),
+    el('div', { class: 'row' }, el('button', { class: must ? 'primary' : 'quiet', onclick: () => act('/api/rest') }, 'Let the arm down'))];
 }
 
 // What the arm cannot play without, asked for before your move instead of found out by its first one.
@@ -808,33 +818,62 @@ function armTurn(s) {
         'Choose its move')));
     return out;
   }
-  if (g.held) return out.concat(heldTurn(g.held, p));
+  if (g.held) return out.concat(heldTurn(g.held, p, g.steps));
   const piece = g.board[p.uci.slice(0, 2)];
   out.push(el('p', { class: 'big' }, `${p.san}`),
     el('p', {}, `${cap(NAME[piece.toLowerCase()])} ${p.uci.slice(0, 2)} → ${p.uci.slice(2, 4)}`, el('span', { class: 'muted' }, ` · ${p.how}`)));
   if (p.cannot) out.push(el('p', { class: 'warn-line' }, `The arm cannot make it: ${p.cannot}. Make it on the real board, then press "I made it by hand".`));
   if (p.note) out.push(el('p', { class: 'warn-line' }, p.note));
   const refusedPlan = tried && /No safe way|cannot (put|pick) the|cannot reach that grip|out of the arm's reach/.test(tried.words || '');
-  if (tried) out.push(el('p', { class: 'problem' }, `Its last try did not finish: ${tried.words}`),
-    el('p', { class: 'muted' }, refusedPlan
-      ? 'The mover\'s own checks refused this move from here: choose another, or make it by hand.'
-      : tried.unseen ? 'It stopped at the look, before it touched a piece: there is nothing to put back. The moves made before it stand.'
-      : `If the ${NAME[piece.toLowerCase()]} moved, put it back on ${p.uci.slice(0, 2)} before it tries again.`));
+  const steps = g.steps || [];
+  const made = steps.filter((st) => st.done);
+  const next = steps.find((st) => !st.done);
+  if (tried) out.push(el('p', { class: 'problem' }, `Its last try did not finish: ${tried.words}`));
   else if (notStarted) out.push(el('p', { class: 'problem' }, s.last.problem));
+  if (steps.length > 1 && (tried || p.note || made.length)) out.push(stepList(steps, p));
+  if (tried && refusedPlan) {
+    out.push(el('p', { class: 'muted' }, 'The mover\'s own checks refused this move from here: '
+      + (made.length ? 'finish it by hand.' : 'choose another, or make it by hand.')));
+  } else if (tried && tried.unseen) {
+    out.push(el('p', { class: 'muted' }, made.length && next
+      ? `This time it stopped at the look, before it touched a piece: leave the pieces as they are. Try again goes on with the ${next.piece} on ${next.from}.`
+      : 'It stopped at the look, before it touched a piece: there is nothing to put back. The moves made before it stand.'));
+  } else if ((tried || made.length) && next) {
+    out.push(el('p', { class: 'muted' }, `${steps.length === 1 && p.stopped_at ? `It stopped while ${p.stopped_at.stage}. ` : ''}`
+      + `Try again ${made.length ? 'goes on with' : 'starts with'} the ${next.piece} on ${next.from}: see that it stands in the middle of ${next.from} first.`));
+  }
   out.push(el('div', { class: 'row' },
     p.cannot ? null : el('button', { class: refusedPlan ? 'quiet' : 'primary', onclick: () => act('/api/game/arm/go') },
       tried || notStarted || p.note ? 'Try again' : 'Make it'),
     el('button', { class: 'quiet', onclick: () => act('/api/game/arm/by-hand', { move: p.uci }, () => say(`${p.san} recorded as made by hand. Your move.`)) },
       'I made it by hand'),
-    el('button', { class: refusedPlan || p.cannot ? 'primary' : 'quiet', onclick: () => { ui.choosing = true; ui.picked = null; renderPlay(true); } },
-      'Choose another')));
+    el('button', { class: (refusedPlan || p.cannot) && !made.length ? 'primary' : 'quiet', disabled: made.length > 0,
+      title: made.length ? `Half made: finish it, or put the ${made[0].piece} back on ${made[0].from} first` : null,
+      onclick: () => { ui.choosing = true; ui.picked = null; renderPlay(true); } }, 'Choose another')));
   if (s.settings.plan_only) out.push(el('p', { class: 'muted' }, 'Plan only is on (Game settings): the arm plans and checks the move, and moves nothing.'));
   return out;
 }
 
+// A move of more than one piece (a capture, castling), stopped part way: which are moved already, by the
+// arm or by you, and where it stopped. Try again goes on from there.
+function stepList(steps, p) {
+  const left = steps.filter((st) => !st.done).length;
+  const mark = (st, done) => () => act('/api/game/arm/step', { square: st.from, done });
+  return el('ol', { class: 'howto pieces-moved' }, steps.map((st) => el('li', { class: st.done ? 'done' : '' },
+    `${cap(st.piece)} ${st.from} → ${st.to}`,
+    st.done ? el('strong', {}, ' done') : null,
+    !st.done && p.stopped_at && p.stopped_at.from === st.from ? el('span', { class: 'muted' }, ` stopped while ${p.stopped_at.stage}`) : null,
+    st.done ? el('button', { class: 'tiny quiet', disabled: busy(), title: `You put the ${st.piece} back on ${st.from}: the arm moves it again`,
+      onclick: mark(st, false) }, 'I put it back')
+      : left > 1 ? el('button', { class: 'tiny quiet', disabled: busy(), title: `The ${st.piece} from ${st.from} is ${st.to === 'off the board' ? st.to : `on ${st.to}`} already: the arm leaves it`,
+        onclick: mark(st, true) }, 'It is done') : null)));
+}
+
 // A stopped move left the piece in the jaw: a new try would go to pick it up where it was, so first
-// the arm lets go of it into your hand (the mover cannot yet go on from where it stopped).
-function heldTurn(h, p) {
+// the arm lets go of it into your hand (the mover cannot yet go on with a piece in its jaw).
+function heldTurn(h, p, steps) {
+  const more = (steps || []).find((st) => !st.done && st.from !== h.from);
+  const there = h.to === 'off the board' ? 'beside the board' : `on ${h.to}`;
   return [
     el('p', { class: 'big' }, p.san || h.move),
     el('p', {}, `${cap(h.piece)} ${h.from} → ${h.to}`),
@@ -842,7 +881,8 @@ function heldTurn(h, p) {
     el('ol', { class: 'howto' },
       el('li', {}, `Hold the arm up with one hand and the ${h.piece} with the other.`),
       el('li', {}, 'Press Let it go, then "I am holding it": the jaw opens and the arm goes limp.'),
-      el('li', {}, `Put the ${h.piece} on ${h.to} and press "I made it by hand", or back on ${h.from} and press Try again.`)),
+      el('li', {}, more ? `Put the ${h.piece} ${there} and press "It is done" beside it, or put it back on ${h.from}. Then press Try again.`
+        : `Put the ${h.piece} ${there} and press "I made it by hand", or back on ${h.from} and press Try again.`)),
     el('div', { class: 'row' },
       el('button', { class: 'primary', disabled: busy(), onclick: () => act('/api/rest') }, 'Let it go'),
       el('button', { class: 'quiet', disabled: busy(), onclick: () => {
@@ -850,7 +890,7 @@ function heldTurn(h, p) {
           act('/api/game/held/clear');
         }
       } }, 'The jaw is empty now')),
-    el('p', { class: 'muted' }, `The arm cannot yet go on to ${h.to} from where it stopped: a new try starts over, from picking the ${h.piece} up on ${h.from}.`),
+    el('p', { class: 'muted' }, `The arm cannot go on with the ${h.piece} already in its jaw: a new try picks it up again on ${h.from}.`),
   ];
 }
 
@@ -888,6 +928,7 @@ function renderArmCard(s) {
     parts.push(el('h3', {}, `The arm made ${result.san}`),
       el('p', { class: 'fine' }, `Done: the ${NAME[(g.board[result.move.slice(2, 4)] || 'p').toLowerCase()]} stands on ${result.move.slice(2, 4)}.`
         + `${result.promotion ? ` ${result.promotion}` : ''}`));
+    if (result.after) parts.push(el('p', { class: 'warn-line' }, `The move is made, but the arm did not get back to where it waits: ${result.after}`));
   } else if (result && !result.ok && !(g.arm_turn && g.pending && g.pending.uci === result.move)) {
     parts.push(el('h3', {}, `The arm's ${result.move}`), el('p', { class: 'problem' }, result.words));
     if (result.unseen) parts.push(unseenFigure(result.unseen));
@@ -913,7 +954,7 @@ function renderArmCard(s) {
   }
   const t = last.trial;
   if (t) {
-    parts.push(el('dl', { class: 'facts' }, fact('Took', t.cycle_s ? `${t.cycle_s} s, rest to rest` : '–'),
+    parts.push(el('dl', { class: 'facts' }, fact('Took', t.cycle_s ? `${t.cycle_s} s, from its start to waiting again` : '–'),
       fact('The look', t.look ? (t.look.first ? `${t.look.how} (the first look: the reference)`
         : `${t.look.how}; the board ${t.look.moved_mm} mm from the last look`) : 'none'),
       fact('Record', t.path)));

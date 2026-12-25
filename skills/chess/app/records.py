@@ -34,6 +34,16 @@ def carry_turn(step):
         return None
 
 
+def step(s):
+    """One piece moved, or not: the jaw as its last time down at it left it, and how many times it went down."""
+    tries = [s, *(s.get('again') or [])]
+    last = next((t for t in reversed(tries) if 'jaw_closed_deg' in t), s)
+    return {'piece': s.get('piece'), 'from': s.get('from'), 'to': s.get('to'), 'tries': len(tries),
+            'jaw_closed_deg': last.get('jaw_closed_deg'), 'jaw_expected_deg': last.get('jaw_expected_deg'),
+            'hold_load': (last.get('jaw_hold') or {}).get('load'), 'placed': bool(s.get('placed')),
+            'stage': None if s.get('placed') else s.get('stage')}
+
+
 def one(paths, path):
     r = read_yaml(path)
     if r is None:
@@ -56,10 +66,8 @@ def one(paths, path):
                   'carry_turn_deg': carry_turn(p), 'clear_mm': finite(p.get('clear_mm')),
                   'jaw_open_deg': p.get('jaw_open_deg')} for p in plan],
         'replanned': 'plan_after_look' in r,
-        'steps': [{'piece': s.get('piece'), 'from': s.get('from'), 'to': s.get('to'),
-                   'jaw_closed_deg': s.get('jaw_closed_deg'), 'jaw_expected_deg': s.get('jaw_expected_deg'),
-                   'hold_load': (s.get('jaw_hold') or {}).get('load'), 'placed': bool(s.get('placed'))}
-                  for s in r.get('steps') or []],
+        'done_before': r.get('done_before') or [],
+        'steps': [step(s) for s in r.get('steps') or []],
         'look': {'how': seen.get('how'), 'first': seen.get('first_look'), 'corners': seen.get('corners'),
                  'rms_mm': seen.get('rms_mm'), 'moved_mm': seen.get('moved_mm'),
                  'since_measured_mm': seen.get('since_measured_mm'),
