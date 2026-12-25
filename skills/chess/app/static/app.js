@@ -103,13 +103,15 @@ function renderBar(s) {
   const runText = !run ? stands : stands === 'running' ? run.title : `${run.title}: ${stands}`;
   chip('#chip-run', runText, runTone, runText);
   $('#btn-stop').disabled = !s.busy;
-  $('#btn-rest').textContent = s.busy ? 'Rest (stops first)' : 'Rest';
+  const lettingDown = s.busy && s.job.name === 'rest';
+  $('#btn-rest').textContent = lettingDown ? 'Letting it down…' : s.busy ? 'Rest (stops first)' : 'Rest';
+  $('#btn-rest').disabled = lettingDown;
 }
 
 // How the run stands, in words and a colour: the same in the header and on the run's card.
 function runStands(s) {
   if (s.busy && s.job.stopping) return lateStop(s) ? ['did not stop', 'bad'] : ['stopping…', 'warn'];
-  if (s.busy) return s.job.question ? ['waiting for you', 'warn'] : ['running', 'ok'];
+  if (s.busy) return openQuestion(s) ? ['waiting for you', 'warn'] : ['running', 'ok'];
   if (!s.last) return ['nothing running', 'idle'];
   if (s.last.ok) return ['done', 'idle'];
   return s.last.stopped ? ['stopped', 'idle'] : ['did not finish', 'bad'];
@@ -178,13 +180,44 @@ const NOTES = {
   landing: 'The click in the picture window was on another square than the one the move put the piece on.',
 };
 
+// The question waiting for you, or null: one answered here is not, though the app may still show it.
+function openQuestion(s) {
+  const job = s.busy && s.job;
+  return job && job.question && ui.answered !== `${job.started}:${job.question.id}` ? job.question : null;
+}
+
+// No question now, but one you wait for, or an answer still on its way: what to expect, said where the buttons
+// come. With nothing there, Rest and Stop were pressed again, which called off what they were pressed for.
+function comingUp(s) {
+  const job = s.busy && s.job;
+  if (!job || lateStop(s)) return null;
+  if (job.question) return [`Sending your answer: ${ui.answer}`, 'Nothing more to press. It can take a few seconds when this computer is busy.'];
+  const said = (words) => (job.output || []).some((l) => l.includes(words));
+  if (said('release torque')) return null;
+  if (job.stopped) return ['Stopping', 'If the arm\'s motors are on, the button that lets it go comes here in a few seconds. Until then the arm holds where it is.'];
+  if (job.name !== 'rest') return null;
+  return said('Type go') ? ['The arm goes up off the board first', 'The button that lets it go comes here once the arm has stopped.']
+    : ['Reaching the arm', 'Its question comes here in a few seconds. The arm stays up until you answer: hold it with one hand.'];
+}
+
 function renderQuestion(s) {
   const job = s.job;
-  // A question answered here stays hidden until the run asks the next one.
-  const q = s.busy && job && job.question && !(ui.answered === `${job.started}:${job.question.id}`) && job.question;
+  const q = openQuestion(s);
   const box = $('#question');
-  box.hidden = !q;
-  if (!q) { box.dataset.id = ''; box.dataset.key = ''; return; }
+  const coming = q ? null : comingUp(s);
+  box.hidden = !q && !coming;
+  if (!q) {
+    box.dataset.id = '';
+    box.dataset.key = '';
+    box.dataset.kind = 'coming';
+    if (coming) {
+      $('#q-run').textContent = job.title;
+      [$('#q-text').textContent, $('#q-note').textContent] = coming;
+      $('#q-buttons').replaceChildren();
+      $('#q-form').hidden = true;
+    }
+    return;
+  }
   // Each run numbers its questions from 1: the run's start tells two runs' questions apart.
   if (box.dataset.key === `${job.started}:${q.id}`) return;
   box.dataset.key = `${job.started}:${q.id}`;
@@ -199,7 +232,7 @@ function renderQuestion(s) {
   form.hidden = !!q.buttons;
   if (q.buttons) {
     for (const b of q.buttons) {
-      buttons.append(el('button', { class: b.style, onclick: () => answer(b.answer, q.id) }, b.label));
+      buttons.append(el('button', { class: b.style, onclick: () => answer(b.answer, q.id, b.label) }, b.label));
     }
   } else {
     $('#q-input').value = '';
@@ -207,11 +240,23 @@ function renderQuestion(s) {
   }
 }
 
-function answer(text, id) {
+async function answer(text, id, label) {
   const job = ui.state && ui.state.job;
-  ui.answered = job ? `${job.started}:${id}` : null;
-  $('#question').hidden = true;
-  act('/api/answer', { text, id });
+  const mine = job ? `${job.started}:${id}` : null;
+  ui.answered = mine;
+  ui.answer = label || text || 'skip';
+  if (ui.state) drawQuestion(ui.state);
+  // Not taken: the question is still open, so its buttons come back.
+  if (!await act('/api/answer', { text, id }) && ui.answered === mine) {
+    ui.answered = null;
+    if (ui.state) drawQuestion(ui.state);
+  }
+}
+
+function drawQuestion(s) {
+  renderBar(s);
+  renderQuestion(s);
+  if (ui.view === 'play') renderPlay();
 }
 
 $('#q-form').addEventListener('submit', (e) => {
@@ -645,7 +690,7 @@ function renderPlay(force = false) {
   const g = s.game;
   const job = s.job;
   const sig = JSON.stringify([g, s.busy, job && [job.name, job.question && job.question.id, job.stopping, (job.log || []).length,
-    (job.output || []).length], s.job_look, s.last, s.arm, ui.picked, ui.promo, ui.choosing]);
+    (job.output || []).length], s.job_look, s.last, s.arm, ui.picked, ui.promo, ui.choosing, ui.answered]);
   if (!force && sig === ui.playSig) return;
   ui.playSig = sig;
   if (!g.arm_turn) ui.choosing = false;
@@ -694,7 +739,8 @@ function renderTurn(s) {
   } else if (s.busy && job && job.name === 'move') {
     parts.push(el('p', { class: 'eyebrow' }, `The arm's move · ${SIDE[g.arm_side]}`),
       el('p', { class: 'big' }, `The arm is making ${(g.pending && g.pending.san) || job.meta.move}`),
-      el('p', {}, job.question ? 'It is waiting for you: answer its question at the top of the page.'
+      el('p', {}, openQuestion(s) ? 'It is waiting for you: answer its question at the top of the page.'
+        : job.question ? 'Your answer is on its way to it.'
         : lateStop(s) ? 'Stop did not work: what to do is at the top of the page.'
         : 'Keep your hands clear of the board until it has stopped and it is your turn. Stop (top right) holds it where it is.'));
   } else if (s.busy) {
@@ -715,7 +761,15 @@ function renderTurn(s) {
   } else {
     parts.push(...armTurn(s));
   }
+  if (!s.busy && !g.status && !g.held && s.arm.state === 'holding') parts.push(...leftHolding());
   card.replaceChildren(...parts);
+}
+
+// Stopped and not let go: the arm holds itself where it stopped, often low over the board.
+function leftHolding() {
+  return [el('p', { class: 'warn-line' }, 'The arm holds itself where it stopped. Let it down and fold it to its rest beside the board '
+    + 'before it moves again. Do not switch its power off: it would drop.'),
+    el('div', { class: 'row' }, el('button', { class: 'primary', onclick: () => act('/api/rest') }, 'Let the arm down'))];
 }
 
 // What the arm cannot play without, asked for before your move instead of found out by its first one.

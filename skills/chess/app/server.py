@@ -350,12 +350,28 @@ class App:
         return {'stopped': self.runner.stop()}
 
     def rest(self):
-        """Rest: a run going is stopped (it then asks before letting go); else the arm is let down."""
-        if self.runner.busy():
-            self.runner.stop()
-            return {'stopped': True}
-        self.run('rest')
-        return {'started': 'rest'}
+        """
+        Rest: the arm let down. A run going is stopped first; it then asks before letting go, and one that
+        ended without asking is followed by the letting down. Pressed again it changes nothing: a second
+        Ctrl-C would call off the very question it is pressed for, and leave the arm holding.
+        """
+        job = self.runner.job
+        if not self.runner.busy():
+            self.run('rest')
+            return {'started': 'rest'}
+        if job.name == 'rest':
+            return {'started': 'rest'}
+        if self._rest_next not in job.on_end:
+            job.on_end.append(self._rest_next)
+        if not job.stopped or job.stop_late():
+            job.stop()
+        return {'stopped': True}
+
+    def _rest_next(self, job):
+        """After a run stopped for Rest: let the arm down, if it holds itself and was not asked about yet."""
+        asked = any('release torque' in line for line in job.output())
+        if not asked and self.arm.get('state') in ('held upright', 'waiting over the board', 'holding'):
+            self.run('rest')
 
     def answer(self, text, question_id=None):
         self.runner.answer(text, question_id)
