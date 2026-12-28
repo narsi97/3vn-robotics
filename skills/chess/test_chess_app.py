@@ -548,6 +548,8 @@ class FailureWords(unittest.TestCase):
                 ('  STOPPED: cannot bring the jaws down round the pawn on e7: it stands 8 mm from where they would '
                  'close, and over e7 -> down: the gripper comes 3 mm from the king on e8',
                  'Put it in the middle of e7'),
+                ('  STOPPED: cannot bring the jaws down round the king on e7: they would come down on a piece beside it, '
+                 'and over e7 -> down: the gripper comes -2 mm from the pawn on d7', 'come down on a piece beside it'),
                 ('  STOPPED: lost the pawn on the way from f4 off the board: the jaw is empty',
                  'fell out of the jaw on its way off the board. Stand it back up on f4'),
                 ('  STOPPED: lost the pawn on the way from e5 to f4: the jaw is empty', 'on its way to f4. Stand it'),

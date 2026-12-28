@@ -96,9 +96,13 @@ def judged_again(step, which, board, eye, arm, pieces):
         shift = (np.array(aim['shift_mm'], float) - np.array(hand[:2], float)) / 1000
     else:
         return out
-    seen, q = seen_again(look, board, square, at + shift, eye)
+    # Put over the piece where it stood on its square, not over the square's middle: that is not the arm's error.
+    stood = np.array(aim.get('piece_mm') or (0.0, 0.0), float) / 1000
+    seen, q = seen_again(look, board, square, at + shift - stood, eye)
     if q is not None:
-        arm.use_grip(cm.grip_offset(cb.piece_sizes(pieces, LETTERS[step['piece']]), which == 'place'))
+        # The grip point as it was planned then: until 2026-12-27 the fixed jaw came down nearer the piece.
+        gap = look.get('gap_mm', cm.GAP_BEFORE * 1000) / 1000
+        arm.use_grip(cm.grip_offset(cb.piece_sizes(pieces, LETTERS[step['piece']]), which == 'place', gap))
         out['pinch_mm'] = None if seen is None else mm(shift + (seen.centre_of(square) - arm.pinch_at(q))[:2])
     return out
 

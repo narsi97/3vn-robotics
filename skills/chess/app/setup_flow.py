@@ -363,6 +363,9 @@ PLAIN = (
                                                      'hold of it. Put it in the middle of {1}.'),
     (r'missed the (\w+) on (\w\d)', 'The jaw closed on nothing: it was not round the {0} on {1}. Put it in the middle '
                                     'of {1}.'),
+    (r'cannot bring the jaws down round the (\w+) on (\w\d): they would come down on a piece beside it',
+     'Going down round the {0} on {1}, the jaws would come down on a piece beside it. Put them in the middle of their '
+     'squares.'),
     (r'cannot bring the jaws down round the (\w+) on (\w\d): it stands (\d+) mm', 'The {0} on {1} stands {2} mm from '
                                                                                'where the jaws can go down round it. '
                                                                                'Put it in the middle of {1}.'),

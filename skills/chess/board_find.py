@@ -37,6 +37,11 @@ corners in view have their four squares meeting right at them, of every
 slide and turn near it (by_corners); and a corner is kept only where its
 four squares meet AT it, not somewhere near.
 
+A dark king in such a picture is found by its foot (find_foot): how far off
+its square's middle it stands, so that the jaws come down round the king,
+not round the square. The camera is then placed by the corners round it in
+that picture alone, not by the arm's joints.
+
 It looks only a little way from where the board was last, so a square
 is never taken for its neighbour; a board moved further is refused, to
 be measured again (make chess-board). The camera's place comes from
@@ -772,6 +777,7 @@ def _result(board, dx, dy, turn, rms, contrast, found, keep, camera_in_base, k, 
             'rms_mm': round(rms * 1000, 2),
             'contrast': None if contrast is None else round(contrast, 1),
             'pixels': [[float(v) for v in p] for _, p in used],
+            'inner': [int(n) for n, _ in used],
             'offsets': offsets}
 
 
@@ -1135,8 +1141,196 @@ def find_pawn(image, board, square, sizes, dark, camera_in_base, k, d, keep=None
     return found
 
 
+# ------------------------------------------------------------ a piece, by its foot
+
+#: A dark piece looked for by its foot (find_foot) no further than this from its square's middle, and
+#: not believed further off than FOOT_MOST: past that it stands on two squares.
+FOOT_SEARCH = 0.010
+FOOT_MOST = 0.008           # m
+FOOT_STEP = 0.001           # m between the places tried first
+FOOT_UP = 0.002             # m: the rim looked for, up from the board
+#: How wide its foot shows, of the widest its base is: rounded under, 17 mm of the king's 20.
+FOOT_SHARES = (0.84, 0.88, 0.92, 0.96)
+FOOT_NEAR = 0.045           # m: the board this near says how its light and its dark squares look here
+#: The side of its foot toward the camera is the one its body does not lean over in the picture.
+FOOT_OPEN = 0.25            # as a cosine: that half, and a little of the sides
+#: What a foot is judged by: its wood inside that rim and the board outside it; the rim on edges in
+#: brightness, in redness; its wood up from its middle; and, against it, how far off the square's middle.
+FOOT_WEIGHTS = (1.3, 0.6, 0.5, 0.4, 0.25)
+#: Sure of it at FOOT_SURE, and FOOT_CLEAR better than at any place FOOT_APART or more away. The saved
+#: pictures of 2026-12-23 to 12-27: 1.6 to 2.3 in all 24 of the king taken from over it, in the right place by
+#: eye in each; 1.0 at most in 124 empty squares, and 0.5 where the king was said to stand and did not.
+FOOT_SURE = 1.5
+FOOT_CLEAR = 0.3
+FOOT_APART = 0.004          # m
+#: How far the camera may be from where the arm's joints have it, for by_corners_alone.
+CAMERA_OFF = 0.005          # m
+CAMERA_TURNED = math.radians(1.5)
+CORNER_PX = 0.7             # a corner is found to about this
+CORNER_PX_MOST = 2.5        # one further than this from where the others put it is dropped
+
+
+def by_corners_alone(found, square, camera_in_base, k, d):
+    """
+    Where the camera is over the board `found` close by (find_close), by its corners in the picture and
+    the lens, the arm's joints only a guide (CAMERA_OFF): so that what stands on the board between those
+    corners is seen where it stands on it. By the joints alone the king comes out up to 1.4 mm aside of that
+    in the saved pictures, 0.5 mostly, and moves so much from one picture of it to the next (0.2 to 0.5 by this).
+    """
+    board = found['board']
+    middle = np.asarray(board.centre_of(square), float)
+    frame = np.eye(4)
+    frame[:3, 0], frame[:3, 1], frame[:3, 2], frame[:3, 3] = board.file_axis, board.rank_axis, board.up, middle
+    points = (grid_points(board)[found['inner']] - middle) @ frame[:3, :3]
+    seen = np.asarray(found['pixels'], float)
+    first = np.linalg.inv(camera_in_base) @ frame
+    x0 = np.r_[cv2.Rodrigues(first[:3, :3])[0].ravel(), first[:3, 3]]
+    loose = np.r_[np.full(3, CAMERA_TURNED), np.full(3, CAMERA_OFF)]
+    x, keep = x0.copy(), np.ones(len(points), bool)
+    for _ in range(12):
+        px, slope = cv2.projectPoints(points, x[:3], x[3:], k, d)
+        off = seen - px.reshape(-1, 2)
+        far = np.linalg.norm(off, axis=1)
+        a = np.vstack([slope[np.repeat(keep, 2), :6] / CORNER_PX, np.diag(1 / loose)])
+        b = np.r_[off[keep].ravel() / CORNER_PX, (x0 - x) / loose]
+        step = np.linalg.lstsq(a, b, rcond=None)[0]
+        x = x + step
+        worst = int(np.argmax(np.where(keep, far, 0)))
+        if np.abs(step).max() < 1e-6:
+            if far[worst] <= CORNER_PX_MOST or keep.sum() <= 5:
+                break
+            keep[worst] = False
+    pose = np.eye(4)
+    pose[:3, :3], pose[:3, 3] = cv2.Rodrigues(x[:3])[0], x[3:]
+    return frame @ np.linalg.inv(pose)
+
+
+def _unlike_board(image, board, near, camera_in_base, k, d):
+    """
+    How unlike the bare board under it each pixel `near` there is, the way a dark piece is, 0 to 1: against
+    a light square darker, more so if redder; against a dark one, about as dark, redder (its varnish).
+    """
+    out = np.zeros(near.shape, np.float32)
+    v, u = np.nonzero(near)
+    at = on_table(np.c_[u, v].astype(float), camera_in_base, k, d, board.centre[2]) - board.point(0, 0)
+    f, r = at @ board.file_axis / board.square + 0.5, at @ board.rank_axis / board.square + 0.5
+    on = (f > 0) & (f < 8) & (r > 0) & (r < 8)
+    dark = (np.floor(f) + np.floor(r)) % 2 == 0
+    inside = (np.abs(f % 1 - 0.5) < 0.42) & (np.abs(r % 1 - 0.5) < 0.42)       # not the lines between them
+    soft = cv2.GaussianBlur(cv2.medianBlur(image, 5), (0, 0), 1.5).astype(np.float32) + 4.0
+    lit, red = np.log(soft.mean(2))[v, u], np.log(soft[..., 2] / soft[..., 0])[v, u]
+
+    def usual(values, which, share, share_of_all):
+        which = which & on & inside
+        return np.percentile(values[which], share) if which.sum() > 50 else np.percentile(values, share_of_all)
+    lit_light, lit_dark = usual(lit, ~dark, 65, 80), usual(lit, dark, 60, 40)
+    red_dark = usual(red, dark, 35, 35)
+    redder = np.clip((red - red_dark) / max(np.percentile(red, 97) - red_dark, 0.10) * 1.25 - 0.15, 0, 1)
+    darker = np.clip((lit_light - lit) / max(lit_light - lit_dark, 0.25) - 0.35, 0, 1)
+    darkest = np.clip((lit_dark - lit) / 0.7 - 0.15, 0, 1)
+    out[v, u] = np.where(on & ~dark, np.clip(darker * (0.5 + 0.5 * redder) + 0.3 * redder, 0, 1),
+                         np.clip(0.75 * redder + 0.45 * darkest, 0, 1))
+    return out
+
+
+class _Feet:
+    """A round foot tried at places near a square's middle (find_foot)."""
+
+    def __init__(self, image, board, square, height, keep, camera, k, d):
+        self.board, self.height, self.keep, self.camera, self.k, self.d = board, height, keep, camera, k, d
+        self.middle = np.asarray(board.centre_of(square), float)
+        self.nadir = np.append(camera[:2, 3], self.middle[2])
+        turns = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+        self.ring = np.c_[np.cos(turns), np.sin(turns), 0 * turns]
+        round_it, front = to_pixels(self.middle + self.ring * FOOT_NEAR, camera, k, d)
+        near = np.zeros(image.shape[:2], np.uint8)
+        cv2.fillPoly(near, [np.round(round_it[front]).astype(np.int32)], 1)
+        near = near.astype(bool) & keep
+        if near.sum() < 400:
+            raise NotFound('too little of the board round the piece is in the picture')
+        self.wood = _unlike_board(image, board, near, camera, k, d)
+        self.edges = _edge_maps(image, _wood(image, near, True)[1])
+
+    def _px(self, points):
+        """Points (.., 3): their pixels (.., 2), and each one's nearest pixel, and whether that is one to go by."""
+        px = to_pixels(points.reshape(-1, 3), self.camera, self.k, self.d)[0].reshape(*points.shape[:-1], 2)
+        h, w = self.keep.shape
+        at = np.round(np.nan_to_num(px, nan=-9.0, posinf=-9.0, neginf=-9.0)).astype(int)
+        ok = (at[..., 0] > 0) & (at[..., 0] < w - 1) & (at[..., 1] > 0) & (at[..., 1] < h - 1)
+        at = np.clip(at, 0, (w - 1, h - 1))
+        return px, at, ok & self.keep[at[..., 1], at[..., 0]]
+
+    def _wood_at(self, points, part):
+        _, at, ok = self._px(points)
+        ok = ok & part
+        return np.where(ok, self.wood[at[..., 1], at[..., 0]], 0.0).sum(1) / np.maximum(ok.sum(1), 1)
+
+    def score(self, tries):
+        """How well a foot (x, y from the square's middle, radius; m) goes with the picture, each of `tries`."""
+        feet = self.middle + np.c_[tries[:, :2], np.zeros(len(tries))]
+        lean = feet - self.nadir
+        lean /= np.maximum(np.linalg.norm(lean, axis=1, keepdims=True), 1e-9)
+        clear = lean @ self.ring.T < FOOT_OPEN
+        rim = feet[:, None] + self.ring * tries[:, None, 2:3]
+        px, at, ok = self._px(rim + [0.0, 0.0, FOOT_UP])
+        along = np.roll(px, -1, 1) - np.roll(px, 1, 1)
+        out = np.stack([along[..., 1], -along[..., 0]], -1)
+        out /= np.linalg.norm(out, axis=-1, keepdims=True) + 1e-9
+        ok, count = ok & clear, np.maximum(clear.sum(1), 1)
+        cues = [self._wood_at(feet[:, None] + self.ring * (0.80 * tries[:, None, 2:3]) + [0.0, 0.0, FOOT_UP], clear)
+                - self._wood_at(feet[:, None] + self.ring * (1.22 * tries[:, None, 2:3]), clear)]
+        for edges in self.edges:
+            across = np.abs((edges[at[..., 1], at[..., 0]] * out).sum(-1))
+            cues.append(np.where(ok, np.minimum(across, EDGE_FULL), 0.0).sum(1) / (EDGE_FULL * count))
+        up = np.linspace(0.004, 0.6 * self.height, 8)
+        body = feet[:, None] + np.c_[np.zeros((8, 2)), up]
+        cues.append(self._wood_at(body, np.ones((len(tries), 8), bool)))
+        cues.append(-(np.hypot(tries[:, 0], tries[:, 1]) / FOOT_SEARCH) ** 2)
+        return np.array(FOOT_WEIGHTS) @ np.array(cues)
+
+
+def find_foot(image, found, square, sizes, camera_in_base, k, d, keep=None):
+    """
+    Where a dark piece stands on `square`, by its foot, against the board `found` close by in the same
+    picture (find_close): {'off_mm': (toward h, toward 8) from the square's middle, 'across_mm': how wide
+    its foot shows, 'score', 'next': the best score further off, 'rim': its foot's, in pixels}, or NotFound:
+    not sure enough of it. `keep`: the pixels to go by (the gripper's fingers left out), all if None. The arm's
+    own error is not in it: the piece and the corners round it are in one picture (by_corners_alone).
+
+    2026-12-27: the king stood 4 mm off e4's middle, and 5 mm off g6's; the jaws, sent to the square's middle,
+    came down beside it, and three times that week the fixed one had pushed it 4 to 6 mm aside.
+    """
+    board, h_w = found['board'], image.shape[:2]
+    keep = np.ones(h_w, bool) if keep is None else keep
+    camera = by_corners_alone(found, square, camera_in_base, k, d)
+    feet = _Feet(image, board, square, sizes['height_mm'] / 1000, keep, camera, k, d)
+    ax = np.arange(-round(FOOT_SEARCH / FOOT_STEP), round(FOOT_SEARCH / FOOT_STEP) + 1) * FOOT_STEP
+    wide = np.array(FOOT_SHARES) * sizes['base_mm'] / 2000
+    tries = np.array(np.meshgrid(ax, ax, wide, indexing='ij')).reshape(3, -1).T
+    tries = tries[np.hypot(tries[:, 0], tries[:, 1]) <= FOOT_SEARCH + 1e-9]
+    scores = feet.score(tries)
+    best = tries[int(np.argmax(scores))]
+    away = np.hypot(tries[:, 0] - best[0], tries[:, 1] - best[1]) > FOOT_APART
+    other = float(scores[away].max())
+    for step in (FOOT_STEP / 2, FOOT_STEP / 4):
+        s = np.arange(-2, 3) * step
+        near = best + np.array(np.meshgrid(s, s, (-0.0003, 0.0, 0.0003), indexing='ij')).reshape(3, -1).T
+        scores = feet.score(near)
+        best, top = near[int(np.argmax(scores))], float(scores.max())
+    at = np.append(best[:2], 0.0)
+    off = [float(at @ board.file_axis) * 1000, float(at @ board.rank_axis) * 1000]
+    if top < FOOT_SURE or top - other < FOOT_CLEAR:
+        raise NotFound(f'nothing on {square} looks enough like its foot ({top:.1f}, {FOOT_SURE} wanted; elsewhere '
+                       f'{other:.1f})')
+    if math.hypot(*off) > FOOT_MOST * 1000:
+        raise NotFound(f'it would stand {math.hypot(*off):.0f} mm from the middle of {square}')
+    rim, _ = to_pixels(feet.middle + at + feet.ring * best[2] + [0.0, 0.0, FOOT_UP], camera, k, d)
+    return {'off_mm': [round(v, 1) for v in off], 'across_mm': round(float(best[2]) * 2000, 1), 'score': round(top, 2),
+            'next': round(other, 2), 'rim': rim}
+
+
 def draw(image, found, camera_in_base, k, d, offsets=None):
-    """The picture: the corners used (green circles), where the found board puts them (red)."""
+    """The picture: the corners used (green circles), where the found board puts them (red), a piece's foot (yellow)."""
     out = image.copy() if image.ndim == 3 else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     for u, v in found['pixels']:
         cv2.circle(out, (int(round(u)), int(round(v))), 5, (0, 255, 0), 1, cv2.LINE_AA)
@@ -1144,4 +1338,7 @@ def draw(image, found, camera_in_base, k, d, offsets=None):
     for (u, v), ok in zip(px, front):
         if ok:
             cv2.drawMarker(out, (int(round(u)), int(round(v))), (0, 0, 255), cv2.MARKER_CROSS, 8, 1)
+    rim = (found.get('stands') or {}).get('rim')
+    if rim is not None:
+        cv2.polylines(out, [np.round(rim).astype(np.int32)], True, (0, 220, 255), 1, cv2.LINE_AA)
     return out

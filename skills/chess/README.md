@@ -39,18 +39,42 @@ on with the first piece that is not where it goes yet. When a run has not
 stopped after 3 seconds the page says so, and what to do: switch the arm's
 power off, or answer the question the run still waits at.
 
+## Where the jaws come down
+
+The open jaws come down with the piece midway between them, 5.5 mm of room on
+either side. With another piece close beyond the fixed (black) jaw, that jaw
+comes down midway between the two, never planned nearer than 3 mm to either.
+
+The arm goes to where the piece stands, not to the middle of its square, as
+far as the camera can tell from over it:
+
+- a pawn, light or dark, is found by its head;
+- the black king by its foot, against the corners of the board round it in the
+  same picture (`board_find.find_foot`). It was found, and in the right place
+  by eye, in all 24 pictures there are of it from above (2026-12-23 to 12-27);
+- the other dark pieces are looked for the same way, but there are no pictures
+  yet to try that on. Where they stood is kept in the trial (`stands`), and
+  the jaws go over the square's middle. `FOOT_TRUSTED` says which are gone by;
+- for the other light pieces, the square's middle.
+
+If the jaws cannot be brought within 5 mm of the piece, or would come down on
+one beside it, the arm says so in its question before going down. Run without
+those questions (`--no-step`), it does not go down.
+
 ## Correcting the arm by hand
 
 Over each piece, before it goes down, the arm asks whether the jaw is lined up,
 with a button for each way to move it sideways (a, h, 1, 8). This needs no
 setting; only with the questions between phases off (`--no-step`) is it left
-out. Up there the joints hang a little short of where they were sent, so the
-jaw may look a few mm off where it would close. Once moved by hand, it goes
+out. The jaw is then over where it will come down: what the joints hang short
+of where they were sent is taken out first. Once moved by hand, it goes
 straight down from where it was left, and asks once more before the jaw closes.
-What the next moves near there learn is where the camera then sees the jaw, down
-at the piece: from above a person judges by eye, and the first two corrections
-(2026-12-27) were 8 and 13 mm from it. Only where the camera saw nothing down
-there does the correction itself count, as `HAND_ABOVE_WEIGHT` looks.
+
+The next moves near there learn mostly from where the camera then sees the jaw,
+down at the piece. The correction itself counts as a quarter of a look
+(`HAND_PICK_WEIGHT`): the jaws hold a piece as well 4 mm off either way, so
+where a person leaves them says little of where the arm goes. (Until 2026-12-27
+it counted as four, and one on f5 aimed the next move, on e4, 15 mm aside.)
 
 With **Let me correct the arm** on (Play, Game settings; `--correct` in the
 Terminal), the arm stops down at the piece before the jaw closes, and at the
@@ -60,10 +84,11 @@ the camera's own corrections, and refused if it would touch the board or
 another piece.
 
 The move's trial keeps what was done (`by_hand`). If the grip then held, or
-the piece was let go, the next moves near there are aimed by it (`Aim`): one
-correction by hand counts as `HAND_WEIGHT` looks of the camera. Moves up and
-down are kept, and not learned from. Captured pieces put down beside the
-board are not asked about.
+the piece was let go, the next moves near there are aimed by it (`Aim`): a
+correction where a piece is put down counts as one look of the camera
+(`HAND_WEIGHT`), one where it is picked up as a quarter. Moves up and down are
+kept, and not learned from. Captured pieces put down beside the board are not
+asked about.
 
 The asking and the limits are the arm's own (`arm/by_hand.py`), for any skill.
 
