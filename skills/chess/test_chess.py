@@ -2771,11 +2771,17 @@ class Gripping(OnTheBoard):
         self.assertLess(np.linalg.norm((self.pawns.men[0]['middle'] - self.middle_of('e4'))[:2]) * 1000, 4.0)
         self.assertWaiting()
 
-    def by_hand(self, *steps):
-        """Answers at the arm: each of `steps` the first time it asks down at the pick, then the place."""
+    def by_hand(self, *steps, above=()):
+        """
+        Answers at the arm: `above` over the piece, then each of `steps` the first time it asks
+        down at the pick, then the place.
+        """
+        over = list(above)
         left = [list(s) for s in steps]
 
-        def reply(_prompt):
+        def reply(prompt):
+            if 'about to go down' in prompt:
+                return over.pop(0) if over else ''
             if left and left[0]:
                 return left[0].pop(0)
             if left:
@@ -2820,6 +2826,51 @@ class Gripping(OnTheBoard):
         self.assertEqual(sample['which'], 'pick')
         guess = cm.Aim([sample]).guess('pick', sample['at'])
         self.assertGreater(guess['down_share'], 0.7, 'one put right by hand is most of the way')
+
+    def test_lined_up_by_hand_from_above_it_goes_straight_down_and_learns_it_once_it_holds(self):
+        self.stick()                      # up there the jaw hangs short of where it was sent
+        self.pawns = Pawns(self, e2=(0.0, 0.0))
+        arm, over = self.rig.arm, []
+        real = cm.come_down
+
+        def down(arm, hover, pinch, straight=False):
+            at = arm.pinch_at(arm.positions())
+            lack = real(arm, hover, pinch, straight)
+            over.append((straight, float(np.linalg.norm((arm.pinch_at(arm.positions()) - at)[:2])) * 1000))
+            return lack
+        self.by_hand(['h 0.5'], above=['h 1', '8 1', 'up 1'])
+        with mock.patch.object(cm, 'come_down', down):
+            trial = self.move('e2e4', self.FEN, step=True)      # the setting off: over a piece it asks all the same
+        self.assertEqual(trial['outcome'], 'done')
+        hands = trial['steps'][0]['by_hand']
+        self.assertEqual((hands['above']['moves'], hands['above']['held']), ([['h', 1.0], ['8', 1.0]], True))
+        self.assertIn('pick', hands, 'moved from above, it asks once more before the jaw closes')
+        self.assertNotIn('place', hands)
+        self.assertTrue(any('is not a way to move it' in s for s in self.rig.said), 'sideways only, up there')
+        self.assertTrue(over[0][0])
+        self.assertLess(over[0][1], 2.0, 'down under where it was left')
+        (sample,) = [s for s in cm.aim_samples() if s['by_hand']]
+        self.assertEqual((sample['which'], sample['above']), ('pick', False))
+
+    def test_lined_up_from_above_only_counts_for_less_and_one_too_far_is_refused(self):
+        self.pawns = Pawns(self, e2=(0.0, 0.0))
+        self.by_hand(above=['h 1', 'h 5', 'h 5', 'h 5', 'a 5', 'a 5'])
+        trial = self.move('e2e4', self.FEN, step=True)
+        self.assertEqual(trial['outcome'], 'done')
+        self.assertTrue(any('more than 15 mm' in s for s in self.rig.said)
+                        or any('not moved 5 mm toward h' in s for s in self.rig.said))
+        (sample,) = [s for s in cm.aim_samples() if s['by_hand']]
+        self.assertTrue(sample['above'])
+        near = cm.Aim([sample]).guess('pick', sample['at'])['down_share']
+        self.assertLess(near, cm.Aim([dict(sample, above=False)]).guess('pick', sample['at'])['down_share'])
+
+    def test_nothing_moved_from_above_changes_nothing(self):
+        self.pawns = Pawns(self, e2=(0.0, 0.0))
+        self.by_hand()
+        trial = self.move('e2e4', self.FEN, step=True)
+        self.assertEqual(trial['outcome'], 'done')
+        self.assertEqual(list(trial['steps'][0]['by_hand']), ['above'])
+        self.assertFalse([s for s in cm.aim_samples() if s['by_hand']])
 
     def test_stop_at_a_correction_stops_the_move_holding_the_arm(self):
         self.pawns = Pawns(self, e2=(0.0, 0.0))

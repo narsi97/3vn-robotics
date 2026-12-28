@@ -1622,8 +1622,9 @@ class OnTheFakes(unittest.TestCase):
         app.human_move('e2e4')
         self.assertEqual(app.runner.job.name, 'move')
         move = app.pending['uci']
-        asked = wait_for(self, app, {'go': 'go', 'step': '', 'confirm': ''})
+        asked = wait_for(self, app, {'go': 'go', 'step': '', 'confirm': '', 'by_hand': ''})
         self.assertEqual(asked[0], 'go')
+        self.assertIn('by_hand', asked, 'over the piece it asks whether the jaw is lined up')
         self.assertIn('step', asked, 'asked before each phase')
         out = app.last['arm_move']
         self.assertTrue(out['ok'], f'{out}\n' + '\n'.join(app.runner.job.output()[-25:]))
