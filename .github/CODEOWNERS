@@ -34,6 +34,7 @@
 # Skills: chess
 /skills/chess/                      @narsi97
 /datasets/trials/chess-*            @narsi97
+/datasets/trials/looks-again.yaml   @narsi97
 
 # Skills: policy
 /skills/policy/                     @narsi97

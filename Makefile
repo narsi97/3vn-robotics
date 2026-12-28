@@ -635,6 +635,8 @@ arm-test: camera-host
 #   make chess-fingers               where the wrist camera sits against the jaw, from the
 #                                    fingers in the saved close looks (offline; again after
 #                                    the camera mount is moved or measured again)
+#   make chess-relearn               the saved close looks at the board judged again, after its
+#                                    finder was made better, for the aim to learn from (offline)
 #   make chess-move MOVE=e2e4        the arm makes the move (FEN=... for the position); it
 #                                    looks for the board first, in case it was moved
 #   make chess-move MOVE=e2e4 ARGS=--plan-only   plan and check, nothing moves
@@ -654,7 +656,7 @@ arm-test: camera-host
 # WRIST_CAMERA: chess-board finds it, the camera whose picture shows the gripper's
 # fingers (numbers change as cameras come and go); chess-move and chess-look then use
 # the camera the board was measured with.
-.PHONY: chess-board chess-reach chess-fingers chess-move chess-look chess-rest chess-test
+.PHONY: chess-board chess-reach chess-fingers chess-relearn chess-move chess-look chess-rest chess-test
 chess-board: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-chess-board-$$$$.command; \
@@ -667,6 +669,9 @@ chess-reach: camera-host
 
 chess-fingers: camera-host
 	$(HOST_PY) -I skills/chess/wrist_fingers.py $(ARGS)
+
+chess-relearn: camera-host
+	$(HOST_PY) -I skills/chess/relearn.py $(ARGS)
 
 chess-move: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial

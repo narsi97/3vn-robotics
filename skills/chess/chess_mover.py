@@ -128,6 +128,7 @@ LOG_PATH = OUT / 'session.log'
 SEEN = OUT / 'board-seen.yaml'                 # where the looks found the board
 POSITION = OUT / 'position.txt'
 TRIALS = ROOT / 'datasets/trials'
+LOOKS_AGAIN = 'looks-again.yaml'               # beside the trials: their looks judged again (relearn.py)
 CALIBRATION = cb.RECORDS                       # the board, its reach, the wrist camera by its fingers
 
 #: The arm folded at its rest, limp, with the wrist camera mount on, as read
@@ -187,9 +188,10 @@ LOOK_FLUSH = 5            # pictures the camera held while the arm moved, thrown
 #: planned again on the board as it sees it there: low over the board the arm aims a little
 #: off, joints and all (2026-12-21: b7 missed twice, the board where the look had found it).
 #: Over the far ranks fewer corners are in view: under NEAR_CORNERS it goes down as planned.
-#: Over b7 the real camera saw 9 (16:27) and 7 (16:32: the arm's shadow, the lamp's glare).
-NEAR_CORNERS = 6
-NEAR_GRIP_CORNERS = 6     # down at the piece: the jaws hide the rest
+#: Each is a corner whose four squares meet at it (board_find.find_close): 5 such in view put the
+#: square where the rest of them do.
+NEAR_CORNERS = 5
+NEAR_GRIP_CORNERS = 5     # down at the piece: the jaws hide the rest
 NEAR_SLIDE_MAX = 0.015    # m: further off, and the board was not found close by
 #: Down at the square, 30 mm under the look over it, the board is first looked for no further
 #: than this from where that look (or the aim) put it, then as far as NEAR_SLIDE_MAX. Close up
@@ -417,7 +419,10 @@ HAND_KEEP_MM = 0.7
 HAND_TRIES = 3
 #: The aim learns from one place put right by hand as from so many seen by a camera.
 HAND_WEIGHT = 4.0
-#: And one put right from above, before it went down: judged by eye from further off.
+#: And one lined up from above, before it went down, where the camera saw neither the piece nor the board
+#: down there. Where it did, that is learned instead: from above a person judges by eye, the jaw hanging
+#: aside of where it will close. 2026-12-27, the first two: 7.6 mm from where the camera down there then saw
+#: e7 (19:19), and 13 mm from the pawn on b5 (19:22: missed, brought back by the camera, gripped).
 HAND_ABOVE_WEIGHT = 2.0
 #: The board's edge: the squares, then a 1 inch border and a 0.2 inch inlay strip.
 BORDER = 0.0254 + 0.2 * 0.0254
@@ -3165,8 +3170,7 @@ def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS, w
             try:
                 for n, window in enumerate(windows):
                     try:
-                        found = bf.find(image, prior, cib, eye.k, eye.d, rms_max=NEAR_RMS,
-                                        corners_min=corners_min, slide_max=window, turns=False)
+                        found = bf.find_close(image, prior, cib, eye.k, eye.d, NEAR_RMS, corners_min, window)
                         break
                     except bf.NotFound:
                         if n == len(windows) - 1:
@@ -3341,16 +3345,25 @@ def landed_offset(trial, square):
     return None if not found else tuple(np.mean(found, axis=0))
 
 
+def looks_again(folder):
+    """The trials' looks at the board judged again since (relearn.py): {trial: {step: {which: readings}}}."""
+    try:
+        return (yaml.safe_load((folder / LOOKS_AGAIN).read_text()) or {}).get('looks') or {}
+    except (OSError, AttributeError, yaml.YAMLError):
+        return {}
+
+
 def aim_samples(folder=None):
     """
     The trials' looks over and down at each square, oldest first, as Aim learns from them:
     {'which', 'at' (the square's middle, base x, y), 'hover', 'pinch' (the grip shift each
     look needed, or None), 'landed' (a place: the shift its piece needed to land centred, where
     its landing was measured, else None), m, 'pair' (whether what one look needed beyond the other
-    is to be learned from them)}. From each step's 'aim' where kept, else worked out from its looks.
+    is to be learned from them)}. From each step's 'aim' where kept, as judged again where it was
+    (looks_again), else worked out from its looks.
     """
     folder = TRIALS if folder is None else pathlib.Path(folder)
-    samples, boards = [], {}
+    samples, boards, again = [], {}, looks_again(folder)
 
     def board_of(name):
         if name not in boards:
@@ -3365,7 +3378,7 @@ def aim_samples(folder=None):
         except (OSError, yaml.YAMLError):
             continue
         name = str(trial.get('board'))
-        for step in trial.get('steps') or []:
+        for k, step in enumerate(trial.get('steps') or []):
             for which in ('pick', 'place'):
                 square = step.get('from') if which == 'pick' else step.get('to')
                 if not square or square in (cb.CAPTURED, 'off the board'):
@@ -3374,6 +3387,7 @@ def aim_samples(folder=None):
                 landed = (landed_offset(trial, square) if which == 'place' and step.get('placed')
                           and trial.get('outcome') == 'done' else None)
                 if kept is not None:
+                    kept = {**kept, **((again.get(path.stem) or {}).get(k) or {}).get(which, {})}
                     hover, pinch, at = _xy_m(kept.get('hover_mm')), _xy_m(kept.get('pinch_mm')), kept.get('at_mm')
                     released = _xy_m(kept.get('shift_mm'))
                 else:
@@ -3385,7 +3399,8 @@ def aim_samples(folder=None):
                 by_a_hand = above = False
                 hands = step.get('by_hand') or {}
                 hand = hands.get(which) or {}
-                if which == 'pick' and not hand.get('moves') and (hands.get('above') or {}).get('moves'):
+                if (which == 'pick' and pinch is None and not hand.get('moves')
+                        and (hands.get('above') or {}).get('moves')):
                     hand, above = hands['above'], True
                 if landed is not None and board_of(name) is not None and released is not None:
                     board = board_of(name)
@@ -3953,8 +3968,11 @@ class NearLooks:
                 say(f'    down at {square}, the camera did not find the board ({found}): '
                     + ('as it is' if attempt == 0 else 'where the last look put it'))
                 break
-            jaw = board.centre_of(square) + arm.pinch_at(arm.positions()) - arm.pinch_at(p[which]['pinch'])
-            h, r = seen.offset_mm(square, jaw)
+            # Where the grip point is by the joints, not by the plan's board: put over by hand from above, the
+            # jaw goes down where no board has the square (2026-12-27 19:19, e7: moved 14 mm toward h, said
+            # to be 8 mm off toward a, and learned so).
+            arm.use_grip(grip_offset(p['sizes'], which == 'place'))
+            h, r = seen.offset_mm(square, arm.pinch_at(arm.positions()))
             off = math.hypot(h, r)
             shift = -(h * seen.file_axis + r * seen.rank_axis) / 1000
             aim = (p.get('aim') or {}).get(which)
@@ -4105,10 +4123,11 @@ def correct_by_hand(arm, plan, k, p, which, done):
     Down at step k's square, before the jaw closes ('pick') or opens ('place'): the person at the
     arm moves it a few mm until it is right (by_hand.correct), each move planned and checked as the
     camera's own are. Where they left it is kept in the step's 'by_hand' and its aim's shift: what
-    the next moves near there are aimed by (Aim). Returns the step, moved as they moved it.
+    the next moves near there are aimed by (Aim). Returns the step, moved as they moved it, and
+    whether they did.
     """
     if which == 'place' and p['to'] == cb.CAPTURED:
-        return p
+        return p, False
     square, name = p['from'] if which == 'pick' else p['to'], cb.NAMES[p['piece'].lower()]
     board = p.get(f'board_{which}', plan['board'])
     ways = {'a': -board.file_axis, 'h': board.file_axis, '1': -board.rank_axis, '8': board.rank_axis,
@@ -4142,7 +4161,7 @@ def correct_by_hand(arm, plan, k, p, which, done):
         aim = (p.get('aim') or {}).get(which)
         if aim is not None:
             aim['shift'] = aim['shift'] + flat(moved, board.up)
-    return p
+    return p, bool(kept['moves'])
 
 
 def keep_hand(done, which, kept):
@@ -4337,7 +4356,9 @@ def pick_up(arm, plan, k, p, step, near, done, correct=False, ask_above=False):
                 break
             continue
         if ask_down:
-            p = correct_by_hand(arm, plan, k, p, 'pick', done)
+            p, by_hand_now = correct_by_hand(arm, plan, k, p, 'pick', done)
+            if by_hand_now and near is not None:
+                near.needs = np.zeros(3)     # what the board said it needed was before it was moved
         step('Close the jaw')
         done['stage'] = f'gripping the {name} on {square}'
         jaw = arm.gripper_to(arm.closed_rad, 'close')
@@ -4400,7 +4421,7 @@ def put_down(arm, plan, k, p, step, near, done, jaw, goal, correct=False):
         if got is not None:
             done['down_place'] = got
     if correct:
-        p = correct_by_hand(arm, plan, k, p, 'place', done)
+        p, _ = correct_by_hand(arm, plan, k, p, 'place', done)
     done['reached_place'] = pp.rounded(arm.positions())      # where the jaw opens
     arm.move({arm.gripper: p['place']['jaw']}, label='let go')
     done['placed'] = True              # stopped from here on, it is down already
@@ -4875,8 +4896,7 @@ def cmd_look(args):
                 # Held close, part of the grid: the board found from the corners in view, as the
                 # moves find it close by. Measured against those squares, the joints' error
                 # (8.7 mm at 22:00, against 2.2 mm from 23 corners) drops out.
-                found = bf.find(image, board, camera_in_base, k, d, rms_max=NEAR_RMS,
-                                corners_min=NEAR_CORNERS, slide_max=NEAR_SLIDE_MAX, turns=False)
+                found = bf.find_close(image, board, camera_in_base, k, d, NEAR_RMS, NEAR_CORNERS, NEAR_SLIDE_MAX)
             except bf.NotFound as exc:
                 found = None
                 why = str(exc)
