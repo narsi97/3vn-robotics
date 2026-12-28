@@ -2806,6 +2806,71 @@ class LookFirst(OnTheBoard):
             self.assertEqual(cm.cmd_move(args), 1)
             self.assertEqual(len(calls), cm.LOOK_TRIES)
 
+    def jaws_seen(self):
+        """How wide the jaw is, rad, in each picture of the look over the whole board from here on."""
+        look, jaws = cm.look_at_board, []
+
+        def watch(arm, *a, **kw):
+            jaws.append(arm.positions()['gripper'])
+            return look(arm, *a, **kw)
+        patcher = mock.patch.object(cm, 'look_at_board', watch)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return jaws
+
+    def test_the_empty_jaw_is_wide_open_for_the_look_only(self):
+        # Folded, and then from where it waits; nothing between the jaws: the grip misses, and it waits again.
+        fa.STOPS.pop(6)
+        jaws, wide, move = self.jaws_seen(), [], cm.ChessArm.move
+
+        def watch(arm, target, *a, **kw):
+            before = arm.positions()
+            out = move(arm, target, *a, **kw)
+            if max(before['gripper'], arm.positions()['gripper']) > cm.WAIT_JAW + 0.05:
+                wide.append((cm.at_look(before), cm.at_look(arm.positions()), kw.get('label')))
+            return out
+        with mock.patch.object(cm.ChessArm, 'move', watch):
+            for _ in range(2):
+                self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', code=1, wait='board')
+                self.assertAlmostEqual(jaws[-1], cm.LOOK_JAW, delta=0.05)
+                self.assertLess(self.rig.arm.positions()['gripper'], cm.WAIT_JAW + 0.05)
+        self.assertEqual(len(jaws), 2)
+        self.assertEqual(len(wide), 4, wide)            # opened and closed, twice
+        self.assertTrue(all(a and b for a, b, _ in wide), f'only up at the look: {wide}')
+
+    def test_a_board_not_found_with_the_jaw_wide_leaves_it_no_wider_than_it_waits(self):
+        import board_find  # noqa: PLC0415
+        fa.STOPS.pop(6)
+        jaws = self.jaws_seen()
+        with mock.patch.object(board_find, 'find', side_effect=board_find.NotFound('too dark')):
+            for wait in ('board', 'upright'):
+                self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', code=1, wait=wait)
+                self.assertLess(self.rig.arm.positions()['gripper'], cm.WAIT_JAW + 0.05, wait)
+        self.assertEqual([round(j, 1) for j in jaws], [cm.LOOK_JAW] * 2)
+        self.assertTrue(cm.at_park(self.rig.arm.positions()))
+
+    def test_with_something_in_the_jaw_or_no_room_it_stays_shut_for_the_look(self):
+        jaws = self.jaws_seen()
+        with mock.patch.object(cm.ChessArm, 'jaw_blocked', lambda _arm: True):
+            self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', wait='board')
+        self.assertTrue(any('something is in the jaw' in s for s in self.rig.said))
+        with mock.patch.object(cm, 'look_jaw', lambda *_a: None):
+            self.move('e4e5', '8/8/8/8/4P3/8/8/8 w - - 0 1', wait='board')
+        self.assertEqual(len(jaws), 2)
+        self.assertLess(max(jaws), cm.WAIT_JAW + 0.05)
+
+    def test_stopped_with_the_jaw_wide_the_next_wait_is_not_as_wide(self):
+        arm = self.rig.arm
+        q = dict(arm.positions(), gripper=cm.LOOK_JAW)
+        for pose in (cm.look_pose(self.measured, q), cm.park_pose(arm, self.measured, q)):
+            self.assertEqual(pose['gripper'], cm.WAIT_JAW)
+        look = cm.look_pose(self.measured, arm.positions())
+        up = cm.park_pose(arm, self.measured, arm.positions())
+        full = cb.parse_fen(cb.START)
+        self.assertEqual(cm.look_jaw(arm, cm.planning(self.measured), pieces(), full, look, up), cm.LOOK_JAW)
+        with mock.patch.object(arm, 'too_close', lambda gaps: (0.001, 'a piece')):
+            self.assertIsNone(cm.look_jaw(arm, cm.planning(self.measured), pieces(), full, look, up))
+
     def test_rest_takes_a_waiting_arm_off_the_board_before_it_lets_go(self):
         self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', wait='board')
         where = []
