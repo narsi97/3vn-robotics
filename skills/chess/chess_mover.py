@@ -47,8 +47,9 @@ from the folded rest: if the fold faces the board, the arm first turns
 itself aside on its pan, still folded, then comes up out of the fold.
 A move stopped part way over the board, the arm kept holding there, goes
 on from there: straight up over the pieces near by first.
-Then it goes up where the wrist camera sees the whole board (LOOK) and
-finds it again: a hand may have nudged it since the last move. The first
+Then it goes up where the wrist camera sees the whole board (LOOK), opens
+its empty jaw wide, out of the camera's way (LOOK_JAW), and finds it
+again: a hand may have nudged it since the last move. The first
 look after `board` takes the board to be where it was measured; every
 later one says how far it has moved since, and the move is planned
 again on the board where it is now (skills/chess/board_find.py). Then for
@@ -164,6 +165,13 @@ PARK = {'shoulder_lift': -1.55, 'elbow_flex': 1.50, 'wrist_flex': -1.50, 'wrist_
 #: the same pose every time, so the joints' error is the same every time.
 LOOK = {'shoulder_lift': -1.46, 'elbow_flex': 0.55, 'wrist_flex': 1.55, 'wrist_roll': 1.57}
 LOOK_PAN = 0.12
+#: Up there the empty jaw opens this wide (52 deg) while the camera looks: nearly closed, its two
+#: fingers hide 5 or 6 of the 49 corners, all at the board's near end, and this far open the moving
+#: one is out of the picture (by its model: 3 corners fewer hidden; not yet seen on the real arm).
+LOOK_JAW = 0.9            # rad
+#: Stopped with the jaw that wide, the arm does not go on to wait with it: no wider than this, so
+#: that the jaw never opens on its way up from between the pieces.
+WAIT_JAW = 0.3            # rad
 LOOK_WARMUP = 10          # pictures thrown away while the camera sets its exposure
 LOOK_SETTLE_S = 1.0       # waited at least at the look, the arm up there swaying longest
 CLOSE_SETTLE_S = 0.4      # over a square and down at it
@@ -1665,7 +1673,8 @@ def plan_start(arm, board, pieces, position, q0, look=None, wait=None):
     the upright rest. Returns the plan so far: 'start', 'parked' (held up already, upright or over the
     board: no fold to come out of), 'up' (straight_up's poses, if a move was stopped over the board and
     the arm holds itself there; else None), 'turned', 'tuck', 'park' (where it ends), 'wait', 'look',
-    and 'here', where the steps start from. Raises PlanError.
+    'look_jaw' (how wide the jaw opens there, None: it does not) and 'here', where the steps start from.
+    Raises PlanError.
     """
     start = {n: q0[n] for n in arm.names}
     over = at_look(q0)
@@ -1705,6 +1714,7 @@ def plan_start(arm, board, pieces, position, q0, look=None, wait=None):
         arm.keep_clear_leg('rest -> tuck (up and back)', out_of, tuck, start[arm.gripper])
         say('  ok  out of the folded rest, beside the board')
         here = tuck
+    wide = None
     if look is not None:
         jaw = start[arm.gripper]
         for name, a, b in (('up to look at the board', here, look),
@@ -1713,9 +1723,10 @@ def plan_start(arm, board, pieces, position, q0, look=None, wait=None):
             arm.keep_clear_leg(name, a, b, jaw)
             arm.leg_clearance(name, a, b, jaw, (board.centre, board.up), obstacles(board, pieces, position))
         say('  ok  up to where the wrist camera sees the whole board, to look for it')
+        wide = look_jaw(arm, board, pieces, position, look, upright)
         here = look
     return {'start': start, 'parked': parked, 'up': up, 'turned': turned, 'tuck': tuck, 'park': park,
-            'wait': wait, 'look': look, 'here': here}
+            'wait': wait, 'look': look, 'look_jaw': wide, 'here': here}
 
 
 def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None, look=None, wait=None, done=()):
@@ -1848,7 +1859,7 @@ def park_pose(arm, board, start):
     axis = pan_axis()
     facing = math.atan2(board.centre[1] - axis[1], board.centre[0] - axis[0])
     out = {n: start[n] for n in arm.names}
-    out.update(PARK, shoulder_pan=facing)
+    out.update(PARK, shoulder_pan=facing, gripper=min(start['gripper'], WAIT_JAW))
     return out
 
 
@@ -1857,8 +1868,29 @@ def look_pose(measured, start):
     axis = pan_axis()
     facing = math.atan2(measured.centre[1] - axis[1], measured.centre[0] - axis[0])
     out = dict(start)
-    out.update(LOOK, shoulder_pan=facing + LOOK_PAN)
+    out.update(LOOK, shoulder_pan=facing + LOOK_PAN, gripper=min(start['gripper'], WAIT_JAW))
     return out
+
+
+def look_jaw(arm, board, pieces, position, look, upright):
+    """
+    How wide the jaw opens at the look: LOOK_JAW, or None where it would come near the arm, the board or
+    a piece, opening there or on the way on to the upright rest (the board not found, it goes there).
+    """
+    plane, standing = (board.centre, board.up), obstacles(board, pieces, position)
+    try:
+        for jaw in np.linspace(look[arm.gripper], LOOK_JAW, 4):
+            arm.keep_clear_leg('the jaw opening at the look', look, dict(look), jaw)
+            gaps = arm.clearance(look, jaw, plane, standing)
+            bad = arm.too_close(gaps)
+            if bad:
+                raise PlanError(f'the jaw opening at the look comes {bad[0] * 1000:.0f} mm from {bad[1]}')
+        arm.keep_clear_leg('from the look, the jaw open', look, upright, LOOK_JAW)
+        arm.leg_clearance('from the look, the jaw open', look, upright, LOOK_JAW, plane, standing)
+    except PlanError as exc:
+        say(f'  the jaw stays as it is for the look: {exc}')
+        return None
+    return LOOK_JAW
 
 
 def planning(board):
@@ -4734,6 +4766,19 @@ def put_down(arm, plan, k, p, step, near, done, jaw, goal, correct=False):
     return p
 
 
+def open_to_look(arm, plan):
+    """
+    At the look: the empty jaw opened wide, out of the camera's way. Something in it (a stopped move's
+    piece), it stays shut. What comes next, a grip or the way to where it waits, closes it again.
+    """
+    if plan.get('look_jaw') is None:
+        return
+    if arm.jaw_blocked():
+        say('  something is in the jaw: it stays shut for the look')
+        return
+    arm.move({arm.gripper: plan['look_jaw']}, label='open the jaw wide, out of the camera\'s way')
+
+
 def go_wait(arm, plan, straight=True):
     """To where the arm waits for the next move (the plan's `park`), held there: over the board, or upright."""
     if not straight:
@@ -4763,6 +4808,7 @@ def run_move(arm, plan, args, seen, look=None, near=None):
         arm.move(plan['look'], label='up to look at the board', clip=False)
         if look is not None:
             try:
+                open_to_look(arm, plan)
                 plan = look(arm, plan)
             except Exception:
                 go_wait(arm, plan)
