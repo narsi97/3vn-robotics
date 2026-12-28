@@ -275,6 +275,8 @@ ROUND_TOPS = ('p',)          # pieces whose top is a ball: the pawn's head
 #: The other dark pieces are found by their foot, against the board's corners round it in the same picture
 #: (board_find.find_foot), and the jaws put over the piece, not over its square's middle. Gone by for the king:
 #: there are pictures of no other to try it on yet. For those it is kept in the trial ('stands'), no more.
+#: Missed, the king is looked for again (NearLooks.foot_again): on e3 (2026-12-28 01:06) the jaw closing beside it
+#: had pushed it 4 mm, and the second time down it closed on nothing where the king had been.
 FOOT_TRUSTED = ('k',)
 PIECE_KEEP = 0.0015
 PIECE_MAX = 0.016
@@ -312,7 +314,7 @@ SHARED = 0.7
 SHARED_MOST = 0.009          # m: further off than this the rest is the pawn's own: aimed as learned, 8 mm at most
 FINGER_GROW = 9              # px round the fingers' outlines, left out of the picture with them
 PICK_TRIES = 4               # times down at a piece, for a head off its place or a jaw closed on nothing
-PICK_TRIES_BLIND = 2         # a piece with no round top to look at: once more, moved as the board said
+PICK_TRIES_BLIND = 2         # one with no round top: once more, a king where it stands then, else as the board said
 #: Held, the jaw reads where it stopped, within 0.1 deg (the 26 pieces carried on 12-23), its goal SQUEEZE
 #: further closed. A jaw this share of the way to its goal has nothing in it any more.
 SLIPPED = 0.4
@@ -3381,18 +3383,28 @@ def stands_at(eye, founds, square, sizes, keep):
     """
     Where the dark piece on `square` stands on it, by its foot, in each picture of a look (the board found
     in it, the picture, where the camera was): board_find.find_foot's answer, 'off_mm' their mean; or
-    {'not_found': why}, where one does not show it surely enough or they disagree.
+    {'not_found': why}, where one does not show it. In that too, where it is there: 'unsure', not surely where, or
+    they disagree; 'too_far', from its square's middle.
     """
     import board_find as bf  # noqa: PLC0415
     try:
         feet = [bf.find_foot(image, found, square, sizes, cib, eye.k, eye.d, keep) for found, image, cib in founds]
+    except bf.Unsure as exc:
+        return {'not_found': str(exc), 'unsure': True}
+    except bf.TooFar as exc:
+        return {'not_found': str(exc), 'too_far': True}
     except bf.NotFound as exc:
         return {'not_found': str(exc)}
     off = np.array([foot['off_mm'] for foot in feet])
     apart = float(np.linalg.norm(off - off[0], axis=1).max())
     if apart > LOOK_AGREE * 1000:
-        return {'not_found': f'its pictures put it {apart:.1f} mm apart'}
+        return {'not_found': f'its pictures put it {apart:.1f} mm apart', 'unsure': True}
     return dict(feet[-1], off_mm=[round(float(v), 1) for v in off.mean(axis=0)])
+
+
+def foot_there(stands):
+    """Whether the piece stands on its square at all, by stands_at's answer: surely where, or not, or too far off."""
+    return any(n in stands for n in ('off_mm', 'unsure', 'too_far'))
 
 
 def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS, windows=(NEAR_SLIDE_MAX,), foot=None):
@@ -3808,6 +3820,7 @@ class NearLooks:
         self.hovered = None      # where the last look over it had the pinch needed, from the plan (m)
         self.expect = None       # what the last time down needed beyond what the look over it saw (m)
         self.stands = np.zeros(3)  # how far from its square's middle the piece was seen to stand (m, base frame)
+        self.stood = False       # whether the last look over it saw its foot there, surely where or not
         self.asking = False      # the person at the arm is asked before it goes down: what is in the way is told
         self.short = None        # ... where the jaws are left, and why; None if they are over the piece
 
@@ -4118,30 +4131,86 @@ class NearLooks:
     def after_miss(self, arm, plan, k, p, n):
         """
         Up over the piece the jaw closed on and did not hold: the step for the `n`th time down (1:
-        the second), and what was seen. A pawn is looked for again, where it stands now; another
-        piece's grip is moved by what the board said down there. Raises EmptyJaw if the pawn is
-        not seen any more, or cannot be gone down to where it is.
+        the second), and what was seen. A pawn, and the dark king, is looked for again, where it stands
+        now. Another piece's grip, and the king's if that is not seen surely, is moved by what the board
+        said down there, or left where it was put by hand. Raises EmptyJaw if the piece is not seen
+        any more, or cannot be gone down to where it is.
         """
         name, square = cb.NAMES[p['piece'].lower()], p['from']
         self.tried, self.short = [], None  # it may have been pushed: what was seen before is of before
+        needed, self.needs = self.needs, None
+        seen = there = None                # what this look saw, and whether the piece stands there: None, not surely
         if p['piece'].lower() in ROUND_TOPS:
             p, seen = self.piece_over(arm, plan, k, p, n)
-            if not seen['found']:
-                raise EmptyJaw(f'missed the {name} on {square}: nothing in the jaw, and the camera does not see it '
-                               'standing there any more. Did it fall over?')
-            return p, {'piece': seen}
-        needed, self.needs = self.needs, None
+            seen, there = {'piece': seen}, seen['found']
+        elif p['piece'].islower() and p['piece'].lower() in FOOT_TRUSTED:
+            p, seen, there = self.foot_again(arm, plan, k, p, n)
+        if there is False:
+            raise EmptyJaw(f'missed the {name} on {square}: nothing in the jaw, and the camera does not see it '
+                           'standing there any more. Did it fall over?')
+        if there:
+            return p, seen
         if needed is None:
-            return self.board_over(arm, plan, k, p, 'pick')
+            return (p, seen) if seen else self.board_over(arm, plan, k, p, 'pick')
         off = float(np.linalg.norm(needed)) * 1000
         if not PIECE_KEEP * 1000 <= off <= DOWN_MAX * 1000:
-            return p, None
+            return p, seen
+        seen = dict(seen or {}, by_the_board_mm=round(off, 1))
         try:
             p = self.onto(arm, plan, k, p, needed, translated(p.get('board_pick', plan['board']), needed))
         except (PlanError, kin.Unreachable) as exc:
-            return p, {'by_the_board_mm': round(off, 1), 'not_planned': str(exc)}
+            return p, dict(seen, not_planned=str(exc))
         say(f'  the {name} on {square} again, {off:.1f} mm over: as the board, seen down there, said')
-        return p, {'by_the_board_mm': round(off, 1), 'moved_mm': round(off, 1)}
+        return p, dict(seen, moved_mm=round(off, 1))
+
+    def foot_again(self, arm, plan, k, p, n):
+        """
+        Up over the dark piece step k's jaw closed beside, before the `n`th time down at it: its foot looked
+        for again. Returns the step, its grip moved onto the piece where it stands now; what was seen; and
+        whether it stands there: None if it is not seen surely where, the step as it was then. Raises
+        EmptyJaw as left_off does, and where it stands too far from its square's middle.
+
+        How far off the arm itself is, it goes by what the camera saw down at the piece, where the jaws close:
+        from above that is up to 2.5 mm another from one look to the next (2026-12-23 to 12-28).
+        """
+        square, up = p['from'], plan['board'].up
+        board, aim = p.get('board_pick', plan['board']), (p.get('aim') or {}).get('pick') or {}
+        seen, found, path = near_look(arm, self.eye, board, square, self.folder, f'{k}-pick-{square}-again{n}',
+                                      foot=(p['sizes'], self.clear_of_fingers(p['pick']['jaw'])))
+        if seen is None:
+            say(f'  the close look over {square} did not find the board ({found})')
+            return p, {'tries': [{'not_found': found, 'picture': plain_path(path)}]}, None
+        arm.use_grip(step_grip(p, 'pick'))
+        grip = arm.pinch_at(p['pick']['pinch'])
+        h, r = seen.offset_mm(square, grip)
+        look = {'how': found['how'], 'rms_mm': found['rms_mm'], 'jaw_off_mm': [round(h, 1), round(r, 1)],
+                'picture': plain_path(path)}
+        stands, far = found['stands'], 'too_far' in found['stands']
+        gone = self.stood and not foot_there(stands)          # it was there before
+        self.stands_on(p, seen, stands, look, 'not gone down to' if gone or far else 'taken to be where it was')
+        if far:
+            raise EmptyJaw(f'missed the {cb.NAMES[p["piece"].lower()]} on {square}: nothing in the jaw, and '
+                           f'{stands["not_found"]} now')
+        if 'off_mm' not in stands:
+            return p, {'tries': [look]}, False if gone else None
+        # How far the grip is from the square's middle down there: as it was seen down there, and as hands before
+        # put it right near there. Not seen, or hardly to be believed: as this look has it, and what was learned.
+        off = -(h * seen.file_axis + r * seen.rank_axis) / 1000 + aim.get('expect', 0.0)
+        if 'pinch' in aim:
+            down = aim['pinch'] - aim['shift'] + aim.get('down_expect', 0.0)
+            off = down if np.linalg.norm(down - off) <= DOWN_MAX else off
+        needed, far = off + self.stands, float(np.linalg.norm(off + self.stands))
+        look['aim_off_mm'] = round(far * 1000, 1)
+        say(f'    {far * 1000:.1f} mm from where the jaws closed' + ('' if far >= PIECE_KEEP else ': down there again'))
+        if far < PIECE_KEEP:
+            return p, {'tries': [look]}, True
+        beside = translated(board, flat(grip - board.centre_of(square), up) + off)      # the pieces there: not pushed
+        p, left = self.bring(arm, plan, k, p, needed, look, board=beside)
+        if 'moved_mm' not in look:
+            p = plan['steps'][k] = dict(p, board_pick=beside)
+        self.left_off(p, left, look.get('not_planned'),
+                      'moved_mm' not in look and self.on_something(arm, plan, k, p, beside))
+        return p, {'tries': [look]}, True
 
     def over(self, arm, plan, k, p, which):
         """
@@ -4151,7 +4220,7 @@ class NearLooks:
         """
         if which == 'pick':
             self.tried, self.needs, self.expect, self.hovered, self.known = [], None, None, None, False
-            self.stands, self.short = np.zeros(3), None
+            self.stands, self.stood, self.short = np.zeros(3), False, None
         if (which == 'place' and p['to'] == cb.CAPTURED) or not self.looking:
             return p, None
         piece = None
@@ -4256,17 +4325,17 @@ class NearLooks:
                     f'over {square}, where the camera sees it')
         return p, {'tries': tries}
 
-    def stands_on(self, p, seen, stands, look):
+    def stands_on(self, p, seen, stands, look, otherwise='taken to be its middle'):
         """
         Where on its square the piece step p picks was seen to stand (stands_at): kept for the grip, if its
         kind is gone by (FOOT_TRUSTED), in the look's record, and, for the aim, in the step's: that far
-        the grip goes aside for the piece, not for the arm.
+        the grip goes aside for the piece, not for the arm. `otherwise`: what is done if it was not, to say.
         """
         name = cb.NAMES[p['piece'].lower()]
         look['stands'] = {n: v for n, v in stands.items() if n != 'rim'}
+        self.stood = foot_there(stands)
         if 'off_mm' not in stands:
-            say(f'    where on its square the {name} stands is not seen surely ({stands["not_found"]}): '
-                'taken to be its middle')
+            say(f'    where on its square the {name} stands is not seen surely ({stands["not_found"]}): {otherwise}')
             return
         h, r = stands['off_mm']
         trusted = p['piece'].lower() in FOOT_TRUSTED

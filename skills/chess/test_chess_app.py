@@ -561,6 +561,8 @@ class FailureWords(unittest.TestCase):
                  'went down 4 times at the pawn on e5'),
                 ('  STOPPED: missed the pawn on e5: nothing in the jaw (2 tries), and the camera does not see it '
                  'standing there any more. Did it fall over?', 'If it fell over, stand it up in the middle of e5'),
+                ('  STOPPED: missed the king on e3: nothing in the jaw, and it looks to stand 9 mm from the middle of '
+                 'e3 now', 'not round the king on e3. Put it in the middle of e3'),
                 ('  STOPPED: cannot bring the jaws down round the pawn on e7: it stands 8 mm from where they would '
                  'close, and over e7 -> down: the gripper comes 3 mm from the king on e8',
                  'Put it in the middle of e7'),

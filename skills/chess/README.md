@@ -50,8 +50,11 @@ far as the camera can tell from over it:
 
 - a pawn, light or dark, is found by its head;
 - the black king by its foot, against the corners of the board round it in the
-  same picture (`board_find.find_foot`). It was found, and in the right place
-  by eye, in all 24 pictures there are of it from above (2026-12-23 to 12-27);
+  same picture (`board_find.find_foot`). A foot that does not stand out from its
+  square, looking nearly as much like one 3 mm aside, is not gone by: the jaws
+  go over the square's middle. That is so in 2 of the 26 pictures there are of
+  it from above (2026-12-23 to 12-28). One is on e3, a dark square, where it had
+  been taken 2.6 mm wrong and the jaw closed beside it;
 - the other dark pieces are looked for the same way, but there are no pictures
   yet to try that on. Where they stood is kept in the trial (`stands`), and
   the jaws go over the square's middle. `FOOT_TRUSTED` says which are gone by;
@@ -60,6 +63,13 @@ far as the camera can tell from over it:
 If the jaws cannot be brought within 5 mm of the piece, or would come down on
 one beside it, the arm says so in its question before going down. Run without
 those questions (`--no-step`), it does not go down.
+
+When the jaw closes on nothing it goes up, and a pawn or the black king is
+looked for again from there: the jaw may have pushed it. The next time down is
+onto where it stands now. If it does not stand there any more, or too far from
+its square's middle, the arm stops and says so. Another piece, or a king not
+seen surely, is tried once more where it was, moved by what the camera saw of
+the board down there.
 
 ## Correcting the arm by hand
 

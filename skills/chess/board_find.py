@@ -40,7 +40,8 @@ four squares meet AT it, not somewhere near.
 A dark king in such a picture is found by its foot (find_foot): how far off
 its square's middle it stands, so that the jaws come down round the king,
 not round the square. The camera is then placed by the corners round it in
-that picture alone, not by the arm's joints.
+that picture alone, not by the arm's joints. Where the foot does not stand out
+from its square, it is said to be there, but not where (Unsure).
 
 It looks only a little way from where the board was last, so a square
 is never taken for its neighbour; a board moved further is refused, to
@@ -104,6 +105,14 @@ GRID_RMS_MAX = 0.005     # m: how far the arm's joints may put that grid from th
 
 class NotFound(RuntimeError):
     """The board is not in the picture, or not near where it was."""
+
+
+class Unsure(NotFound):
+    """A piece's foot is there, but not surely where (find_foot)."""
+
+
+class TooFar(NotFound):
+    """A piece's foot is there, but further from its square's middle than is gone by (find_foot)."""
 
 
 # ------------------------------------------------------------ the camera's geometry
@@ -1157,12 +1166,18 @@ FOOT_OPEN = 0.25            # as a cosine: that half, and a little of the sides
 #: What a foot is judged by: its wood inside that rim and the board outside it; the rim on edges in
 #: brightness, in redness; its wood up from its middle; and, against it, how far off the square's middle.
 FOOT_WEIGHTS = (1.3, 0.6, 0.5, 0.4, 0.25)
-#: Sure of it at FOOT_SURE, and FOOT_CLEAR better than at any place FOOT_APART or more away. The saved
-#: pictures of 2026-12-23 to 12-27: 1.6 to 2.3 in all 24 of the king taken from over it, in the right place by
-#: eye in each; 1.0 at most in 124 empty squares, and 0.5 where the king was said to stand and did not.
+#: Under FOOT_THERE nothing stands there. From FOOT_SURE it is surely where it is found, if that is also FOOT_CLEAR
+#: better than any place FOOT_APART or more away; else it is there, but not surely where. The saved pictures from
+#: over the king, 2026-12-23 to 12-28: 1.66 at the least in all 26 with it there; 0.3 in the two where it was said
+#: to stand and did not; 1.34 at the most on 173 empty squares round it. In 24 of the 26, 3 mm aside scores 0.35
+#: less, or lower still. On e3 (12-28 01:06), 0.17 less: on that dark square the brown foot hardly shows, the groove
+#: above it was taken for its edge, 2.6 mm from where it stood, and the jaws closed in front of it. Compared with
+#: places over 4 mm away only, as until then, that had passed for sure. The other one, 0.22 less, is e7 on 12-23
+#: 21:45: about 1.5 mm off, by eye.
+FOOT_THERE = 1.4
 FOOT_SURE = 1.5
 FOOT_CLEAR = 0.3
-FOOT_APART = 0.004          # m
+FOOT_APART = 0.003          # m
 #: How far the camera may be from where the arm's joints have it, for by_corners_alone.
 CAMERA_OFF = 0.005          # m
 CAMERA_TURNED = math.radians(1.5)
@@ -1293,9 +1308,11 @@ def find_foot(image, found, square, sizes, camera_in_base, k, d, keep=None):
     """
     Where a dark piece stands on `square`, by its foot, against the board `found` close by in the same
     picture (find_close): {'off_mm': (toward h, toward 8) from the square's middle, 'across_mm': how wide
-    its foot shows, 'score', 'next': the best score further off, 'rim': its foot's, in pixels}, or NotFound:
-    not sure enough of it. `keep`: the pixels to go by (the gripper's fingers left out), all if None. The arm's
-    own error is not in it: the piece and the corners round it are in one picture (by_corners_alone).
+    its foot shows, 'score', 'next': the best score FOOT_APART or more from there, 'rim': its foot's, in pixels}.
+    Raises NotFound, nothing there looking enough like it; Unsure: it is there, but hardly shows, or looks nearly
+    as much so a few mm aside; or TooFar: over FOOT_MOST from there. `keep`: the pixels to go by (the gripper's
+    fingers left out), all if None. The arm's own error is not in it: the piece and the corners round it are in
+    one picture (by_corners_alone).
 
     2026-12-27: the king stood 4 mm off e4's middle, and 5 mm off g6's; the jaws, sent to the square's middle,
     came down beside it, and three times that week the fixed one had pushed it 4 to 6 mm aside.
@@ -1310,20 +1327,26 @@ def find_foot(image, found, square, sizes, camera_in_base, k, d, keep=None):
     tries = tries[np.hypot(tries[:, 0], tries[:, 1]) <= FOOT_SEARCH + 1e-9]
     scores = feet.score(tries)
     best = tries[int(np.argmax(scores))]
-    away = np.hypot(tries[:, 0] - best[0], tries[:, 1] - best[1]) > FOOT_APART
-    other = float(scores[away].max())
     for step in (FOOT_STEP / 2, FOOT_STEP / 4):
         s = np.arange(-2, 3) * step
         near = best + np.array(np.meshgrid(s, s, (-0.0003, 0.0, 0.0003), indexing='ij')).reshape(3, -1).T
-        scores = feet.score(near)
-        best, top = near[int(np.argmax(scores))], float(scores.max())
+        finer = feet.score(near)
+        best, top = near[int(np.argmax(finer))], float(finer.max())
+    # The best of the places FOOT_APART from there, every way round, and of those further off.
+    aside = np.array([(*(best[:2] + FOOT_APART * way), r) for way in feet.ring[::3, :2] for r in wide])
+    away = np.hypot(tries[:, 0] - best[0], tries[:, 1] - best[1]) >= FOOT_APART
+    other = float(max(scores[away].max(), feet.score(aside).max()))
     at = np.append(best[:2], 0.0)
     off = [float(at @ board.file_axis) * 1000, float(at @ board.rank_axis) * 1000]
-    if top < FOOT_SURE or top - other < FOOT_CLEAR:
-        raise NotFound(f'nothing on {square} looks enough like its foot ({top:.1f}, {FOOT_SURE} wanted; elsewhere '
-                       f'{other:.1f})')
+    if top < FOOT_THERE:
+        raise NotFound(f'nothing on {square} looks enough like its foot ({top:.1f}, {FOOT_SURE} wanted)')
+    if top < FOOT_SURE:
+        raise Unsure(f'its foot hardly shows on {square} ({top:.2f}, {FOOT_SURE} wanted)')
+    if top - other < FOOT_CLEAR:
+        raise Unsure(f'its foot does not stand out on {square}: {FOOT_APART * 1000:.0f} mm aside or more it looks '
+                     f'nearly as much like one ({other:.2f}, {top:.2f} at best)')
     if math.hypot(*off) > FOOT_MOST * 1000:
-        raise NotFound(f'it would stand {math.hypot(*off):.0f} mm from the middle of {square}')
+        raise TooFar(f'it looks to stand {math.hypot(*off):.0f} mm from the middle of {square}')
     rim, _ = to_pixels(feet.middle + at + feet.ring * best[2] + [0.0, 0.0, FOOT_UP], camera, k, d)
     return {'off_mm': [round(v, 1) for v in off], 'across_mm': round(float(best[2]) * 2000, 1), 'score': round(top, 2),
             'next': round(other, 2), 'rim': rim}
