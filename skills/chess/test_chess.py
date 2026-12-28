@@ -24,6 +24,8 @@ arm, no camera, nothing written to datasets/.
   jaws, from the folded rest back to it.
 """
 
+import contextlib
+import io
 import math
 import os
 import pathlib
@@ -535,6 +537,123 @@ class FindAgain(unittest.TestCase):
             shots.append({'q': camera @ np.linalg.inv(cam), 'corners': corners.reshape(-1, 2)})
             images.append(image)
         self.assertEqual(cm.shifted_shots(wc, StubArm(), cam, shots, images, K, D, 'near', (0.04, 0.0)), [1])
+
+
+class CloseOver(unittest.TestCase):
+    """The board found with the camera close over one square (board_find.find_close): few corners in view."""
+
+    @classmethod
+    def setUpClass(cls):
+        _, cls.k, cls.d = wc.load_lens()
+        centre = (0.26, 0.0, 0.025)
+        cls.truth = cb.orient(corner0_at(centre, 92.4), 'far', (0.04, 0.0))
+        cls.was = cb.orient(corner0_at(centre, 90), 'far', (0.04, 0.0))      # as the look from high up has it turned
+
+    def over(self, square, pieces=()):
+        """(the camera over `square`, what it sees): the wood's grain, a piece on each of `pieces`."""
+        at = self.truth.centre_of(square)
+        camera = look_at(at + (-0.035, 0.0, 0.115), at + (0.02, 0.0, 0.0))
+        image = draw_board(camera, board_frame(self.truth), self.truth, light=190, dark=105, k=self.k, d=self.d)
+        return camera, with_pieces(self.grained(image, camera), self.truth, camera, pieces, self.k, self.d)
+
+    def grained(self, image, camera, level=8, lines=60):
+        """Fine lines along every square, its own for each, about `level` grey levels: the wood's grain."""
+        h, w = image.shape[:2]
+        u, v = np.meshgrid(np.arange(w, dtype=float), np.arange(h, dtype=float))
+        at = bf.on_table(np.c_[u.ravel(), v.ravel()], camera, self.k, self.d, self.truth.centre[2]) - self.truth.centre
+        f, r = (at @ axis / self.truth.square + 4 for axis in (self.truth.file_axis, self.truth.rank_axis))
+        on = (f >= 0) & (f < 8) & (r >= 0) & (r < 8)
+        grain = np.random.default_rng(0).normal(0, level, (64, lines))
+        add = np.zeros(h * w, np.float32)
+        add[on] = grain[(f[on].astype(int) * 8 + r[on].astype(int)), (r[on] % 1 * lines).astype(int)]
+        return np.clip(image + cv2.GaussianBlur(add.reshape(h, w), (3, 3), 0)[..., None], 0, 255).astype(np.uint8)
+
+    def near(self, square, dx=0.0, dy=0.0):
+        """Where the board is looked for: `square` dx, dy (m) from where it is, and not turned as it is."""
+        to = self.truth.centre_of(square) - self.was.centre_of(square)
+        return bf.slid(self.was, to[0] + dx, to[1] + dy, 0.0)
+
+    def find(self, image, camera, square, dx=0.0, dy=0.0):
+        found = bf.find_close(image, self.near(square, dx, dy), camera, self.k, self.d, cm.NEAR_RMS, cm.NEAR_CORNERS,
+                              cm.NEAR_SLIDE_MAX)
+        return found, float(np.linalg.norm(found['board'].centre_of(square) - self.truth.centre_of(square))) * 1000
+
+    def test_it_is_found_from_9_mm_off_and_turned(self):
+        camera, image = self.over('e7', ('e7', 'f7', 'd8'))
+        for dx, dy in ((0.0, 0.0), (0.009, 0.0), (-0.006, 0.006), (0.0, -0.009)):
+            found, off = self.find(image, camera, 'e7', dx, dy)
+            self.assertLess(off, 0.3, (dx, dy))
+            self.assertAlmostEqual(found['turned_deg'], 2.4, delta=0.2)
+
+    def test_with_the_shades_a_few_mm_off_no_mark_beside_a_corner_passes_for_it(self):
+        # 2026-12-27, over e7: the shades put the board some mm off, and marks on the wood beside the corners,
+        # which fit one another, were taken for them: the square 4 to 7 mm off, four moves the same way.
+        camera, image = self.over('e7', ('e7', 'f7', 'd8'))
+        corners, _ = bf.to_pixels(bf.grid_points(self.truth), camera, self.k, self.d)
+        shades = bf.by_shades
+        for dx, dy in ((0.005, 0.0), (-0.004, 0.004), (0.0, -0.006)):
+            seen = bf.corners_near(bf._grey(image), self.near('e7', dx, dy), camera, self.k, self.d, 80.0,
+                                   corners_min=4, away=bf.MEET_AT)
+            for n, at in seen:
+                self.assertLess(np.linalg.norm(at - corners[n]), 2.0, f'corner {n} is not where the four squares meet')
+
+            def off_by(*args, dx=dx, dy=dy, **how):
+                _, contrast, worst, _ = shades(*args, **how)
+                return (dx, dy, 0.0), contrast, worst, False
+            with mock.patch.object(bf, 'by_shades', off_by):
+                self.assertLess(self.find(image, camera, 'e7')[1], 0.3, (dx, dy))
+
+    def test_a_corner_no_line_leads_to_is_not_taken_for_seen_where_it_was_looked_for(self):
+        # OpenCV gives a corner it cannot settle on back as it went in.
+        camera, image = self.over('e7')
+        with mock.patch.object(bf.cv2, 'cornerSubPix', lambda grey, at, *a: at):
+            self.assertEqual(bf.corners_near(bf._grey(image), self.near('e7'), camera, self.k, self.d, 80.0,
+                                             corners_min=4, away=bf.MEET_AT), [])
+
+    def test_looked_for_a_square_off_along_a_side_it_is_refused(self):
+        # A square off along a diagonal looks the same close up: the look over the whole board tells that.
+        camera, image = self.over('g8', ('g8', 'f7'))
+        self.assertLess(self.find(image, camera, 'g8', 0.004, -0.005)[1], 0.3)
+        for axis in (self.truth.file_axis, -self.truth.file_axis, self.truth.rank_axis, -self.truth.rank_axis):
+            with self.assertRaisesRegex(bf.NotFound, 'whole square|only 0 of'):
+                self.find(image, camera, 'g8', *(self.truth.square * axis)[:2])
+
+    def test_with_four_corners_left_in_view_it_is_not_found_and_with_six_it_is(self):
+        camera, image = self.over('e7')
+        corners, _ = bf.to_pixels(bf.grid_points(self.truth), camera, self.k, self.d)
+        middle = [bf.INNER.index(corner) for corner in ((3, 3), (4, 3), (3, 4), (4, 4), (3, 5), (4, 5))]
+        for left, found in ((4, False), (6, True)):
+            hidden = image.copy()
+            for n, (x, y) in enumerate(corners):
+                if n not in middle[:left] and abs(x) < 2000 and abs(y) < 2000:
+                    cv2.circle(hidden, (int(x), int(y)), 16, (150, 150, 150), -1)
+            if found:
+                self.assertLess(self.find(hidden, camera, 'e7', 0.004, 0.003)[1], 0.7)
+            else:
+                with self.assertRaisesRegex(bf.NotFound, 'only 4 of the board\'s corners'):
+                    self.find(hidden, camera, 'e7', 0.004, 0.003)
+
+    def test_the_five_real_looks_over_e7_of_2026_12_27_agree(self):
+        # Then four of them had the square 4 to 7 mm off, and the two pictures of the fifth 3 mm apart.
+        looks = [cm.OUT / f'look-move-2026-12-27_{t}/0-pick-e7-0-raw.png' for t in
+                 ('120857', '182857', '190049', '190453', '191937')]
+        looks = [p for p in looks if p.exists()]
+        if len(looks) < 3:
+            self.skipTest('the real looks over e7 are not in this checkout')
+        eye, at = cm.WristCamera(0), []
+        for path in looks:
+            stamp = path.parent.name.removeprefix('look-move-')
+            trial = max((t for t in cm.TRIALS.glob('chess-*.yaml') if t.stem.removeprefix('chess-') <= stamp),
+                        key=lambda t: t.stem)
+            trial = yaml.safe_load(trial.read_text())
+            board = cb.Board.from_record(trial['board_seen']['state']['last'])
+            planned = np.array(trial['steps'][0]['aim']['pick']['at_mm']) / 1000
+            q = yaml.safe_load(path.with_suffix('.yaml').read_text())['joints_rad']
+            prior = cm.translated(board, np.append(planned - board.centre_of('e7')[:2], 0.0))
+            found = bf.find_close(cv2.imread(str(path)), prior, eye.camera_in_base(q), eye.k, eye.d, cm.NEAR_RMS,
+                                  cm.NEAR_CORNERS, cm.NEAR_SLIDE_MAX)
+            at.append((found['board'].centre_of('e7')[:2] - planned) * 1000)
+        self.assertLess(np.linalg.norm(np.array(at) - np.mean(at, axis=0), axis=1).max(), 1.5, at)
 
 
 # ------------------------------------------------------------ the position
@@ -2116,10 +2235,31 @@ class AimLearned(unittest.TestCase):
         np.testing.assert_allclose(hover * 1000, (-9.7, -1.3), atol=1e-9)
         np.testing.assert_allclose(pinch * 1000, (-10.7, -2.8), atol=1e-9)
 
-    def test_down_at_b5_at_23_00_the_board_looked_for_close_first_is_found_where_the_aim_put_it(self):
-        # The first aimed b7b5: down at b5 the camera found none of the board's corners and let
-        # go unchecked. Looked for up to 21 mm away, a board 20 mm off fit the shades a little
-        # better than the steps' nearest to the true one; looked for close first, it is found.
+    def test_looks_judged_again_are_learned_in_place_of_what_the_trials_say(self):
+        # 2026-12-27 19:19: over e7 the board's corners were mistaken, and down there the jaw's place was.
+        folder = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_again_'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        aim = {'pick': {'at_mm': [190.4, 24.1], 'shift_mm': [3.0, -8.2],
+                        'hover_mm': [1.4, -13.2], 'pinch_mm': [-5.7, 8.7]},
+               'place': {'at_mm': [190.9, 49.5], 'shift_mm': [4.2, -6.4],
+                         'hover_mm': [2.1, -8.1], 'pinch_mm': [2.1, -5.2]}}
+        (folder / 'chess-2026-12-27_191935.yaml').write_text(yaml.safe_dump(
+            {'outcome': 'done', 'steps': [{'from': 'e7', 'to': 'f7', 'aim': aim}]}))
+
+        def read():
+            return {s['which']: s for s in cm.aim_samples(folder)}
+        np.testing.assert_allclose(read()['pick']['pinch'] * 1000, (-5.7, 8.7))
+        (folder / cm.LOOKS_AGAIN).write_text(yaml.safe_dump({'looks': {'chess-2026-12-27_191935': {0: {
+            'pick': {'hover_mm': [2.7, -6.6], 'pinch_mm': [2.2, -6.0]}, 'place': {'pinch_mm': None}}}}}))
+        again = read()
+        np.testing.assert_allclose(again['pick']['hover'] * 1000, (2.7, -6.6))
+        np.testing.assert_allclose(again['pick']['pinch'] * 1000, (2.2, -6.0))
+        self.assertIsNone(again['place']['pinch'], 'the board not found in its picture now: left out')
+        np.testing.assert_allclose(again['place']['hover'] * 1000, (2.1, -8.1), err_msg='not judged again: its own')
+
+    def test_down_at_b5_at_23_00_the_board_is_found_where_the_aim_put_it(self):
+        # The first aimed b7b5: down at b5 the camera found none of the board's corners and let go
+        # unchecked: looked for up to 21 mm away, a board 20 mm off fit the squares' shades a little better.
         trial_path = cm.TRIALS / 'chess-2026-12-21_230011.yaml'
         folder = cm.OUT / 'look-move-2026-12-21_230013'
         if not trial_path.exists() or not (folder / '0-place-b5-down-raw.png').exists():
@@ -2137,15 +2277,13 @@ class AimLearned(unittest.TestCase):
 
         eye, out = Eye(0), pathlib.Path(tempfile.mkdtemp(dir=cm.OUT))
         try:
-            seen, why, _ = cm.near_look(None, eye, aimed, 'b5', out, 'wide', corners_min=cm.NEAR_GRIP_CORNERS)
-            self.assertIsNone(seen)
-            self.assertIn('only 0 of the board\'s corners', why)
-            seen, found, _ = cm.near_look(None, eye, aimed, 'b5', out, 'close', corners_min=cm.NEAR_GRIP_CORNERS,
-                                          windows=(cm.DOWN_SLIDE_MAX, cm.NEAR_SLIDE_MAX))
+            looks = [cm.near_look(None, eye, aimed, 'b5', out, 'down', corners_min=cm.NEAR_GRIP_CORNERS, windows=w)
+                     for w in ((cm.NEAR_SLIDE_MAX,), (cm.DOWN_SLIDE_MAX, cm.NEAR_SLIDE_MAX))]
         finally:
             shutil.rmtree(out, ignore_errors=True)
-        self.assertIsNotNone(seen, found)
-        self.assertLess(np.linalg.norm(seen.centre_of('b5') - aimed.centre_of('b5')) * 1000, 3.0)
+        for seen, found, _ in looks:
+            self.assertIsNotNone(seen, found)
+            self.assertLess(np.linalg.norm(seen.centre_of('b5') - aimed.centre_of('b5')) * 1000, 3.0)
 
     def test_the_real_looks_of_21_42_and_21_57_aim_the_next_b7b5_so_the_looks_over_it_move_nothing(self):
         record = 'chess-board-2026-12-21_213657.yaml'
@@ -2336,6 +2474,48 @@ class LookFirst(OnTheBoard):
         got, want = grip_centre(planned[0]), grip_centre(on_truth)
         self.assertLess(np.linalg.norm(got - want) * 1000, 0.8)
         self.assertGreater(np.linalg.norm(got[:2] - self.measured.centre_of('e4')[:2]) * 1000, moved - 4)
+
+    def test_the_looks_judged_again_from_their_pictures_say_what_the_arm_needed(self):
+        import relearn  # noqa: PLC0415
+        self.error = np.eye(4)
+        self.error[:3, 3] = (-0.007, 0.004, 0.0)
+        self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1')
+        (path,) = cm.TRIALS.glob('chess-*.yaml')
+        trial = yaml.safe_load(path.read_text())
+        step = trial['steps'][0]
+        right = {w: {n: step['aim'][w][n] for n in ('hover_mm', 'pinch_mm')} for w in ('pick', 'place')}
+        self.assertGreater(math.hypot(*right['place']['hover_mm']), 6.0)
+
+        # As a finder before had them: the place's off by 4 and 3 mm, the board not found down at the pick.
+        for name, look in (('hover_mm', 'near_place'), ('pinch_mm', 'down_place')):
+            x, y = step['aim']['place'][name]
+            step['aim']['place'][name] = [x + 4.0, y - 3.0]
+            (h, r), off = step[look]['tries'][0]['jaw_off_mm'], np.array([4.0, -3.0])
+            step[look]['tries'][0]['jaw_off_mm'] = [h - float(off @ self.truth.file_axis[:2]),
+                                                    r - float(off @ self.truth.rank_axis[:2])]
+        step['aim']['pick'].pop('pinch_mm')
+        look = step['down_pick']['tries'][0]
+        step['down_pick']['tries'] = [{'not_found': 'only 4 of the board\'s corners', 'picture': look['picture']}]
+        path.write_text(yaml.safe_dump(trial))
+        said = io.StringIO()
+        with mock.patch.object(cm, 'load_pieces', lambda *a: pieces()), contextlib.redirect_stdout(said):
+            self.assertEqual(relearn.main(['--trials', str(cm.TRIALS)]), 0)
+        self.assertIn('4 readings of looks at the board judged again: 2 were more than 2 mm off, 1 are new',
+                      said.getvalue())
+        for sample in cm.aim_samples():
+            for name in ('hover', 'pinch'):
+                np.testing.assert_allclose(sample[name] * 1000, right[sample['which']][f'{name}_mm'], atol=0.6)
+        self.assertEqual(yaml.safe_load(path.read_text()), trial, 'the trial itself stays as it was')
+
+        # A picture without the board says nothing any more; one that is gone leaves the trial's own.
+        raw = pathlib.Path(step['near_place']['tries'][0]['picture'].replace('.png', '-raw.png'))
+        for at in step['near_place']['tries']:
+            cv2.imwrite(at['picture'].replace('.png', '-raw.png'), np.full_like(cv2.imread(str(raw)), 128))
+        pathlib.Path(look['picture'].replace('.png', '-raw.png')).unlink()
+        looks = relearn.relearn(cm.TRIALS, cm.WristCamera(0), cm.Planner(), pieces(), say=lambda *_: None)[path.stem][0]
+        self.assertIsNone(looks['place']['hover_mm'])
+        self.assertNotIn('pinch_mm', looks['pick'])
+        self.assertIn('pinch_mm', looks['place'])
 
     def test_low_over_the_board_the_arm_aims_off_and_the_close_look_puts_the_jaw_on_the_square(self):
         # The arm 7 mm shorter and 4 mm to one side of where its joints say, everywhere. The look
@@ -2852,17 +3032,58 @@ class Gripping(OnTheBoard):
         (sample,) = [s for s in cm.aim_samples() if s['by_hand']]
         self.assertEqual((sample['which'], sample['above']), ('pick', False))
 
-    def test_lined_up_from_above_only_counts_for_less_and_one_too_far_is_refused(self):
+    def test_lined_up_from_above_what_the_camera_sees_down_there_is_learned_and_one_too_far_is_refused(self):
         self.pawns = Pawns(self, e2=(0.0, 0.0))
         self.by_hand(above=['h 1', 'h 5', 'h 5', 'h 5', 'a 5', 'a 5'])
         trial = self.move('e2e4', self.FEN, step=True)
         self.assertEqual(trial['outcome'], 'done')
         self.assertTrue(any('more than 15 mm' in s for s in self.rig.said)
                         or any('not moved 5 mm toward h' in s for s in self.rig.said))
+        self.assertTrue(trial['steps'][0]['by_hand']['above']['held'])
+        # 2026-12-27, the first two: 7.6 and 13 mm from where the camera, down there, saw the piece.
+        (pick,) = [s for s in cm.aim_samples() if s['which'] == 'pick']
+        self.assertFalse(pick['by_hand'])
+        self.assertIsNotNone(pick['pinch'])
+        # The camera saw nothing down there: by hand it is all there is, and counts for less than one down there.
+        path = sorted(cm.TRIALS.glob('chess-*.yaml'))[-1]
+        trial['steps'][0]['aim']['pick'].pop('pinch_mm')
+        path.write_text(yaml.safe_dump(trial))
         (sample,) = [s for s in cm.aim_samples() if s['by_hand']]
         self.assertTrue(sample['above'])
-        near = cm.Aim([sample]).guess('pick', sample['at'])['down_share']
-        self.assertLess(near, cm.Aim([dict(sample, above=False)]).guess('pick', sample['at'])['down_share'])
+        at = np.array(trial['steps'][0]['aim']['pick']['shift_mm']) / 1000
+        np.testing.assert_allclose(sample['landed'], at, atol=1e-9)
+        near = cm.Aim([dict(sample, pinch=at)]).guess('pick', sample['at'])['down_share']
+        self.assertLess(near, cm.Aim([dict(sample, pinch=at, above=False)]).guess('pick', sample['at'])['down_share'])
+
+    def test_lined_up_from_above_the_look_down_there_sees_the_jaw_where_it_is(self):
+        # 2026-12-27 19:19, the king on e7 (looked at by the board): put 14 mm toward h by hand, the look down there
+        # was said to have the jaw 8 mm toward a, and the next aims near there were learned so.
+        self.by_hand(above=['h 5', 'h 4'])
+        trial = self.move('e2e3', '8/8/8/8/8/8/4K3/8 w - - 0 1', step=True)
+        self.assertEqual(trial['outcome'], 'done')
+        step = trial['steps'][0]
+        toward_h, toward_8 = step['down_pick']['tries'][0]['jaw_off_mm']
+        self.assertAlmostEqual(toward_h, 9.0, delta=2.5)
+        self.assertAlmostEqual(toward_8, 0.0, delta=2.5)
+        self.assertLess(math.hypot(*step['aim']['pick']['pinch_mm']), 2.5, 'the arm needs its grip nowhere else')
+
+    def test_missed_after_a_correction_by_hand_it_goes_down_where_the_hand_put_it(self):
+        # What the board said down there, before the hand moved it, is not moved for again.
+        self.off_lower_down(5.0, 0.0)
+        self.by_hand(['1 4'])
+        closed, stop, real = [], fa.STOPS.pop(6), cm.ChessArm.gripper_to       # nothing in the jaw the first time
+
+        def close(arm, *a, **kw):
+            closed.append(arm.pinch_at(arm.positions()))
+            if len(closed) > 1:
+                fa.STOPS[6] = stop
+            return real(arm, *a, **kw)
+        with mock.patch.object(cm.ChessArm, 'gripper_to', close):
+            trial = self.move('e2e3', '8/8/8/8/8/8/4K3/8 w - - 0 1', correct=True)
+        self.assertEqual(trial['outcome'], 'done')
+        self.assertEqual(len(closed), 2)
+        self.assertGreater(math.hypot(*trial['steps'][0]['down_pick']['tries'][0]['jaw_off_mm']), 2.5)
+        self.assertLess(np.linalg.norm((closed[1] - closed[0])[:2]) * 1000, 1.5)
 
     def test_nothing_moved_from_above_changes_nothing(self):
         self.pawns = Pawns(self, e2=(0.0, 0.0))

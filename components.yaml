@@ -184,6 +184,7 @@ components:
     paths:
       - skills/chess/
       - datasets/trials/chess-*   # one record per move, beside the arm's own trials
+      - datasets/trials/looks-again.yaml   # their looks at the board, judged again (relearn.py)
     test: chess-skill-test
     uses: [arm, vision, ros]
     interface:

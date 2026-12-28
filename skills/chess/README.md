@@ -25,6 +25,7 @@ and on pictures the tests make, so no arm and no camera.
 | `board_find.py` | The board found again in a picture, near where it was |
 | `side_camera.py` | A laptop camera beside the board (`make side-place`, `side-check`, `side-look`) |
 | `wrist_fingers.py` | Where the wrist camera sits against the gripper's fingers (`make chess-fingers`) |
+| `relearn.py` | The trials' close looks at the board, judged again from their saved pictures by the finder as it is now (`make chess-relearn`) |
 | `app/` | The chess app: `server.py` (`make chess-app`; `FAKE=1` without an arm), the game and the page. `static/tokens.css` and `static/shell.css` are the course site's look, copied: change them there |
 | `test_*.py` | The suites `make chess-skill-test` runs |
 
@@ -46,7 +47,10 @@ setting; only with the questions between phases off (`--no-step`) is it left
 out. Up there the joints hang a little short of where they were sent, so the
 jaw may look a few mm off where it would close. Once moved by hand, it goes
 straight down from where it was left, and asks once more before the jaw closes.
-If the grip then holds, it counts as `HAND_ABOVE_WEIGHT` looks of the camera.
+What the next moves near there learn is where the camera then sees the jaw, down
+at the piece: from above a person judges by eye, and the first two corrections
+(2026-12-27) were 8 and 13 mm from it. Only where the camera saw nothing down
+there does the correction itself count, as `HAND_ABOVE_WEIGHT` looks.
 
 With **Let me correct the arm** on (Play, Game settings; `--correct` in the
 Terminal), the arm stops down at the piece before the jaw closes, and at the
@@ -62,6 +66,19 @@ down are kept, and not learned from. Captured pieces put down beside the
 board are not asked about.
 
 The asking and the limits are the arm's own (`arm/by_hand.py`), for any skill.
+
+## What the arm learns from, and judging it again
+
+Each move aims its grips by what the camera's close looks found the moves
+before it needed (`Aim`, from the trials). Every look's picture and joints are
+kept in `datasets/chess/look-move-*/`. When the finder of the board gets
+better, `make chess-relearn` judges the old looks again from those pictures and
+writes `datasets/trials/looks-again.yaml`, which the aim takes in place of the
+trials' own readings. The trials are not changed, and without that file they
+count as they are. It moves nothing and opens no camera; about 20 seconds.
+
+It was first needed on 2026-12-27: close over a square the finder took marks on
+the wood for the board's corners, and had e7 4 to 7 mm off in four looks of five.
 
 ## Interface
 
