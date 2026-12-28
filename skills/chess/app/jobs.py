@@ -49,20 +49,24 @@ KINDS = (
      [('Go on', '', 'primary'), ('Stop here', 'stop', 'danger')]),
     ('confirm', '[Enter; q quits]',
      [('Yes', '', 'primary'), ('No: stop', 'q', 'danger')]),
-    ('measure', 'Measured by hand?', None),
     # Measuring the board: the wrist camera found by its fingers, white's side by the pieces.
     ('jaw', 'its white finger is out of the wrist',
      [('I closed it: look again', '', 'primary'), ('Stop', 'q', 'danger')]),
     ('fingers', 'No camera showed the gripper\'s fingers',
      [('Look again', '', 'primary'), ('Stop', 'q', 'danger')]),
     ('white', 'Type here where white sits', None),       # its two sides, from the question
-    # Measuring a landing: a click on another square than the move's.
+    # Measuring a landing: the piece's middle clicked in the picture the arm took, on the page (the pixel is
+    # typed for you); a click on another square than the move's.
+    ('click', 'Click the middle of the',
+     [('Skip', '', 'quiet')]),
     ('landing', 'Is that the piece the move put on',
      [('Yes, that is the piece', 'y', 'primary'), ('No, another piece', '', 'quiet')]),
 )
 
 #: The ways a correction by hand may go, as by_hand.PAD has them.
 PAD = re.compile(r'\s*\[by hand: ([^;\]]+), then mm;[^\]]*\]')
+#: What to click, in which picture, how wide its top is there.
+CLICK = re.compile(r'Click the middle of the (.+?) in (.+\.png), its top (\d+) px wide')
 WHITE_PAIR = re.compile(r'seen from the arm: (\w+) or (\w+)')
 
 #: Every run starts as these lines, which give Ctrl-C back its default and then become the mover (exec: the
@@ -85,7 +89,7 @@ HAS_STOPPED = re.compile(r'\s*(stopped|STOPPED)\b')
 STOP_ANSWERS = ('no', 'stop', 'q', 'keep')
 #: The runs that never move the arm: late, they are no reason to cut its power (it may be holding itself up).
 #: One that comes to move it has to leave this list.
-NEVER_MOVE = ('board', 'reach', 'look')
+NEVER_MOVE = ('board', 'reach')
 
 
 def classify(text):
@@ -96,9 +100,6 @@ def classify(text):
             shown = shown.replace('Type go to switch torque on:', 'Switch torque on?')
             shown = re.sub(r',? then press Enter on an empty line to release torque; anything else keeps it '
                            r'holding\.?', '.', shown)
-            shown = shown.replace('Type how far it is off toward h and toward 8, mm, as two numbers '
-                                  '(e.g. 3 -2), or Enter to skip:',
-                                  'How far is it off toward h and toward 8, in mm (two numbers, e.g. 3 -2)?')
             shown = re.sub(r',? then Enter(?: to look again)? \(q stops\)$', '.', shown)
             shown = re.sub(r'\s*\(q stops\)$', '', shown)
             if kind == 'by_hand':
@@ -110,6 +111,8 @@ def classify(text):
                            + [('Stop', 'q', 'danger')]) if pair else None
             if kind == 'landing':
                 shown = shown.split('?')[0] + '?'
+            if kind == 'click':
+                shown = shown.split(' in ')[0] + '.'
             return kind, shown, buttons
     return 'other', text.strip(), None
 
@@ -117,7 +120,7 @@ def classify(text):
 def only_stops(question):
     """The question after a Stop: only its answers that stop (one without any: q, which the mover takes as stop)."""
     left = [b for b in question['buttons'] or [] if b['answer'] in STOP_ANSWERS]
-    question = {k: v for k, v in question.items() if k != 'pad'}
+    question = {k: v for k, v in question.items() if k not in ('pad', 'picture', 'wide')}
     return dict(question, buttons=left or [{'label': 'Stop', 'answer': 'q', 'style': 'danger'}])
 
 
@@ -215,6 +218,9 @@ class Job:
                 pad = PAD.search(m.group(1)) if kind == 'by_hand' else None
                 if pad:
                     self.question['pad'] = pad.group(1).split()
+                click = CLICK.match(m.group(1))
+                if click:
+                    self.question.update(picture=click.group(2), wide=int(click.group(3)))
                 if self.stop_at is not None:    # the run missed the Stop, and went on to this
                     self.question = only_stops(self.question)
             else:

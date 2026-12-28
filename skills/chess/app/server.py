@@ -293,7 +293,7 @@ class App:
             arm = 'waiting over the board'
         elif any(WAITS_UPRIGHT in line for line in out):
             arm = 'held upright'
-        if job.name in ('board', 'look') and arm is None and 'torque is on' not in text:
+        if job.name == 'board' and arm is None and 'torque is on' not in text:
             arm = 'limp'
         with self.lock:
             if arm:
@@ -783,22 +783,19 @@ class App:
         return state
 
     def measure_landing(self, square=None):
-        """Where the arm's last piece landed: the arm let down into a hand first if it holds itself up."""
+        """Where the arm's last piece landed: it takes a picture from above by itself, you click the piece in it."""
         arm_moves = [m for m in self.game.moves if m['by'] == 'arm']
         if square is None:
             if not arm_moves:
                 raise ValueError('The arm has not moved a piece yet.')
             square = arm_moves[-1]['uci'][2:4]
         chess.index_of(square)
-        fen = self.game.position.placement()
-        args = ['look', square, '--fen', fen, '--pieces', str(self.paths.pieces), *self._camera_arg()]
-
-        def look(job):
-            if job.returncode == 0 and 'limp' in (self.arm.get('state') or ''):
-                self.start('look', args, f'Measuring the landing on {square}', meta={'square': square})
-        if self.arm.get('state') in ('held upright', 'waiting over the board', 'holding', 'unknown'):
-            return self.start('rest', ['rest'], 'Letting the arm down, to measure the landing',
-                              meta={'then': f'measure {square}'}, on_end=look)
+        there = self.game.position.pieces().get(square)
+        if there is None or there.isupper() != (self.settings['arm_side'] == 'w'):
+            raise ValueError(f'No piece of the arm\'s stands on {square} now: there is no landing to measure.')
+        self._refuse_while_held('it cannot measure a landing with it')
+        args = ['look', square, '--no-window', '--fen', self.game.position.placement(), '--pieces',
+                str(self.paths.pieces), '--wait', self.settings['wait'], *self._camera_arg()]
         return self.start('look', args, f'Measuring the landing on {square}', meta={'square': square})
 
     # -- what the page shows
@@ -868,6 +865,14 @@ class App:
         return {'steps': steps, 'game': {'board': game['board'], 'fen': game['fen'], 'refused': game['refused'],
                                          'arm_side': game['arm_side'], 'white_sits': game['white_sits']}}
 
+    def job_state(self):
+        """The run as the page shows it: the picture its question names by its address there."""
+        job = self.runner.job
+        state = job.state() if job else None
+        if state and state['question'] and 'picture' in state['question']:
+            state['question'] = dict(state['question'], picture=self.paths.url(state['question']['picture']))
+        return state
+
     def state(self):
         job = self.runner.job
         if job and job.name == 'move' and self.runner.busy():
@@ -877,7 +882,7 @@ class App:
             'mode': 'fake' if self.fake else 'real',
             'arm': dict(self.arm, port=ports[0] if len(ports) == 1 else None, ports=ports),
             'camera': dict(self.preview.state(), wrist=self.camera_number()),
-            'job': job.state() if job else None,
+            'job': self.job_state(),
             'job_look': self.live_look(),
             'busy': self.runner.busy(),
             'last': self.last,

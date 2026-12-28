@@ -648,7 +648,10 @@ arm-test: camera-host
 #                                    learns from the wrist camera's looks alone), --no-aim (as
 #                                    planned), --no-close-looks (the first look only), --no-look
 #                                    (no wrist camera at all)
-#   make chess-look SQUARE=e4        where the piece landed, from the wrist camera
+#   make chess-look SQUARE=e4        where the piece landed: the arm goes over it, takes a picture
+#                                    from straight above and goes back; you click its middle
+#                                    (FEN=... if a piece was moved since the arm's move;
+#                                    ARGS=--by-hand: you hold the arm over it, limp)
 #   make chess-rest                  let the arm down from where it waits, into a hand
 #   make chess-test                  offline tests: no arm, no camera
 # Between moves the arm holds itself over the board, where it looks from (ARGS='--wait upright':
@@ -685,8 +688,8 @@ chess-look: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@test -n "$(SQUARE)" || { echo "  SQUARE=e4: the square the piece was put on"; exit 1; }
 	@f=$${TMPDIR:-/tmp}/3vn-chess-look-$$$$.command; \
-	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/chess_mover.py look %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
-	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
+	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/chess_mover.py look %s %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
+	    "$(CURDIR)" "$(HOST_PY)" "$(SQUARE)" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(if $(PIECE),--piece $(PIECE))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-rest: camera-host
