@@ -40,6 +40,14 @@ power off, or answer the question the run still waits at.
 
 ## Correcting the arm by hand
 
+Over each piece, before it goes down, the arm asks whether the jaw is lined up,
+with a button for each way to move it sideways (a, h, 1, 8). This needs no
+setting; only with the questions between phases off (`--no-step`) is it left
+out. Up there the joints hang a little short of where they were sent, so the
+jaw may look a few mm off where it would close. Once moved by hand, it goes
+straight down from where it was left, and asks once more before the jaw closes.
+If the grip then holds, it counts as `HAND_ABOVE_WEIGHT` looks of the camera.
+
 With **Let me correct the arm** on (Play, Game settings; `--correct` in the
 Terminal), the arm stops down at the piece before the jaw closes, and at the
 square before it opens. The page then has a button for each way to move it,

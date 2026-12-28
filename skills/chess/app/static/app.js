@@ -168,8 +168,8 @@ async function stop(path) {
 // ------------------------------------------------------------------ the arm's questions
 
 const NOTES = {
-  by_hand: 'Look at the real jaw and piece. Each press moves the arm by the step chosen, at most 15 mm in all; '
-    + 'the arm aims its next moves near here by what you change.',
+  by_hand: 'Look at the real jaw and piece. Each press moves the arm by the step chosen, at most 15 mm in all, and '
+    + 'the arm aims its next moves near here by what you change. If the jaw would still hit something, press Stop here.',
   go: 'Hand on the power switch. The arm moves at most 0.5 rad/s; keep the space around it clear.',
   release: 'Hold the arm up with one hand first: limp, it falls, and the jaw lets go of anything in it.',
   step: 'The next phase of the move. Stop here leaves the arm holding where it is.',
@@ -1071,7 +1071,7 @@ function renderPlaySettings(s, force = false) {
       el('p', { class: g.stockfish || st.opponent !== 'stockfish' ? 'muted' : 'warn-line' },
         g.stockfish ? `${g.opponent_note}. Level 0 is the weakest, 20 the strongest; only the moves the arm can make are looked at.` : g.opponent_note)),
     check('step', 'Ask before each phase of a move', 'to the grip, the lift, the put-down: each waits for Go on'),
-    check('correct', 'Let me correct the arm', 'just before it grips and lets go, it stops: move it a few mm if it is off, and it learns from that'),
+    check('correct', 'Let me correct the arm', 'over each piece it always asks; with this on, also down at it, before it grips and lets go'),
     check('look', 'Look for the board before each move', 'in case it was nudged since the last look'),
     el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: st.wait === 'board',
       onchange: (e) => set({ wait: e.target.checked ? 'board' : 'upright' }) }),
