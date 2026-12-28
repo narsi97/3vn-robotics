@@ -772,6 +772,7 @@ def _result(board, dx, dy, turn, rms, contrast, found, keep, camera_in_base, k, 
             'rms_mm': round(rms * 1000, 2),
             'contrast': None if contrast is None else round(contrast, 1),
             'pixels': [[float(v) for v in p] for _, p in used],
+            'inner': [int(n) for n, _ in used],
             'offsets': offsets}
 
 
@@ -1133,6 +1134,49 @@ def find_pawn(image, board, square, sizes, dark, camera_in_base, k, d, keep=None
                            'from there): is it there? the light?')
         found['outline'] = round(share, 2)
     return found
+
+
+# ------------------------------------------------------------ the camera, by the corners
+
+#: How far the camera may be from where the arm's joints have it, for by_corners_alone.
+CAMERA_OFF = 0.005          # m
+CAMERA_TURNED = math.radians(1.5)
+CORNER_PX = 0.7             # a corner is found to about this
+CORNER_PX_MOST = 2.5        # one further than this from where the others put it is dropped
+
+
+def by_corners_alone(found, square, camera_in_base, k, d):
+    """
+    Where the camera is over the board `found` close by (find_close), by its corners in the picture and
+    the lens, the arm's joints only a guide (CAMERA_OFF): so that what stands on the board between those
+    corners is seen where it stands on it. By the joints alone it comes out up to 4 mm aside.
+    """
+    board = found['board']
+    middle = np.asarray(board.centre_of(square), float)
+    frame = np.eye(4)
+    frame[:3, 0], frame[:3, 1], frame[:3, 2], frame[:3, 3] = board.file_axis, board.rank_axis, board.up, middle
+    points = (grid_points(board)[found['inner']] - middle) @ frame[:3, :3]
+    seen = np.asarray(found['pixels'], float)
+    first = np.linalg.inv(camera_in_base) @ frame
+    x0 = np.r_[cv2.Rodrigues(first[:3, :3])[0].ravel(), first[:3, 3]]
+    loose = np.r_[np.full(3, CAMERA_TURNED), np.full(3, CAMERA_OFF)]
+    x, keep = x0.copy(), np.ones(len(points), bool)
+    for _ in range(12):
+        px, slope = cv2.projectPoints(points, x[:3], x[3:], k, d)
+        off = seen - px.reshape(-1, 2)
+        far = np.linalg.norm(off, axis=1)
+        a = np.vstack([slope[np.repeat(keep, 2), :6] / CORNER_PX, np.diag(1 / loose)])
+        b = np.r_[off[keep].ravel() / CORNER_PX, (x0 - x) / loose]
+        step = np.linalg.lstsq(a, b, rcond=None)[0]
+        x = x + step
+        worst = int(np.argmax(np.where(keep, far, 0)))
+        if np.abs(step).max() < 1e-6:
+            if far[worst] <= CORNER_PX_MOST or keep.sum() <= 5:
+                break
+            keep[worst] = False
+    pose = np.eye(4)
+    pose[:3, :3], pose[:3, 3] = cv2.Rodrigues(x[:3])[0], x[3:]
+    return frame @ np.linalg.inv(pose)
 
 
 def draw(image, found, camera_in_base, k, d, offsets=None):

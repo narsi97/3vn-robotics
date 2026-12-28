@@ -102,8 +102,7 @@ def cmd_look(args):
                     'from where it was measured')
             return plan_
         if plan['turned']:
-            pp.wait('The arm turns itself aside first, still folded, its jaw low over the table: '
-                    'is the table clear beside it on that side?')
+            pp.wait(cm.TURNS_FIRST)
         say('\n  Hand on the power switch. ' + (
             'The arm looks again from where it waits over the board.' if cm.at_look(q0) else
             'The arm goes straight up from where it was stopped, then up to look.' if plan['up'] is not None else

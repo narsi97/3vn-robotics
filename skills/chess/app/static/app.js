@@ -174,12 +174,13 @@ const NOTES = {
   release: 'Hold the arm up with one hand first: limp, it falls, and the jaw lets go of anything in it.',
   step: 'The next phase of the move. Stop here leaves the arm holding where it is.',
   confirm: '',
-  measure: 'No click in the picture window: type what a ruler says, or skip.',
+  click: 'The middle of its top, not of its foot. The ring is as wide as the top is there: click again until it '
+    + 'lies round it (the arrow keys move it a little), then save. The green lines are the square\'s edges.',
   jaw: 'Measuring the board: the wrist camera is found by the gripper\'s two fingers in its picture, and the white one '
     + 'swings out of view when the jaw is wide open.',
   fingers: 'Measuring the board: hold the arm up where the light reaches the fingers, the jaw nearly closed.',
   white: 'The board\'s shades leave two sides; the pieces were to say which, and did not. Seen from the arm, looking out over the board.',
-  landing: 'The click in the picture window was on another square than the one the move put the piece on.',
+  landing: 'The click was on another square than the one the move put the piece on.',
 };
 
 // The question waiting for you, or null: one answered here is not, though the app may still show it.
@@ -233,7 +234,7 @@ function renderQuestion(s) {
   buttons.replaceChildren();
   const form = $('#q-form');
   form.hidden = !!q.buttons;
-  $('#q-pad').replaceChildren(...(q.pad ? handPad(s, q) : []));
+  $('#q-pad').replaceChildren(...(q.pad ? handPad(s, q) : q.picture ? clickPicture(q, buttons) : []));
   if (q.buttons) {
     for (const b of q.buttons) {
       buttons.append(el('button', { class: b.style, onclick: () => answer(b.answer, q.id, b.label) }, b.label));
@@ -262,6 +263,39 @@ function handPad(s, q) {
     el('input', { type: 'radio', name: 'hand-step', checked: mm() === n, onchange: () => { ui.handStep = n; } }), `${n} mm`)));
   return [el('div', { class: 'cross' }, on.map(button)),
     el('div', { class: 'others' }, sizes, el('div', { class: 'row tight' }, q.pad.filter((way) => !cross[way]).map(button)))];
+}
+
+// The picture the arm took of a piece, to click its middle in: a ring as wide as its top goes where you click,
+// another click or the arrow keys put it right, and nothing is sent before Save.
+function clickPicture(q, buttons) {
+  const img = el('img', { src: q.picture, alt: 'the piece, seen from straight above', draggable: 'false' });
+  const ring = el('span', { class: 'ring', hidden: true });
+  let at = null;                      // in the picture's own pixels, the middle of its first one 0 0
+  const save = el('button', { class: 'primary', disabled: true, onclick: () => {
+    const text = at.map((n) => n.toFixed(1)).join(' ');
+    answer(text, q.id, `its middle at ${text}`);
+  } }, 'Save: this is its middle');
+  const put = (x, y) => {
+    const [w, h] = [img.naturalWidth, img.naturalHeight];
+    at = [Math.min(Math.max(x, 0), w - 1), Math.min(Math.max(y, 0), h - 1)];
+    ring.style.left = `${(100 * (at[0] + 0.5)) / w}%`;
+    ring.style.top = `${(100 * (at[1] + 0.5)) / h}%`;
+    ring.style.width = `${(100 * q.wide) / w}%`;
+    ring.hidden = false;
+    save.disabled = false;
+  };
+  const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  buttons.append(save);
+  return [el('div', { class: 'click-on', tabindex: '0', onclick: (e) => {
+    const r = img.getBoundingClientRect();
+    if (img.naturalWidth) {
+      put(((e.clientX - r.left) / r.width) * img.naturalWidth - 0.5, ((e.clientY - r.top) / r.height) * img.naturalHeight - 0.5);
+    }
+  }, onkeydown: (e) => {
+    if (!step[e.key] || !at) return;
+    e.preventDefault();
+    put(at[0] + step[e.key][0], at[1] + step[e.key][1]);
+  } }, img, ring)];
 }
 
 async function answer(text, id, label) {
@@ -928,7 +962,7 @@ function renderArmCard(s) {
   const job = s.job;
   const card = $('#arm-card');
   const parts = [];
-  const running = s.busy && job && ['move', 'look', 'rest'].includes(job.name);
+  const running = s.busy && job && ['move', 'look'].includes(job.name);
   if (running && job.name === 'move') {
     parts.push(el('h3', {}, 'Live'), el('pre', { class: 'tail' }, logTail(job).join('\n')));
     parts.push(s.job_look ? el('figure', { class: 'look' }, picture(s.job_look, 'what the look saw'),
@@ -938,10 +972,10 @@ function renderArmCard(s) {
     card.replaceChildren(...parts);
     return;
   }
-  if (running && (job.meta.then || job.meta.square)) {
+  if (running) {
     parts.push(el('h3', {}, 'Measuring the landing'),
-      el('p', {}, job.name === 'rest' ? 'First the arm is let down into your hand: hold it when it asks.'
-        : 'Hold the arm above the square, the camera looking down at the piece, until a picture is taken.'),
+      el('p', {}, `The arm goes over ${job.meta.square} by itself, takes a picture from straight above and goes back `
+        + 'to where it waits. Then you click the middle of the piece in the picture.'),
       el('pre', { class: 'tail' }, logTail(job).join('\n')));
     card.replaceChildren(...parts);
     return;
@@ -991,13 +1025,18 @@ function renderArmCard(s) {
       if (l.url) parts.push(el('figure', { class: 'look' }, picture(l.url, `landing on ${l.square}`), el('figcaption', {}, `${l.square}: ${l.by || ''}`)));
     }
   }
-  if (last.latest || (g.moves.length && g.moves.length - 1 === last.ply + 1)) {
+  const to = last.uci.slice(2, 4);
+  const stands = g.board[to] && (g.board[to] === g.board[to].toUpperCase()) === (g.arm_side === 'w');    // not taken since
+  if (stands && g.moves.length - last.ply <= 2) {
+    const missed = s.last && s.last.name === 'look' && !s.last.ok && s.last.meta.square === to && s.last;
+    if (missed) parts.push(el('p', { class: missed.stopped ? 'state-line' : 'problem' }, missed.problem));
     parts.push(el('div', { class: 'row' },
       el('button', { class: t && t.landed.length ? 'quiet' : 'primary', disabled: s.busy || !t || !t.done,
         title: t && t.done ? '' : 'Only a move the arm finished has a landing to measure',
-        onclick: () => act('/api/game/landing', { square: last.uci.slice(2, 4) }) },
-      t && t.landed.length ? 'Measure it again' : `Measure the landing on ${last.uci.slice(2, 4)}`),
-      el('span', { class: 'muted' }, 'how far the piece is from its square\'s centre, with the wrist camera held above it')));
+        onclick: () => act('/api/game/landing', { square: to }) },
+      t && t.landed.length ? 'Measure it again' : `Measure the landing on ${to}`),
+      el('span', { class: 'muted' }, 'how far the piece is from its square\'s centre, before you touch it: the arm goes over it '
+        + 'and takes a picture, you click the piece')));
   }
   card.replaceChildren(...parts);
 }

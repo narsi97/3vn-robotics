@@ -70,6 +70,22 @@ main { max-width: 1380px; margin: 0 auto; padding: 20px 20px 40px; display: grid
 .q-pad .cross .n { grid-area: n; } .q-pad .cross .e { grid-area: e; }
 .q-pad .cross .s { grid-area: s; } .q-pad .cross .w { grid-area: w; }
 .q-pad .others { display: grid; gap: 12px; }
+/* a picture to click in: as large as it fits, the words and buttons beside it, above it where there is no room */
+.question[data-kind=click] { display: grid; align-content: start; max-height: calc(100vh - 84px);
+  grid-template-areas: "head" "text" "note" "buttons" "pad"; }
+.question[data-kind=click] .q-head { grid-area: head; } .question[data-kind=click] #q-text { grid-area: text; }
+.question[data-kind=click] .q-note { grid-area: note; } .question[data-kind=click] .q-pad { grid-area: pad; margin: 0; }
+.question[data-kind=click] .q-buttons { grid-area: buttons; align-content: start; margin-bottom: 12px; }
+.click-on { position: relative; width: min(600px, 100%, max(240px, 100vh - 420px)); cursor: crosshair; }
+.click-on img { display: block; width: 100%; height: auto; }
+.click-on .ring { position: absolute; aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid #ffd400; border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.55); pointer-events: none;
+  background: linear-gradient(#ffd400, #ffd400) center / 11px 1px no-repeat, linear-gradient(#ffd400, #ffd400) center / 1px 11px no-repeat; }
+@media (min-width: 900px) {
+  .question[data-kind=click] { column-gap: 24px;
+    grid-template: "pad head" auto "pad text" auto "pad note" auto "pad buttons" 1fr / auto minmax(0, 1fr); }
+  .click-on { width: min(600px, 55vw, max(260px, 100vh - 186px)); }
+}
 .q-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
 .q-buttons button, .q-form button { font-size: 16px; padding: 10px 20px; }
 .q-form { display: flex; flex-wrap: wrap; gap: 8px; }

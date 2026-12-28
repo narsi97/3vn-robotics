@@ -67,6 +67,28 @@ board are not asked about.
 
 The asking and the limits are the arm's own (`arm/by_hand.py`), for any skill.
 
+## Measuring where a piece landed
+
+**Measure the landing** on the app's page after the arm's move, or `make
+chess-look SQUARE=e4`. The arm goes over the piece by itself, takes a picture
+with the wrist camera straight above it, and goes back to where it waits. You
+click the middle of the piece's top in the picture; in the app a ring shows how
+wide that top is from there, so it can be laid round it before you save. How
+far the piece is from its square's middle goes into the move's trial
+(`landed`), and the next moves near there are aimed by it.
+
+From straight above, because on a slant a piece's top is not over its foot: held
+by hand, 18 and 21 degrees off (2026-12-27), the answer could be 1 to 3 mm wrong
+from the piece's height alone. The camera's place over the board is taken from
+the corners in the picture, not from the arm's joints: those had its tilt 3
+degrees wrong in both, and the king 2 mm from where it stood.
+
+The gripper stays 8 mm or more from every piece; where it cannot, the arm says
+so and stays where it is. With all 32 pieces standing that is over c8 and d8, by
+the black queen. `ARGS=--by-hand` is for those: the arm limp, held over the
+piece by you. The app knows where the pieces stand; `make chess-look` takes them
+as the arm's last move left them, so give it `FEN=` once you have moved too.
+
 ## What the arm learns from, and judging it again
 
 Each move aims its grips by what the camera's close looks found the moves

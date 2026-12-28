@@ -50,6 +50,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
+import cv2
 import numpy as np
 import yaml
 
@@ -331,6 +332,7 @@ class Questions(unittest.TestCase):
                       '(q stops)', ['left', 'right', 'q']),
             'landing': ('Is that the piece the move put on b5? y keeps it as where it landed; Enter or anything '
                         'else does not (a piece put back, or another one)', ['y', '']),
+            'click': (self.CLICK, ['']),
         }
         for want, (text, answers) in asked.items():
             kind, shown, buttons = jobs.classify(text)
@@ -338,6 +340,19 @@ class Questions(unittest.TestCase):
             self.assertEqual([b[1] for b in buttons], answers, text)
             self.assertNotIn('(q stops)', shown)
             self.assertNotIn('Enter', shown)
+
+    CLICK = ('Click the middle of the pawn on e4 in datasets/chess/look-2027-01-01_120000/click.png, its top 87 px '
+             'wide: x y in its pixels, or Enter to skip:')
+
+    def test_a_click_is_asked_for_with_its_picture_until_a_stop(self):
+        job = jobs.Job('look', [], None)
+        job._take(f'\n>>> {self.CLICK} ')
+        asked = job.question
+        self.assertEqual(asked['text'], 'Click the middle of the pawn on e4.')
+        self.assertEqual((asked['picture'], asked['wide']), ('datasets/chess/look-2027-01-01_120000/click.png', 87))
+        late = jobs.only_stops(asked)
+        self.assertFalse({'picture', 'wide'} & set(late))
+        self.assertEqual([b['answer'] for b in late['buttons']], ['q'])
 
     def test_each_question_becomes_buttons_and_an_answer_goes_on(self):
         job = self.mover()
@@ -466,6 +481,7 @@ class Questions(unittest.TestCase):
             job.stop()
             self.until(job, lambda: self.stopping(job) != 'sent', 'the page was never told')
             self.assertEqual(self.stopping(job), 'still')
+        self.assertNotIn('look', jobs.NEVER_MOVE, 'measuring a landing, the arm goes over the piece')
 
     def test_after_a_stop_every_question_offers_only_what_stops(self):
         for asked, answers in (
@@ -474,7 +490,7 @@ class Questions(unittest.TestCase):
                 ('Is that spot clear? [Enter; q quits]', ['q']),
                 ('Support the arm with a hand, then press Enter on an empty line to release torque; anything '
                  'else keeps it holding.', ['keep']),
-                ('No click. Measured by hand? Type how far it is off, or Enter to skip:', ['q']),
+                (self.CLICK, ['q']),
                 ('Something the page has no buttons for', ['q'])):
             kind, _, buttons = jobs.classify(asked)
             left = jobs.only_stops({'kind': kind, 'buttons': [{'label': b[0], 'answer': b[1], 'style': b[2]}
@@ -1090,6 +1106,31 @@ class Server(unittest.TestCase):
         self.assertIsNone(state['held'])
 
 
+    def test_a_landing_is_measured_only_where_a_piece_of_the_arms_stands_and_its_jaw_is_empty(self):
+        self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k'], 'wait': 'upright'})
+        self.app.new_game()
+        started = []
+        with mock.patch.object(self.app, 'start', lambda *a, **k: started.append((a, k))):
+            with self.assertRaisesRegex(ValueError, 'has not moved a piece yet'):
+                self.app.measure_landing()
+            for move, by in (('e2e4', 'you'), ('d7d5', 'arm')):
+                self.app.game.push(move, by)
+            self.app.held = {'piece': 'pawn', 'from': 'd7', 'to': 'd5', 'move': 'd7d5'}
+            with self.assertRaisesRegex(ValueError, 'still holds the pawn'):
+                self.app.measure_landing()
+            self.app.held = None
+            self.app.measure_landing()
+            ((name, args, title), how), = started
+            self.assertEqual((name, args[:3], title, how['meta']), (
+                'look', ['look', 'd5', '--no-window'], 'Measuring the landing on d5', {'square': 'd5'}))
+            self.assertEqual(args[args.index('--wait') + 1], 'upright', 'back to where the arm waits')
+            self.assertIn('/3p4/4P3/', args[args.index('--fen') + 1])
+            self.app.game.push('e4d5', 'you')
+            for square in (None, 'd5', 'd7'):
+                with self.assertRaisesRegex(ValueError, 'No piece of the arm\'s stands on d[57] now'):
+                    self.app.measure_landing(square)
+        self.assertEqual(len(started), 1)
+
     # -- a capture stopped part way
     TAKES = '4k3/pppp1ppp/8/4p3/4PP2/8/PPPP2PP/4K3'
 
@@ -1211,11 +1252,13 @@ BROWSER = r'''
 const fs = require('fs'), vm = require('vm');
 const { folder, view, gives, look } = JSON.parse(fs.readFileSync(0, 'utf8'));
 class Element {
-  constructor(tag, text = null) { Object.assign(this, { tag, text, kids: [], attrs: {}, on: {}, dataset: {}, parent: null }); }
+  constructor(tag, text = null) { Object.assign(this, { tag, text, kids: [], attrs: {}, on: {}, dataset: {}, style: {}, parent: null }); }
   get className() { return this.attrs.class || ''; }
   set className(v) { this.attrs.class = v; }
   get hidden() { return 'hidden' in this.attrs; }
   set hidden(v) { if (v) this.attrs.hidden = ''; else delete this.attrs.hidden; }
+  get disabled() { return 'disabled' in this.attrs; }
+  set disabled(v) { if (v) this.attrs.disabled = ''; else delete this.attrs.disabled; }
   get textContent() { return this.text ?? this.kids.map((k) => k.textContent).join(''); }
   set textContent(v) { this.replaceChildren(new Element('#text', String(v))); }
   setAttribute(k, v) {
@@ -1439,6 +1482,61 @@ class Page(unittest.TestCase):
             says(first, dict(stopped, problem=sf.plain(why)))
             says(first, dict(stopped, problem=None, arm_move={'move': 'd7d5', 'ok': False, 'words': sf.plain(why)}))
 
+    def test_a_pieces_middle_is_clicked_in_the_picture_put_right_and_saved(self):
+        self.app.game.push('e2e4', 'you')
+        self.app.game.push('d7d5', 'arm')
+        question = {'id': 4, 'kind': 'click', 'text': 'Click the middle of the pawn on d5.', 'wide': 90,
+                    'buttons': [{'label': 'Skip', 'answer': '', 'style': 'quiet'}], 'picture': '/files/x/click.png'}
+        job = {'name': 'look', 'title': 'Measuring the landing on d5', 'meta': {'square': 'd5'}, 'question': question,
+               'stopping': None, 'stopped': False, 'started': 1.0, 'log': [], 'output': []}
+        look = '''const on = $('#q-pad').querySelector('.click-on'), ring = on.querySelector('.ring');
+                  const img = on.querySelector('img'), save = $('#q-buttons').querySelectorAll('button')[0];
+                  Object.assign(img, { naturalWidth: 600, naturalHeight: 600,           // shown at half its size
+                    getBoundingClientRect: () => ({ left: 100, top: 50, width: 300, height: 300 }) });
+                  const before = [img.attrs.src, ring.hidden, save.disabled, $('#arm-card').textContent];
+                  const key = (k) => on.on.keydown({ key: k, preventDefault() {} });
+                  key('ArrowUp');                                                       // nothing clicked yet
+                  on.on.click({ clientX: 130, clientY: 60 });
+                  on.on.click({ clientX: 250.25, clientY: 199.75 });                    // another click moves it
+                  key('ArrowLeft'); key('ArrowLeft'); key('ArrowDown'); key('Tab');
+                  renderQuestion(ui.state);                                             // as every poll does
+                  const same = $('#q-pad').querySelector('.click-on') === on;
+                  const put = [ring.hidden, save.disabled, { ...ring.style }];
+                  on.on.click({ clientX: 400, clientY: 50 });                           // the picture's corner
+                  const edge = { ...ring.style };
+                  on.on.click({ clientX: 250.25, clientY: 199.75 });
+                  save.click();
+                  await settle();
+                  return [before, same, put, edge, posted, $('#q-buttons').querySelectorAll('button').length];'''
+        before, same, put, edge, posted, left = self.page('play', look, busy=True, job=job)
+        self.assertEqual(before[:3], ['/files/x/click.png', True, True], 'nothing to save before a click')
+        self.assertIn('The arm goes over d5 by itself', before[3])
+        self.assertTrue(same, 'the ring stays while the page is drawn again')
+        self.assertEqual(put[:2], [False, False])
+        for name, percent in (('left', (300.0 - 2 + 0.5) / 6), ('top', (299.0 + 1 + 0.5) / 6), ('width', 15)):
+            self.assertAlmostEqual(float(put[2][name].rstrip('%')), percent, places=3)
+        self.assertAlmostEqual(float(edge['left'].rstrip('%')), 599.5 / 6, places=3)
+        self.assertEqual(posted, [['/api/answer', {'text': '300.0 299.0', 'id': 4}]])
+        self.assertEqual(left, 0, 'sent once')
+
+    def test_a_landing_is_offered_while_the_piece_stands_there_and_says_why_it_was_not_measured(self):
+        look = '''return [$('#arm-card').textContent, tabStops($('#arm-card')).map((b) => b.textContent)];'''
+        done = {'done': True, 'landed': [], 'look': None, 'cycle_s': 70, 'path': 'datasets/trials/x.yaml'}
+        self.app.game.push('e2e4', 'you')
+        self.app.game.push('d7d5', 'arm')
+        missed = {'name': 'look', 'title': '', 'ok': False, 'stopped': False, 'meta': {'square': 'd5'},
+                  'problem': 'the piece on d5 was not measured: the board was not found'}
+        for reply, offered in ((None, True), ('h2h3', True), ('e4d5', False)):
+            if reply == 'e4d5':
+                self.app.game.undo()
+            if reply:
+                self.app.game.push(reply, 'you')
+            state = self.app.game_state()
+            state['arm_last'] = dict(state['arm_last'], trial=done)
+            card, buttons = self.page('play', look, game=state, last=missed)
+            self.assertEqual('Measure the landing on d5' in buttons, offered, reply)
+            self.assertEqual(missed['problem'] in card, offered, reply)
+
     def test_the_play_page_asks_for_what_is_missing_and_never_says_0_squares(self):
         look = '''const card = $('#turn-card'), arm = $('#arm-card').textContent;
                   const open = $('#board-wrap').querySelectorAll('.clickable').length;
@@ -1529,7 +1627,7 @@ class Page(unittest.TestCase):
 # ------------------------------------------------------------------ on the fakes, the real mover
 
 def wait_for(test, app, answers, timeout=240):
-    """Answer the run's questions as the page would, until it ends: {kind: answer}."""
+    """Answer the run's questions as the page would, until it ends: {kind: answer, or what gives one}."""
     end = time.monotonic() + timeout
     asked = []
     while time.monotonic() < end:
@@ -1541,7 +1639,8 @@ def wait_for(test, app, answers, timeout=240):
             asked.append(q['kind'])
             if q['kind'] not in answers:
                 test.fail(f'unexpected question {q}: ' + '\n'.join(job.output()[-20:]))
-            app.answer(answers[q['kind']], q['id'])
+            answer = answers[q['kind']]
+            app.answer(answer(q) if callable(answer) else answer, q['id'])
         time.sleep(0.05)
     test.fail('the run did not end: ' + '\n'.join(app.runner.job.output()[-20:]))
 
@@ -1659,6 +1758,22 @@ class OnTheFakes(unittest.TestCase):
         self.assertTrue(last['trial']['done'])
         self.assertTrue(last['trial']['look']['url'].endswith('seen.png'))
         self.assertIsNone(app.live_look(), 'no move running')
+
+        # Where it landed: the arm goes over the piece by itself, and you click its middle in the picture.
+        def click(q):
+            url = app.state()['job']['question']['picture']
+            self.assertRegex(url, r'^/files/.+/look-[^/]+/click\.png$')
+            image = cv2.imread(str(ROOT / q['picture'])).astype(int)
+            _, parts, _, middles = cv2.connectedComponentsWithStats((image[:, :, 2] - image[:, :, 0] > 30).astype('uint8'))
+            return '{:.1f} {:.1f}'.format(*middles[parts[300, 300]])
+        app.measure_landing()
+        self.assertEqual(wait_for(self, app, {'go': 'go', 'click': click}), ['go', 'click'], 'no hand on the arm asked for')
+        self.assertTrue(app.last['ok'], '\n'.join(app.runner.job.output()[-15:]))
+        self.assertEqual(app.arm['state'], 'waiting over the board')
+        landed, = app.game_state()['arm_last']['trial']['landed']
+        self.assertAlmostEqual(landed['offset_mm']['files'], 2.0, delta=1.0)
+        self.assertAlmostEqual(landed['offset_mm']['ranks'], -1.5, delta=1.0)
+        self.assertTrue(landed['url'].endswith('marked.png'))
 
 
 if __name__ == '__main__':

@@ -8,7 +8,7 @@ the board is a fixed grid and every move is planned from its geometry.
     make chess-board                where the board is, and which side white sits on (Terminal)
     make chess-reach                which squares the arm can reach, offline
     make chess-move MOVE=e2e4       the arm makes the move
-    make chess-look SQUARE=e4       how far the piece landed from the square's centre (Terminal)
+    make chess-look SQUARE=e4       how far the piece landed from the square's centre: the arm looks, you click
     make chess-rest                 let the arm down from where it waits, into a hand
     make chess-test                 the offline tests
 
@@ -84,10 +84,12 @@ record, moved by the newest datasets/calibration/wrist-fingers-<time>.yaml
 `rest`: the arm takes hold where it is and lets go when you say, into
 your hand: fold it down to its folded rest, turned away from the board.
 
-`look`: after a move, hold the limp arm so the camera sees the board
-again and click the top of the piece: where it stands against the
-square's centre, in mm, from the board's own corners in that picture (so
-the arm's own errors do not hide in it). Or type what a ruler says.
+`look`: after a move, how far the piece landed from its square's centre,
+in mm. The arm goes over it by itself, its camera straight above (ABOVE),
+takes a picture and goes back to where it waits; you click the middle of
+the piece's top. It is measured against the board's own corners in that
+picture, so the arm's own errors do not hide in it. With --by-hand the
+arm stays limp and you hold it over the piece. Or type what a ruler says.
 
 How the jaws hold a piece
 -------------------------
@@ -184,6 +186,21 @@ LOOK_WIDE = 0.035
 #: average from the hand-held shots of 2026-12-21: the first look is let fit that loosely.
 LOOK_FIRST_RMS = 0.008
 LOOK_FLUSH = 5            # pictures the camera held while the arm moved, thrown away
+#: Where a piece landed is looked at from straight above it (make chess-look): on a slant the middle of
+#: its top is not over its foot, and the answer is off by as much as its height is wrong (2026-12-27: two
+#: looks held by hand, 18 and 21 deg off, 1 to 3 mm). The poses tried: the camera so high over the board
+#: (m), the piece at that row of its picture (px). The best shows ABOVE_CORNERS of the board's corners, the
+#: gripper ABOVE_FREE from any piece; one nearer than ABOVE_ROOM is not taken: it only looks. Offline
+#: 2026-12-27, the board as measured: all 64 squares with that day's pieces, 5 corners on the least (h1);
+#: with all 32 standing all but c8 and d8, by the queen: there the wrist cannot bend enough to stay higher.
+ABOVE = tuple((height, row) for height in (0.175, 0.16, 0.19) for row in (215, 160, 270, 100, 300, 320))
+ABOVE_CORNERS, ABOVE_FREE, ABOVE_ROOM = 12, 0.020, 0.008
+#: The picture to click the piece's middle in: so many px either way of it, so many times larger. The middle
+#: of a round top is seen half its width under it; a flat one's (FLAT_TOPS) is its own.
+CLICK_HALF, CLICK_SCALE = 100, 3
+FLAT_TOPS = ('rook',)
+#: The newest trials searched for the move that put the piece there.
+LANDED_BACK = 20
 #: Over a square, before going down, the camera looks again from close by and the grip is
 #: planned again on the board as it sees it there: low over the board the arm aims a little
 #: off, joints and all (2026-12-21: b7 missed twice, the board where the look had found it).
@@ -521,6 +538,19 @@ class Jaws:
 
 # ------------------------------------------------------------------ planning
 
+
+def until_there(missed, x):
+    """The joints `x` turned until `missed(x)`, how far they are off (m), is nothing (Newton's steps), or None."""
+    x = np.asarray(x, float)
+    for _ in range(30):
+        miss = missed(x)
+        if np.linalg.norm(miss) < 1e-4:
+            return x
+        slope = np.stack([(miss - missed(x + dx)) / 1e-4 for dx in np.eye(len(x)) * 1e-4], axis=1)
+        x = x + np.clip(np.linalg.lstsq(slope, miss, rcond=None)[0], -0.2, 0.2)
+    return None
+
+
 class Grips:
     """
     What pick_place.Arm needs to hold chess pieces: the grip point moved
@@ -783,15 +813,32 @@ class Grips:
         def missed(x):
             d = goal - self.tool_at(at(x))
             return np.array([d @ out, d[2]])
-        x = np.array([q[n] for n in three[:2]])
-        for _ in range(30):
-            miss = missed(x)
-            if np.linalg.norm(miss) < 1e-4:
-                self._check_margin({n: at(x)[n] for n in self.arm_joints})
-                return at(x)
-            slope = np.stack([(miss - missed(x + dx)) / 1e-4 for dx in np.eye(2) * 1e-4], axis=1)
-            x = x + np.clip(np.linalg.lstsq(slope, miss, rcond=None)[0], -0.2, 0.2)
-        raise kin.Unreachable(f'{up * 1000:.0f} mm straight up is out of reach')
+        x = until_there(missed, [q[n] for n in three[:2]])
+        if x is None:
+            raise kin.Unreachable(f'{up * 1000:.0f} mm straight up is out of reach')
+        self._check_margin({n: at(x)[n] for n in self.arm_joints})
+        return at(x)
+
+    def camera_above(self, eye, point, up, height, row, seed):
+        """
+        `seed` with the pan and the three joints between it and the roll turned to put the wrist camera
+        (`eye`) `height` m straight above `point`, that at `row` of its picture. Raises kin.Unreachable.
+        """
+        free = ('shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex')
+        goal, angle = point + height * up, math.atan2(row - eye.k[1, 2], eye.k[1, 1])
+
+        def at(x):
+            return {**seed, **dict(zip(free, x))}
+
+        def missed(x):
+            camera = eye.camera_in_base(at(x))
+            down = -up @ camera[:3, :3]             # straight down, as the camera sees it: in front of it
+            return np.append(goal - camera[:3, 3], 0.2 * (angle - math.atan2(down[1], down[2])))
+        x = until_there(missed, [seed[n] for n in free])
+        if x is None:
+            raise kin.Unreachable(f'the camera cannot be {height * 1000:.0f} mm straight above there')
+        self._check_margin({n: at(x)[n] for n in self.arm_joints})
+        return at(x)
 
     def roll_to(self, q, target, pointing, direction):
         """
@@ -1705,6 +1752,41 @@ def missed_leg(arm, board, pieces, standing, p, plan):
             continue
         p['missed'] = how
         return
+
+
+def plan_above(arm, eye, board, pieces, position, square, look):
+    """
+    The pose with the wrist camera straight above `square`, enough of the board's corners in its picture
+    to measure against (ABOVE), the way there from `look` and back clear. Raises PlanError.
+    """
+    import board_find as bf  # noqa: PLC0415
+    jaw, standing = look[arm.gripper], obstacles(board, pieces, position)
+    corners, fingers = bf.grid_points(lowered(board)), grid_keep_out(eye.warm, look)
+    poses, why = [], None
+    for height, row in ABOVE:
+        try:
+            q = arm.camera_above(eye, board.centre_of(square), board.up, height, row, look)
+        except kin.Unreachable as exc:
+            why = why or exc
+            continue
+        gaps = arm.clearance(q, jaw, (board.centre, board.up), standing)
+        room, near = min(((gap, what) for gap, what in gaps if what != 'the board'), default=(math.inf, None))
+        if room < ABOVE_ROOM:
+            why = f'the gripper comes {room * 1000:.0f} mm from {near}'
+            continue
+        px, front = bf.to_pixels(corners, eye.camera_in_base(q), eye.k, eye.d)
+        u, v = px[front].round().astype(int).T
+        inside = (u > 10) & (u < eye.model.width - 10) & (v > 10) & (v < eye.model.height - 10)
+        seen = int(inside.sum() if fingers is None else (~fingers[v[inside], u[inside]]).sum())
+        poses.append((min(seen, ABOVE_CORNERS), min(room, ABOVE_FREE), q))
+    for _, _, q in sorted(poses, key=lambda pose: (-pose[0], -pose[1])):
+        try:
+            for name, a, b in ((f'over {square}, the camera above it', look, q), (f'back from over {square}', q, look)):
+                way_back(arm, board, pieces, position, name, a, b, jaw)
+            return q
+        except PlanError as exc:
+            why = exc
+    raise PlanError(f'the camera cannot go straight above {square}: {why}')
 
 
 def at_park(q, tolerance=REST_TOLERANCE):
@@ -4680,8 +4762,7 @@ def cmd_move(args):
             say('\n  planned only: nothing moved')
             return 0
         if plan['turned']:
-            pp.wait('The arm turns itself aside first, still folded, its jaw low over the table: '
-                    'is the table clear beside it on that side?')
+            pp.wait(TURNS_FIRST)
         import side_camera  # noqa: PLC0415  (the laptop camera beside the board, if placed: a picture now)
         if getattr(args, 'side_camera', True):
             side = side_camera.Watch.start(folder, camera, say, records_in=board_path.parent)
@@ -4692,11 +4773,7 @@ def cmd_move(args):
             record['side_camera'] = side.record()
         if near is not None:
             near.ready(plan)
-        say('\n  Hand on the power switch. ' + (
-            'The arm is over the board already, and goes on from there.' if at_look(q0) else
-            'The arm goes straight up from where it was stopped, then on from there.' if plan['up'] is not None else
-            'From the upright rest the arm unfolds over the board.' if plan['parked'] else
-            'The arm comes up out of its fold first, then goes over the board.'))
+        say(f'\n  Hand on the power switch. {under_way(q0, plan)}')
         run_move(arm, plan, args, seen, look=None if args.no_look else look, near=near)
         record['outcome'] = 'done'
         record['position_after'] = cb.to_fen(plan['after'])
@@ -4755,6 +4832,18 @@ def plain(value):
     if isinstance(value, (list, tuple, np.ndarray)):
         return [plain(v) for v in value]
     return value.item() if isinstance(value, np.generic) else value
+
+
+TURNS_FIRST = ('The arm turns itself aside first, still folded, its jaw low over the table: '
+               'is the table clear beside it on that side?')
+
+
+def under_way(q0, plan):
+    """What the arm does first, from the pose `q0` it is in, said before its torque goes on."""
+    return ('The arm is over the board already, and goes on from there.' if at_look(q0) else
+            'The arm goes straight up from where it was stopped, then on from there.' if plan['up'] is not None else
+            'From the upright rest the arm unfolds over the board.' if plan['parked'] else
+            'The arm comes up out of its fold first, then goes over the board.')
 
 
 def waits_where(plan):
@@ -4842,103 +4931,257 @@ def pixel_on_plane(u, v, k, d, camera_in_frame, point, normal):
     return origin + t * direction
 
 
-def cmd_look(args):
+class CloseUp:
+    """The picture round its pixel `at`, enlarged to click in: `to` its pixels from the whole one's, and `back`."""
+
+    def __init__(self, image, at):
+        import cv2  # noqa: PLC0415
+        u, v = self.corner = [int(np.clip(round(float(c)) - CLICK_HALF, 0, size - 2 * CLICK_HALF))
+                              for c, size in zip(at, image.shape[1::-1])]
+        self.image = cv2.resize(image[v:v + 2 * CLICK_HALF, u:u + 2 * CLICK_HALF], None, fx=CLICK_SCALE,
+                                fy=CLICK_SCALE, interpolation=cv2.INTER_CUBIC)
+
+    def to(self, px):
+        return (np.asarray(px, float) - self.corner + 0.5) * CLICK_SCALE - 0.5
+
+    def back(self, px):
+        return (np.asarray(px, float) + 0.5) / CLICK_SCALE - 0.5 + self.corner
+
+
+def look_by_hand(args, board, record, board_path):
+    """
+    The picture from the limp arm, held above the piece by hand: {'image', 'camera' (its pose in the base
+    frame), 'k', 'd', 'board' (where it is in that picture), 'from' (for the record), 'folder'}, or None.
+    """
     import cv2  # noqa: PLC0415
     import board_find as bf  # noqa: PLC0415
     import wrist_camera as wc  # noqa: PLC0415
-    pieces = load_pieces(args.pieces)
-    board, record, board_path = load_board(args.board, pieces, plan=False)   # where it really is
-    position, _ = read_position(args)
-    letter = position.get(args.square)
-    if args.piece:
-        sizes = pieces['pieces'][args.piece]
-    elif letter:
-        sizes = cb.piece_sizes(pieces, letter)
-    else:
-        raise RuntimeError(f'which piece is on {args.square}? Give PIECE=pawn (or another)')
-    top = sizes['height_mm'] / 1000
-    args.camera = args.camera or str(record.get('camera', '1'))
-    args.what, args.any_view = 'look', True
+    args.what, args.any_view, result = 'look', True, {}
     shots, model, k, d, warm, cam, folder = capture_shots(
         wc, args, 1,
         f'\n  LOOK. The arm is limp: hold it so the wrist camera sees {args.square} from above, '
         'still, the board\'s corners in view if you can (lift other pieces off if they hide them; '
         'never the one moved). SPACE takes the picture without the corners. Q stops.')
-    result = {'square': args.square, 'piece_height_mm': sizes['height_mm']}
-    if shots:
-        shot = shots[0]
-        image = cv2.imread(str(folder / shot['image']))
-        saved = np.array(record['corner0_in_base'], float)
-        if shot['corners'] is not None:
-            points = wc.board_points(cb.PATTERN, cb.SQUARE * 1000)
-            _, corners = board_poses(wc, warm, cam, [shot], k, d, points, reference=saved)
-            through = saved @ np.linalg.inv(wc.board_in_camera(corners[0], points, k, d))
-            dark, light = colour_check(wc, image, through, board, k, d)
-            if dark is not None and dark > light:
-                # The light strip along the board's edge taken for a row of corners.
-                say('  WARN  the board\'s corners came out a square off in this picture: the camera\'s '
-                    'place is taken from the arm\'s joints instead')
-                shot['corners'] = None
-        if shot['corners'] is not None:
-            # The board's own corners: the camera against the board, no joint in between.
-            points = wc.board_points(cb.PATTERN, cb.SQUARE * 1000)
-            poses, corners = board_poses(wc, warm, cam, [shot], k, d, points, reference=saved)
-            cam_board = wc.board_in_camera(corners[0], points, k, d)
-            camera_in_base = saved @ np.linalg.inv(cam_board)
-            result['camera_from'] = 'the board\'s corners in the picture'
-            moved = float(np.linalg.norm(poses[0][:3, 3] - saved[:3, 3]) * 1000)
-            result['arm_against_corners_mm'] = round(moved, 1)
-            say(f'  the arm\'s joints put the board {moved:.1f} mm from where the corners do')
+    if not shots:
+        return None
+    shot = shots[0]
+    image = cv2.imread(str(folder / shot['image']))
+    saved = np.array(record['corner0_in_base'], float)
+    if shot['corners'] is not None:
+        points = wc.board_points(cb.PATTERN, cb.SQUARE * 1000)
+        _, corners = board_poses(wc, warm, cam, [shot], k, d, points, reference=saved)
+        through = saved @ np.linalg.inv(wc.board_in_camera(corners[0], points, k, d))
+        dark, light = colour_check(wc, image, through, board, k, d)
+        if dark is not None and dark > light:
+            # The light strip along the board's edge taken for a row of corners.
+            say('  WARN  the board\'s corners came out a square off in this picture: the camera\'s '
+                'place is taken from the arm\'s joints instead')
+            shot['corners'] = None
+    if shot['corners'] is not None:
+        # The board's own corners: the camera against the board, no joint in between.
+        points = wc.board_points(cb.PATTERN, cb.SQUARE * 1000)
+        poses, corners = board_poses(wc, warm, cam, [shot], k, d, points, reference=saved)
+        cam_board = wc.board_in_camera(corners[0], points, k, d)
+        camera_in_base = saved @ np.linalg.inv(cam_board)
+        result['camera_from'] = 'the board\'s corners in the picture'
+        moved = float(np.linalg.norm(poses[0][:3, 3] - saved[:3, 3]) * 1000)
+        result['arm_against_corners_mm'] = round(moved, 1)
+        say(f'  the arm\'s joints put the board {moved:.1f} mm from where the corners do')
+    else:
+        camera_in_base = warm.link_pose(shot['q']) @ cam
+        board = as_seen(board, load_seen(board_path))
+        try:
+            # Held close, part of the grid: the board found from the corners in view, as the
+            # moves find it close by. Measured against those squares, the joints' error
+            # (8.7 mm at 22:00, against 2.2 mm from 23 corners) drops out.
+            found = bf.find_close(image, board, camera_in_base, k, d, NEAR_RMS, NEAR_CORNERS, NEAR_SLIDE_MAX)
+        except bf.NotFound as exc:
+            found = None
+            why = str(exc)
+        if found is not None:
+            board, camera_in_base = found['board'], bf.by_corners_alone(found, args.square, camera_in_base, k, d)
+            result['camera_from'] = f'the board from {found["how"]}'
+            result['corners_rms_mm'] = round(float(found['rms_mm']), 1)
+            say(f'  the board found from {found["how"]} ({found["rms_mm"]:.1f} mm rms): the piece is '
+                'measured against those squares')
         else:
-            camera_in_base = warm.link_pose(shot['q']) @ cam
-            board = as_seen(board, load_seen(board_path))
-            try:
-                # Held close, part of the grid: the board found from the corners in view, as the
-                # moves find it close by. Measured against those squares, the joints' error
-                # (8.7 mm at 22:00, against 2.2 mm from 23 corners) drops out.
-                found = bf.find_close(image, board, camera_in_base, k, d, NEAR_RMS, NEAR_CORNERS, NEAR_SLIDE_MAX)
-            except bf.NotFound as exc:
-                found = None
-                why = str(exc)
-            if found is not None:
-                board = found['board']
-                result['camera_from'] = f'the arm\'s joints, the board from {found["how"]}'
-                result['corners_rms_mm'] = round(float(found['rms_mm']), 1)
-                say(f'  the board found from {found["how"]} ({found["rms_mm"]:.1f} mm rms): the piece is '
-                    'measured against those squares')
+            result['camera_from'] = 'the arm\'s joints (the corners were not all in view)'
+            say('  WARN  the board\'s corners were not all in view and too few showed for the board '
+                f'({why}): the camera\'s place is from the arm\'s joints, and their error is in the answer')
+    return {'image': image, 'camera': camera_in_base, 'k': k, 'd': d, 'board': board, 'from': result, 'folder': folder}
+
+
+def look_from_above(args, measured, board_path, pieces, position, what):
+    """
+    The picture from the arm by itself: over the board as a move starts, on until its camera is straight
+    above the piece, then back to where it waits for the next move. As look_by_hand gives it, or None
+    where the arm was stopped or did not find the board in the picture: it has said why.
+    """
+    import board_find as bf  # noqa: PLC0415
+    import cv2  # noqa: PLC0415
+    board = planning(as_seen(measured, load_seen(board_path)))
+    port = args.port or bus.find_port()
+    arm = ChessArm(port)
+    say(f'  arm on {port}')
+    bus.say_setup_limits(arm)
+    folder = OUT / f'look-{stamp()}'
+    eye, view, waits = None, None, False
+    try:
+        q0 = check_start(arm)
+        eye = WristCamera(args.camera)
+        look = look_pose(measured, q0)
+        try:
+            plan = plan_start(arm, board, pieces, position, q0, look, look if args.wait == 'board' else None)
+            above = plan_above(arm, eye, board, pieces, position, args.square, look)
+        except PlanError as exc:
+            raise PlanError(f'{exc}.{fold_advice(arm, q0)}') from exc
+        say(f'  ok  the camera straight above the {what}, and back')
+        if plan['turned']:
+            pp.wait(TURNS_FIRST)
+        say(f'\n  Hand on the power switch. {under_way(q0, plan)}')
+        run_move(arm, dict(plan, steps=[], park=look), types.SimpleNamespace(step=False), {})
+        arm.move(above, label=f'over {args.square}, the camera straight above it')
+        try:
+            _, found, _ = near_look(arm, eye, board, args.square, folder, 'above')
+        except RuntimeError as exc:         # no picture: the arm does not stay over the piece for that
+            found = str(exc)
+        arm.move(look, label='back from over it', clip=False)
+        if plan['wait'] is None:
+            go_wait(arm, plan)
+        waits = True
+        if isinstance(found, str):
+            raise RuntimeError(f'the piece on {args.square} was not measured: {found}')
+        # The camera's place over the board by the corners, not by the joints: those had its tilt 3 deg wrong
+        # in two real pictures (2026-12-27), and the top of the king 2 mm off.
+        q = yaml.safe_load((folder / 'above-raw.yaml').read_text())['joints_rad']
+        camera = bf.by_corners_alone(found, args.square, eye.camera_in_base(q), eye.k, eye.d)
+        view = {'image': cv2.imread(str(folder / 'above-raw.png')), 'camera': camera, 'k': eye.k, 'd': eye.d,
+                'board': found['board'], 'folder': folder,
+                'from': {'camera_from': f'the arm, from straight above, the board from {found["how"]}',
+                         'corners_rms_mm': round(float(found['rms_mm']), 1)}}
+    except KeyboardInterrupt:
+        arm.hold()
+        say('\n  stopped')
+    except Exception as exc:  # noqa: BLE001
+        arm.hold()
+        say(f'\n  STOPPED: {exc}')
+    finally:
+        if eye is not None:
+            eye.close()
+        try:
+            if waits:
+                say(waits_where(plan))
+                arm.armed = False      # nothing more from this run; the servos keep holding
             else:
-                result['camera_from'] = 'the arm\'s joints (the corners were not all in view)'
-                say('  WARN  the board\'s corners were not all in view and too few showed for the board '
-                    f'({why}): the camera\'s place is from the arm\'s joints, and their error is in the answer')
-        # Draw the square and its centre where the piece's top should be.
-        into = np.linalg.inv(camera_in_base)
-        f, r = cb.parse_square(args.square)
-        outline = [board.point(f + a, r + b, top) for a, b in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))]
-        pts = np.array([into[:3, :3] @ p + into[:3, 3] for p in outline + [board.centre_of(args.square, top)]])
-        px, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), k, d)
-        px = px.reshape(-1, 2)
-        marked = image.copy()
-        cv2.polylines(marked, [px[:4].astype(np.int32)], True, (0, 255, 0), 1)
-        cv2.drawMarker(marked, tuple(int(v) for v in px[4]), (0, 255, 0), cv2.MARKER_CROSS, 14, 1)
-        cv2.imwrite(str(folder / 'marked.png'), marked)
-        result['picture'] = str((folder / 'marked.png').relative_to(ROOT))
-        clicked = click_point(marked, f'where is the top of the piece on {args.square}?')
-        if clicked is not None:
-            at = pixel_on_plane(clicked[0], clicked[1], k, d, camera_in_base,
-                                board.centre_of(args.square, top), board.up)
-            along_files, along_ranks = board.offset_mm(args.square, at)
-            result.update(clicked_px=list(clicked), offset_mm={'files': round(along_files, 1),
-                                                               'ranks': round(along_ranks, 1)},
-                          off_centre_mm=round(math.hypot(along_files, along_ranks), 1))
-            other = square_off_to(board, args.square, along_files, along_ranks)
-            if other:
-                say(f'\n  the click is on {other}, not on {args.square} '
-                    f'({math.hypot(along_files, along_ranks):.0f} mm from its centre)')
-                answer = pp.ask(f'Is that the piece the move put on {args.square}? y keeps it as where '
-                                'it landed; Enter or anything else does not (a piece put back, or another one)')
-                if answer.strip().lower() not in ('y', 'yes'):
-                    result['not_the_landing'] = f'the piece clicked is on {other}, not on {args.square}'
-    if 'offset_mm' not in result:
+                arm.release()
+        finally:
+            arm.link.close()
+    return view
+
+
+def click_typed(path, what, wide):
+    """
+    The click asked for at the input, no window: the chess app shows the picture on its page and types
+    the pixel clicked. (u, v) in that picture, or None. `wide`: how wide the piece's top is in it, px.
+    """
+    while True:
+        answer = pp.ask(f'Click the middle of the {what} in {plain_path(path)}, its top {wide:.0f} px wide: '
+                        'x y in its pixels, or Enter to skip:')
+        if answer in ('', 'q'):
+            return None
+        try:
+            u, v = (float(n) for n in answer.replace(',', ' ').split())
+        except ValueError:
+            u = v = math.nan
+        if 0 <= min(u, v) and max(u, v) <= 2 * CLICK_HALF * CLICK_SCALE:
+            return u, v
+        say('  that is not a pixel of the picture')
+
+
+def measure_click(args, view, sizes, name):
+    """
+    Where the piece's middle is clicked in the view, against its square's: for the trial's record. The
+    square's edges are drawn before the click, its middle only after: it would draw the click to it.
+    """
+    import board_find as bf  # noqa: PLC0415
+    import cv2  # noqa: PLC0415
+    board, folder, wide, what = view['board'], view['folder'], sizes['body_mm'] / 1000, f'{name} on {args.square}'
+    camera = (view['camera'], view['k'], view['d'])
+    f, r = cb.parse_square(args.square)
+    middle = board.centre_of(args.square, sizes['height_mm'] / 1000 - (0.0 if name in FLAT_TOPS else wide / 2))
+    px, _ = bf.to_pixels([board.point(f + a, r + b) for a, b in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))]
+                         + [middle, middle + board.file_axis * wide / 2], *camera)
+    shown = CloseUp(view['image'], px[4])
+    edges, at = shown.to(px[:4]), shown.to(px[4])
+    radius = float(np.linalg.norm(shown.to(px[5]) - at))
+    cv2.polylines(shown.image, [edges.round().astype(np.int32)], True, (0, 255, 0), 1, cv2.LINE_AA)
+    cv2.imwrite(str(folder / 'click.png'), shown.image)
+    if args.no_window:
+        clicked = click_typed(folder / 'click.png', what, 2 * radius)
+    else:
+        clicked = click_point(shown.image, f'where is the top of the {what}?')
+    if clicked is None:
+        return {}
+    marked = shown.image.copy()
+    cv2.drawMarker(marked, tuple(int(round(c)) for c in at), (0, 255, 0), cv2.MARKER_CROSS, 24, 1)
+    cv2.circle(marked, tuple(int(round(c)) for c in clicked), int(round(radius)), (255, 200, 0), 2, cv2.LINE_AA)
+    cv2.drawMarker(marked, tuple(int(round(c)) for c in clicked), (255, 200, 0), cv2.MARKER_CROSS, 12, 2)
+    cv2.imwrite(str(folder / 'marked.png'), marked)
+    u, v = shown.back(clicked)
+    files, ranks = board.offset_mm(args.square, pixel_on_plane(u, v, camera[1], camera[2], camera[0], middle, board.up))
+    out = {'picture': plain_path(folder / 'marked.png'), 'clicked_px': [round(float(u), 1), round(float(v), 1)],
+           'offset_mm': {'files': round(files, 1), 'ranks': round(ranks, 1)},
+           'off_centre_mm': round(math.hypot(files, ranks), 1)}
+    other = square_off_to(board, args.square, files, ranks)
+    if other:
+        say(f'\n  the click is on {other}, not on {args.square} ({math.hypot(files, ranks):.0f} mm from its centre)')
+        answer = pp.ask(f'Is that the piece the move put on {args.square}? y keeps it as where '
+                        'it landed; Enter or anything else does not (a piece put back, or another one)')
+        if answer.strip().lower() not in ('y', 'yes'):
+            out['not_the_landing'] = f'the piece clicked is on {other}, not on {args.square}'
+    return out
+
+
+def move_that_put(square, name):
+    """
+    (path, trial) of the move that put the `name` now on `square` there, or (None, None): the newest
+    finished one that did, unless a later one had no such piece there before it (another game's, or
+    the piece came there some other way).
+    """
+    for path in sorted(TRIALS.glob('chess-*.yaml'), reverse=True)[:LANDED_BACK]:
+        trial = yaml.safe_load(path.read_text()) or {}
+        if trial.get('outcome') == 'done' and any(s.get('to') == square and s.get('piece') == name
+                                                  for s in trial.get('steps') or []):
+            return path, trial
+        before = cb.parse_fen(trial['position_before']).get(square) if trial.get('position_before') else None
+        if before is None or cb.NAMES[before.lower()] != name:
+            break
+    return None, None
+
+
+def cmd_look(args):
+    """How far a piece the arm put down is from its square's middle: a picture of it, and a click on its middle."""
+    pieces = load_pieces(args.pieces)
+    board, record, board_path = load_board(args.board, pieces, plan=False)   # where it really is
+    position, source = read_position(args)
+    say(f'  board {board_path.name}; position ({source}): {cb.to_fen(position)}')
+    if args.piece:          # said to stand there, whatever the position has: the arm keeps clear of it too
+        position = {**position, args.square: next(k for k, named in cb.NAMES.items() if named == args.piece)}
+    if args.square not in position:
+        raise RuntimeError(f'which piece is on {args.square}? Give PIECE=pawn (or another)')
+    name = cb.NAMES[position[args.square].lower()]
+    sizes, what = pieces['pieces'][name], f'{name} on {args.square}'
+    args.camera = args.camera or str(record.get('camera', '1'))
+    result = {'square': args.square, 'piece_height_mm': sizes['height_mm']}
+    if args.by_hand:
+        view = look_by_hand(args, board, record, board_path)
+    else:
+        view = look_from_above(args, board, board_path, pieces, position, what)
+        if view is None:
+            return 1
+    if view is not None:
+        result.update(view['from'], **measure_click(args, view, sizes, name))
+    if 'offset_mm' not in result and not args.no_window:
         answer = pp.ask('No click. Measured by hand? Type how far it is off toward h and toward 8, '
                         'mm, as two numbers (e.g. 3 -2), or Enter to skip:')
         try:
@@ -4947,19 +5190,21 @@ def cmd_look(args):
                           measured_by='a ruler')
         except ValueError:
             pass
-    if 'offset_mm' in result:
-        o = result['offset_mm']
-        say(f'\n  the piece on {args.square} is {result["off_centre_mm"]:.1f} mm from the centre: '
-            f'{o["files"]:+.1f} toward h, {o["ranks"]:+.1f} toward 8')
-    last = sorted(TRIALS.glob('chess-*.yaml'))
-    if last:
-        trial = yaml.safe_load(last[-1].read_text())
-        if trial.get('outcome') == 'done' and result.get('not_the_landing'):
-            say(f'  not added to {last[-1].relative_to(ROOT)}: {result["not_the_landing"]}')
-        elif trial.get('outcome') == 'done':
-            trial.setdefault('landed', []).append(result)
-            last[-1].write_text(yaml.safe_dump(trial, sort_keys=False))
-            say(f'  added to {last[-1].relative_to(ROOT)}')
+    if 'offset_mm' not in result:
+        say('\n  not measured: no click')
+        return 0
+    o = result['offset_mm']
+    say(f'\n  the {what} is {result["off_centre_mm"]:.1f} mm from the centre: '
+        f'{o["files"]:+.1f} toward h, {o["ranks"]:+.1f} toward 8')
+    path, trial = move_that_put(args.square, name)
+    if trial is None:
+        say(f'  not kept: no finished move of the arm put the {what}')
+    elif result.get('not_the_landing'):
+        say(f'  not added to {plain_path(path)}: {result["not_the_landing"]}')
+    else:
+        trial.setdefault('landed', []).append(result)
+        path.write_text(yaml.safe_dump(trial, sort_keys=False))
+        say(f'  added to {plain_path(path)}')
     return 0
 
 
@@ -5032,6 +5277,14 @@ def main(argv=None):
             s.add_argument('square')
             s.add_argument('--piece', choices=list(cb.NAMES.values()))
             s.add_argument('--fen')
+            s.add_argument('--by-hand', action='store_true',
+                           help='the arm stays limp: you hold it so that its camera sees the piece from above '
+                                '(default: the arm goes there by itself, and back to where it waits)')
+            s.add_argument('--no-window', action='store_true',
+                           help='no window to click in: the click is asked for as its pixel (the chess app shows '
+                                'the picture on its page)')
+            s.add_argument('--wait', choices=('board', 'upright'), default='board',
+                           help='where the arm then holds itself: over the board (default), or folded upright')
     args = p.parse_args(argv)
     if args.command == 'board' and args.fen:
         try:

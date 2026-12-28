@@ -14,8 +14,10 @@ real lens model, wherever the fake arm's joints put the camera).
 DIR is a pretend datasets/ folder (calibration/, trials/, chess/) inside
 the repository, with world.yaml: where the board truly stands, and where
 the fake arm was left by the last run (its joints and torque), so one
-run starts where the last ended. The hand-held steps (board, look) find
-the arm held over the board, as a hand would hold it.
+run starts where the last ended. The hand-held step (board) finds the
+arm held over the board, as a hand would hold it; measuring a landing
+(look) finds the pieces of its --fen drawn there, each a little off its
+square's middle (Standing).
 """
 
 import argparse
@@ -65,6 +67,19 @@ class Cleanups:
                 fn(*args)
             except Exception:  # noqa: BLE001, S110
                 pass
+
+
+class Standing:
+    """Where the pieces of a position stand on the drawn board: all OFF mm from their squares' middles."""
+    OFF = {'files': 2.0, 'ranks': -1.5}
+
+    def __init__(self, board, pieces, position):
+        off = (board.file_axis * self.OFF['files'] + board.rank_axis * self.OFF['ranks']) / 1000
+        self.men = [(board.centre_of(square) + off, pieces['pieces'][cb.NAMES[letter.lower()]],
+                     tc.Pawns.COLOUR[letter.islower()]) for square, letter in position.items()]
+
+    def seen(self):
+        return self.men
 
 
 class PipedRig(tc.FakeRig):
@@ -125,15 +140,16 @@ def run(world, argv, pace=0.0):
     held = rig.arm.jaws.angle_for(pawn['grip_width_mm'] / 1000, cm.grip_offset(pawn, True)[2])
     fa.STOPS[6] = (int(round(sb.count_of(rig.arm.cal['gripper'], held))), None)   # a piece between the jaws
 
+    standing = Standing(truth, pieces, cb.parse_fen(argv[argv.index('--fen') + 1])) if argv[:1] == ['look'] else None
+
     def camera(*_args, **_kwargs):
-        return tc.FakeCamera(rig, truth)
+        return tc.FakeCamera(rig, truth, pawns=standing)
     cm.open_look_camera = camera
     camera_host.open_camera = camera
     sb.find_port = lambda: PORT
     for name in ('imshow', 'destroyAllWindows', 'destroyWindow', 'namedWindow', 'setMouseCallback'):
         setattr(cv2, name, lambda *a, **k: None)
     cv2.waitKey = lambda *a, **k: -1
-    cm.click_point = lambda image, title: None       # no window to click in: the ruler question comes
     if pace > 0:
         move = cm.ChessArm.move
 
@@ -142,7 +158,7 @@ def run(world, argv, pace=0.0):
             return move(self, *a, **k)
         cm.ChessArm.move = paced
     command = argv[0] if argv else ''
-    if command in ('board', 'look'):
+    if command == 'board':
         torque_on = any(s.table[fa.REG_TORQUE] for s in rig.fake.servos.values())
         if not torque_on:
             # The hand holds the limp arm up over the board, the camera looking down at it.
@@ -154,7 +170,7 @@ def run(world, argv, pace=0.0):
         else:
             code = cm.main(argv)
     finally:
-        if command in ('board', 'look') and not any(s.table[fa.REG_TORQUE] for s in rig.fake.servos.values()):
+        if command == 'board' and not any(s.table[fa.REG_TORQUE] for s in rig.fake.servos.values()):
             # The hand folds the limp arm back down to its rest, turned aside, as after a real one.
             for sid, count in tc.REST_COUNTS.items():
                 rig.fake.servos[sid].pos = float(count)
