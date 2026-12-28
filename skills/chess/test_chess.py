@@ -709,11 +709,49 @@ class Foot(unittest.TestCase):
         with self.assertRaisesRegex(bf.NotFound, 'mm from the middle of e7|nothing on e7'):
             self.foot(image, camera, 'e7')
 
+    def test_a_foot_that_looks_nearly_as_much_like_one_a_few_mm_aside_is_there_but_not_surely_where(self):
+        # 2026-12-28 01:06, e3: 1.70 where its groove was taken for its edge, and 1.53 3 mm from there.
+        camera, image = self.over('e7', 0.0, 0.0)
+        at = np.array([0.002, -0.001])
+
+        def seen(across, along):
+            def score(_feet, tries):
+                off = np.abs(tries[:, :2] - at) * 1000
+                return 1.7 - across * off[:, 0] - along * off[:, 1]
+            with mock.patch.object(bf._Feet, 'score', score):
+                return self.foot(image, camera, 'e7')
+        found = seen(0.12, 0.12)
+        there = (at @ self.truth.file_axis[:2] * 1000, at @ self.truth.rank_axis[:2] * 1000)
+        np.testing.assert_allclose(found['off_mm'], there, atol=0.3)
+        self.assertAlmostEqual(found['score'] - found['next'], 0.36, delta=0.03)
+        for across, along in ((0.05, 0.05), (0.3, 0.05), (0.05, 0.3)):     # every way, or one way only
+            with self.assertRaisesRegex(bf.Unsure, 'does not stand out on e7: 3 mm aside or more'):
+                seen(across, along)
+
+    def test_a_foot_that_hardly_shows_or_too_far_off_is_there_but_not_gone_by_and_with_less_nothing_is(self):
+        # From over it the real king scored 1.66 at the least, an empty square 1.34 at the most (12-23 to 12-28).
+        camera, image = self.over('e7', 0.0, 0.0)
+
+        def seen(top, at=0.0):
+            with mock.patch.object(bf._Feet, 'score',
+                                   lambda _f, tries: top - 200 * np.hypot(tries[:, 0] - at, tries[:, 1])):
+                return self.foot(image, camera, 'e7')
+        self.assertEqual(seen(1.55)['off_mm'], [0.0, 0.0])
+        self.assertAlmostEqual(math.hypot(*seen(1.55, 0.007)['off_mm']), 7.0, delta=0.1)
+        with self.assertRaisesRegex(bf.TooFar, 'it looks to stand 9 mm from the middle of e7'):
+            seen(1.55, 0.009)
+        with self.assertRaisesRegex(bf.Unsure, r'its foot hardly shows on e7 \(1.45, 1.5 wanted\)'):
+            seen(1.45)
+        with self.assertRaisesRegex(bf.NotFound, 'nothing on e7 looks enough like its foot') as nothing:
+            seen(1.35)
+        self.assertNotIsInstance(nothing.exception, (bf.Unsure, bf.TooFar))
+
     def test_the_real_king_is_found_where_it_stood_and_not_where_it_did_not(self):
-        # By eye, in the same pictures. At 12:07 the position had it on f7, and it stood on another square.
+        # By eye, in the same pictures. At 12:07 the position had it on f7, and it stood on another square. On e3
+        # its foot hardly shows: said to be there, and not where (2.6 mm wrong, it closed the jaws beside it).
         stood = {'2026-12-27_120714': ('f7', None), '2026-12-27_191937': ('e7', (3.2, 1.2)),
                  '2026-12-27_204457': ('g6', (-4.8, 1.7)), '2026-12-27_204924': ('f5', (-0.4, 0.2)),
-                 '2026-12-27_210531': ('e4', (4.2, 0.5))}
+                 '2026-12-27_210531': ('e4', (4.2, 0.5)), '2026-12-28_010618': ('e3', 'unsure')}
         looks = {at: cm.OUT / f'look-move-{at}/0-pick-{square}-0-raw.png' for at, (square, _) in stood.items()}
         looks = {at: path for at, path in looks.items() if path.exists()}
         if len(looks) < 3:
@@ -735,6 +773,9 @@ class Foot(unittest.TestCase):
                                near.clear_of_fingers(q['gripper']))
             if off is None:
                 self.assertIn('nothing on f7 looks enough like its foot', got['not_found'])
+                self.assertNotIn('unsure', got)
+            elif off == 'unsure':
+                self.assertTrue(got.get('unsure'), (at, got))
             else:
                 self.assertLess(math.dist(got['off_mm'], off), 1.5, (at, got))
 
@@ -3388,6 +3429,87 @@ class OntoTheKing(OnTheBoard):
         want = -self.error[:2, 3] * 1000 + self.truth.file_axis[:2]
         np.testing.assert_allclose(pick['landed'] * 1000, want, atol=1.5)
 
+    def test_a_king_missed_is_looked_for_again_where_it_was_pushed_and_gripped(self):
+        # 2026-12-28 01:06, e3: the jaw closing beside it pushed it 4 mm, and closed on nothing where it had been.
+        self.king(1.0, -1.0)
+        self.pawns.refuse = 1
+        trial = self.move('e7e6', self.FEN)
+        self.assertEqual(trial['outcome'], 'done')
+        step = trial['steps'][0]
+        (again,), before = step['again'], step['near_pick']['tries'][0]
+        (look,) = again['near_pick']['tries']
+        self.assertGreater(math.dist(look['stands']['off_mm'], before['stands']['off_mm']), 4.0, 'it was pushed 5 mm')
+        self.assertGreater(look['moved_mm'], 4.0)
+        self.assertNotEqual(look['picture'], before['picture'], 'the first look keeps its own')
+        self.assertIn('jaw_hold', again)
+        self.assertEqual(len(self.pawns.closed), 2)
+        self.assertLess(max(abs(v) for v in self.pawns.closed[1]), 1.5, 'mm from midway between the open jaws')
+        # Of the arm it learns the arm's own error, as before, and none of the push.
+        (pick,) = [s for s in cm.aim_samples() if s['which'] == 'pick']
+        np.testing.assert_allclose(pick['pinch'] * 1000, -self.error[:2, 3] * 1000, atol=1.2)
+        self.assertWaiting()
+
+    def test_a_king_knocked_over_is_not_gone_after_and_the_arm_waits_over_the_board(self):
+        self.king(0.0, 0.0)
+        self.pawns.refuse, self.pawns.falls = 1, True
+        trial = self.move('e7e6', self.FEN, code=1)
+        self.assertIn('missed the king on e7', trial['outcome'])
+        self.assertIn('Did it fall over?', trial['outcome'])
+        self.assertEqual(len(self.pawns.closed), 1)
+        self.assertWaiting()
+
+    def seen_unsurely(self):
+        """The camera sees the king there, but not surely where: as on e3, 2026-12-28 01:06."""
+        patcher = mock.patch.object(cm, 'stands_at', lambda *_a, **_kw: {'not_found': 'as on e3', 'unsure': True})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_king_not_seen_surely_is_gone_down_to_on_the_middle_and_missed_as_the_board_says_down_there(self):
+        self.king(0.0, 0.0)
+        self.seen_unsurely()
+        arm, top = self.rig.arm, self.measured.centre[2]
+
+        def error(q):
+            """Off by 4.5 mm along the fingers, only low over the board: what the look from above does not see."""
+            e = np.eye(4)
+            low = float(np.clip((0.075 - (arm.tool_at(q)[2] - top)) / 0.02, 0.0, 1.0))
+            way = arm.pose(q)[:3, 1] * (1, 1, 0)
+            e[:3, 3] = 0.0045 * low * way / np.linalg.norm(way)
+            return e
+        self.error, self.pawns.push = error, 0.0
+        trial = self.move('e7e6', self.FEN)
+        self.assertEqual(trial['outcome'], 'done', self.pawns.closed)
+        step = trial['steps'][0]
+        self.assertEqual(step['near_pick']['tries'][0]['stands'], {'not_found': 'as on e3', 'unsure': True})
+        self.assertNotIn('piece_mm', step['aim']['pick'])
+        first, second = self.pawns.closed
+        self.assertGreater(abs(first[0]), 3.6, 'missed')
+        self.assertLess(abs(second[0]), 2.0)
+        self.assertAlmostEqual(step['again'][0]['near_pick']['by_the_board_mm'], 4.5, delta=1.2)
+
+    def by_hand_down_there(self, *moves):
+        left = list(moves)
+        self.rig.answers.append(('[by hand:', lambda prompt: left.pop(0) if left and 'about to close' in prompt else ''))
+
+    def test_missed_where_a_hand_put_it_the_king_is_gone_to_where_it_is_seen_or_else_there_again(self):
+        self.king(0.0, 0.0)
+        self.pawns.refuse, self.pawns.push = 1, 0.0
+        self.by_hand_down_there('h 3')
+        self.assertEqual(self.move('e7e6', self.FEN, correct=True)['outcome'], 'done')
+        first, second = self.pawns.closed
+        self.assertGreater(max(abs(v) for v in first), 1.8)
+        self.assertLess(max(abs(v) for v in second), 1.2, 'seen: midway between the jaws')
+
+    def test_missed_where_a_hand_put_it_and_not_seen_surely_the_king_is_gone_down_to_there_again(self):
+        self.king(0.0, 0.0)
+        self.seen_unsurely()
+        self.pawns.refuse, self.pawns.push = 1, 0.0
+        self.by_hand_down_there('h 3')
+        self.assertEqual(self.move('e7e6', self.FEN, correct=True)['outcome'], 'done')
+        first, second = self.pawns.closed
+        self.assertGreater(max(abs(v) for v in first), 1.8)
+        np.testing.assert_allclose(second, first, atol=1.0)
+
     def test_a_king_there_is_no_way_down_round_is_told_in_the_question_and_not_gone_down_on_unasked(self):
         def blocked(_looks, _arm, _plan, _k, p, *_a, **_kw):
             return p, None, 'over e7 -> down: the gripper comes 1 mm from the pawn on d7'
@@ -3526,6 +3648,68 @@ class OverAPiece(unittest.TestCase):
                     _, _, near = self.look(self.plan('e7e6'), (-3.0, -1.0), (3.0, 1.0), asked=True)
                 self.assertEqual(near.short, short)
 
+    def again(self, plan, p, near, arm_off, stands):
+        """after_miss() from there, the camera over it having the board `arm_off` and the king `stands` as look() does."""
+        found = {'how': 'as the test says', 'rms_mm': 0.2,
+                 'stands': dict(stands) if isinstance(stands, dict) else {'off_mm': list(stands), 'score': 2.0}}
+        seen = cm.translated(self.board, self.off(*arm_off))
+        with mock.patch.object(cm, 'near_look', lambda *a, **k: (seen, dict(found), pathlib.Path('again.png'))):
+            return near.after_miss(self.arm, plan, 0, p, 1)
+
+    def test_missed_the_grip_goes_onto_the_king_where_it_stands_now_the_arm_off_as_seen_down_there(self):
+        # What the look down there saw the arm off by there, more than over it; what was learned before of that, and
+        # of where hands put the jaw right near there; and how much further than from above it goes for the arm.
+        learned = (1.0, 0.5), (0.5, 1.5)
+        for more, before, gone_by in (((2.0, -1.0), None, (2.0, -1.0)),
+                                      ((2.0, -1.0), learned, (2.5, 0.5)),
+                                      (None, None, (0.0, 0.0)),            # the board not seen down there
+                                      (None, learned, (1.0, 0.5)),
+                                      ((9.0, 0.0), None, (0.0, 0.0))):     # hardly to be believed
+            plan = self.plan('e7e6')
+            first = plan['steps'][0]
+            p, _, near = self.look(plan, (-2.0, 3.0), (3.0, 1.0))
+            aim = p['aim']['pick']
+            if more is not None:
+                aim['pinch'] = aim['hover'] + self.off(*more)
+            if before is not None:
+                aim['expect'], aim['down_expect'] = (self.off(*v) for v in before)
+            p, got = self.again(plan, p, near, (-2.0, 3.0), (-1.0, 2.0))
+            arm = np.array((-2.0, 3.0)) + gone_by
+            np.testing.assert_allclose(self.went(first, p), arm + (-1.0, 2.0), atol=0.4, err_msg=str(more))
+            # The jaw pushed the king, and not the pieces beside it.
+            np.testing.assert_allclose(p['board_pick'].centre - self.board.centre, self.off(*arm), atol=1e-4)
+            np.testing.assert_allclose(aim['piece'], self.off(-1.0, 2.0), atol=1e-9)
+            self.assertIs(plan['steps'][0], p)
+            self.assertIn('moved_mm', got['tries'][0])
+
+    def test_missed_and_not_seen_there_any_more_it_stops_but_not_for_a_king_it_never_saw(self):
+        gone = {'not_found': 'nothing on e7 looks enough like its foot (0.4, 1.5 wanted)'}
+        plan = self.plan('e7e6')
+        p, _, near = self.look(plan, (0.0, 0.0), (0.0, 0.0))
+        with self.assertRaisesRegex(cm.EmptyJaw, 'missed the king on e7: nothing in the jaw, and the camera does not '
+                                                 'see it standing there any more. Did it fall over'):
+            self.again(plan, p, near, (0.0, 0.0), gone)
+        plan = self.plan('e7e6')
+        p, _, near = self.look(plan, (0.0, 0.0), gone['not_found'])
+        self.assertIs(self.again(plan, p, near, (0.0, 0.0), gone)[0], p, 'down there again, as it was')
+
+    def test_missed_and_pushed_too_far_off_its_square_it_stops_and_says_that_it_did_not_fall(self):
+        far = {'not_found': 'it looks to stand 9 mm from the middle of e7', 'too_far': True}
+        for before in ((0.0, 0.0), 'nothing on e7 looks enough like its foot (0.9, 1.5 wanted)'):
+            plan = self.plan('e7e6')
+            p, _, near = self.look(plan, (0.0, 0.0), before)
+            with self.assertRaisesRegex(cm.EmptyJaw, 'missed the king on e7: nothing in the jaw, and it looks to stand '
+                                                     '9 mm from the middle of e7 now$'):
+                self.again(plan, p, near, (0.0, 0.0), far)
+
+    def test_missed_and_no_way_down_to_where_the_king_stands_now_it_is_not_gone_down_to(self):
+        plan = self.plan('e7e6')
+        p, _, near = self.look(plan, (0.0, 0.0), (0.0, 0.0))
+        with mock.patch.object(cm.NearLooks, 'moved', lambda _l, _a, _p, _k, p, *a, **k: (p, None, 'no way')):
+            with self.assertRaisesRegex(cm.EmptyJaw, 'the king on e7: it stands 6 mm from where they would close, '
+                                                     'and no way'):
+                self.again(plan, p, near, (0.0, 0.0), (6.0, 0.0))
+
     def test_two_pictures_that_put_it_apart_are_not_gone_by(self):
         feet = [{'off_mm': [1.0, 1.0], 'score': 2.0}, {'off_mm': [1.4, 1.2], 'score': 2.1}, {'off_mm': [4.0, 1.0]}]
         eye = types.SimpleNamespace(k=None, d=None)
@@ -3535,6 +3719,12 @@ class OverAPiece(unittest.TestCase):
                 return cm.stands_at(eye, [(None, None, None)] * len(which), 'e7', {}, None)
         self.assertEqual(seen(0, 1)['off_mm'], [1.2, 1.1])
         self.assertIn('3.0 mm apart', seen(0, 2)['not_found'])
+        self.assertTrue(seen(0, 2)['unsure'], 'it is there')
+        feet += [bf.Unsure('not surely where'), bf.TooFar('9 mm off'), bf.NotFound('nothing there')]
+        self.assertEqual(seen(0, 3), {'not_found': 'not surely where', 'unsure': True})
+        self.assertEqual(seen(4), {'not_found': '9 mm off', 'too_far': True})
+        self.assertEqual(seen(5), {'not_found': 'nothing there'})
+        self.assertEqual([cm.foot_there(seen(n)) for n in (0, 3, 4, 5)], [True, True, True, False])
 
     def test_over_a_tall_piece_the_jaw_is_seen_over_where_it_will_close(self):
         # Up there the arm is aside of its joints by another amount than down at the piece (12-27: up to 6 mm).
