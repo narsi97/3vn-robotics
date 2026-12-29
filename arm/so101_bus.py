@@ -19,9 +19,10 @@ that those four share:
 * motion: goals at RATE (25 a second), never faster than SPEED (0.5
   rad/s), from the last goals sent, watched on every other tick
 * the stops: a joint lagging its goal or stalled, two low supply
-  readings in a row, a hot servo or a new error flag hold the arm where
-  it is, torque on; a goal outside a servo's own EEPROM limits is refused
-  before anything moves (check_servo_limits)
+  readings in a row (on the way or just after a move), a hot servo or a
+  new error flag hold the arm where it is, torque on; a goal outside a
+  servo's own EEPROM limits is refused before anything moves
+  (check_servo_limits)
 * the range map: the stops the range test found narrow each joint's range
 * the session log every arm script writes, and the release prompt
 
@@ -801,6 +802,17 @@ class Bus:
                 raise RuntimeError(f'the jaw stopped {rise * 1000:.0f} mm above where it was sent: '
                                    'resting on something. Holding where it is.')
         try:
+            # The supply's own rule, as on the way: low twice in a row stops the arm, the last
+            # reading on the way counted. Seven of the eight stops for the supply up to
+            # 2026-12-28 were one reading here. A servo's trouble waits for nothing.
+            first, _ = watch.supply(states)
+            if watch.sagging == 1 and not self.servo_trouble(states):
+                time.sleep(2 / RATE)            # as far apart as the readings on the way
+                states = self.states()
+                again, sagging = watch.supply(states)
+                if not sagging:
+                    say(f'    supply {first:.1f} V just after the move, {again:.1f} V on reading it '
+                        'again: a short dip, going on')
             volts, hottest = self.health(states)
         except RuntimeError:
             self.hold(states)
