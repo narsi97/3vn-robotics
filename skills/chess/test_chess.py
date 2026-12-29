@@ -550,10 +550,10 @@ class CloseOver(unittest.TestCase):
         cls.truth = cb.orient(corner0_at(centre, 92.4), 'far', (0.04, 0.0))
         cls.was = cb.orient(corner0_at(centre, 90), 'far', (0.04, 0.0))      # as the look from high up has it turned
 
-    def over(self, square, pieces=()):
-        """(the camera over `square`, what it sees): the wood's grain, a piece on each of `pieces`."""
+    def over(self, square, pieces=(), up=0.115):
+        """(the camera `up` m over `square`, what it sees): the wood's grain, a piece on each of `pieces`."""
         at = self.truth.centre_of(square)
-        camera = look_at(at + (-0.035, 0.0, 0.115), at + (0.02, 0.0, 0.0))
+        camera = look_at(at + (-0.035, 0.0, up), at + (0.02, 0.0, 0.0))
         image = draw_board(camera, board_frame(self.truth), self.truth, light=190, dark=105, k=self.k, d=self.d)
         return camera, with_pieces(self.grained(image, camera), self.truth, camera, pieces, self.k, self.d)
 
@@ -619,6 +619,58 @@ class CloseOver(unittest.TestCase):
             with self.assertRaisesRegex(bf.NotFound, 'whole square|only 0 of'):
                 self.find(image, camera, 'g8', *(self.truth.square * axis)[:2])
 
+    #: What was past rank 1 as the king was let go on d3, 2026-12-28 11:08, grey levels: the frame, but for one on the
+    #: gripper's white finger (c), two on its black one (e, f) and one on the king (d); the board's contrast 54.
+    ON_THE_GRIPPER = (79, 90, 112, 57, 11, 53, 100, None)
+
+    def test_the_gripper_or_a_piece_over_the_board_s_edge_does_not_pass_for_squares_and_squares_are_told(self):
+        def past(measure, side, shades):
+            means = np.full((4, 8), np.nan)
+            means[side] = [np.nan if v is None else v for v in shades]
+            with mock.patch.object(bf, '_shades', lambda *a, **k: means.reshape(1, 32)):
+                return measure(None, self.truth, None, None, None)
+        # The frame, in real looks: by the middles of the shades these are squares, or nearly. The last two were past
+        # the h file: past the a file, where light and dark are the other way round, they may as well be.
+        for side, contrast, shades, middles in (
+                (0, 54, self.ON_THE_GRIPPER, 0.6),
+                (0, 54, (None, *self.ON_THE_GRIPPER[1:]), 0.8),             # the camera a little aside
+                (2, 52, (None, 73, 70, 92, 161, 131, 129, 64), 0.9),        # over e4, 12-27 20:49
+                (2, 40, (None, 38, 41, 13, 67, 69, 78, None), 0.7)):        # over g5, 12-23 20:23
+            self.assertAlmostEqual(past(bf.edge_contrast, side, shades) / contrast, middles, delta=0.05)
+            self.assertLess(past(bf.edge_apart, side, shades), 0, shades)
+        # Squares: the board named a square or two off in real looks, the gripper over one or two of them.
+        for side, contrast, shades in ((1, 46, (53, 116, 51, 90, 32, 55, None, None)),
+                                       (3, 44, (None, 31, 14, 88, 28, 115, 59, None)),
+                                       (3, 45, (None, None, 8, 146, 84, 134, 18, 90)),
+                                       (2, 47, (None, None, 81, 52, 84, 37, 92, 56))):
+            self.assertGreater(past(bf.edge_apart, side, shades), bf.CLOSE_EDGE_MAX * contrast, shades)
+        # The light falling off along them by more than they differ by, they are squares; the bare frame is not.
+        squares = np.array([150, 95] * 4) - 60.0 * np.arange(8)
+        self.assertAlmostEqual(past(bf.edge_apart, 0, squares), 55)
+        self.assertAlmostEqual(past(bf.edge_apart, 0, 90 - 60.0 * np.arange(8)), 0)
+        # Too few to tell, or hardly any of one shade.
+        self.assertTrue(math.isnan(past(bf.edge_apart, 0, (150, 95, 150, 95, None, None, None, None))))
+        self.assertTrue(math.isnan(past(bf.edge_apart, 0, (150, 95, 150, None, 150, None, 150, None))))
+
+    def test_with_the_gripper_over_the_edge_the_board_is_found(self):
+        camera, image = self.over('d3')
+        px, _ = bf.to_pixels([self.truth.point(f, -1) for f in range(7)], camera, self.k, self.d)
+        # The frame as light at the one end as at the other: 0.8 of the board's contrast by the middles of the shades.
+        for (u, v), shade in zip(px, (self.ON_THE_GRIPPER[6], *self.ON_THE_GRIPPER[1:7])):
+            self.assertTrue(0 <= u < 640 and 0 <= v < 480)
+            cv2.circle(image, (int(round(u)), int(round(v))), 30, (int(shade * 85 / 54),) * 3, -1)
+        self.assertLess(self.find(image, camera, 'd3', 0.003, -0.004)[1], 0.3)
+
+    def test_looked_for_where_only_the_edge_tells_it_is_a_square_or_two_off_it_is_refused(self):
+        # Along a diagonal, or two along a side, the squares' shades are the same.
+        camera, image = self.over('d4', up=0.16)
+        self.assertLess(self.find(image, camera, 'd4', 0.004, 0.003)[1], 0.3)
+        for files, ranks in ((1, 1), (-1, 1), (1, -1), (0, 2)):
+            aside = self.truth.square * (files * self.truth.file_axis + ranks * self.truth.rank_axis)
+            with self.assertRaisesRegex(bf.NotFound, 'the squares go on past where the board\'s edge should be',
+                                        msg=(files, ranks)):
+                self.find(image, camera, 'd4', *aside[:2])
+
     def test_with_four_corners_left_in_view_it_is_not_found_and_with_six_it_is(self):
         camera, image = self.over('e7')
         corners, _ = bf.to_pixels(bf.grid_points(self.truth), camera, self.k, self.d)
@@ -633,6 +685,24 @@ class CloseOver(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(bf.NotFound, 'only 4 of the board\'s corners'):
                     self.find(hidden, camera, 'e7', 0.004, 0.003)
+
+    def test_the_picture_kept_of_a_look_that_failed_is_the_one_the_board_was_not_found_in(self):
+        # 2026-12-28, d3: the first of two failed, and the second was kept, in which the board is found.
+        camera, image = self.over('e7')
+        blank = np.full_like(image, 128)
+        out = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_look_'))
+        self.addCleanup(shutil.rmtree, out, True)
+        for n, pictures in enumerate(((blank, image), (image, blank))):
+            shots = [(picture, {'gripper': at / 10}) for at, picture in enumerate(pictures)]
+            eye = types.SimpleNamespace(k=self.k, d=self.d, camera_in_base=lambda q: camera,
+                                        pictures=lambda arm, least, shots=shots: shots)
+            seen, why, path = cm.near_look(None, eye, cm.planning(self.near('e7')), 'e7', out, f'look{n}')
+            self.assertIsNone(seen)
+            self.assertIn('no board in the picture', why)
+            np.testing.assert_array_equal(cv2.imread(str(out / f'look{n}-raw.png')), blank)
+            np.testing.assert_array_equal(cv2.imread(str(path)), blank)
+            self.assertEqual(yaml.safe_load((out / f'look{n}-raw.yaml').read_text()),
+                             {'joints_rad': {'gripper': n / 10}, 'why_not': why})
 
     def test_the_five_real_looks_over_e7_of_2026_12_27_agree(self):
         # Then four of them had the square 4 to 7 mm off, and the two pictures of the fifth 3 mm apart.

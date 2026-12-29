@@ -83,7 +83,15 @@ MEET_AT = 0.08
 MEET_SEARCH_AT = 0.10    # the same, looking for the board: a little further out, so a step past it still shows
 MEET_TURN = math.radians(4)    # the turns tried: from how the look over the whole board saw it, 0.6 to 3.2 deg
 CLOSE_FIRST = 4          # corners enough the first time over, to look for the rest from
-CLOSE_EDGE_MAX = 0.7     # as EDGE_CONTRAST_MAX: with few squares of a side in view, up to 0.55 on the right board
+#: Past the board's edge only a few would-be squares are in view from so close, and the middles of their shades go
+#: with what hides two or three of them: there the darkest light one is held against the lightest dark one
+#: (edge_apart). 2026-12-28, the king held over d3: of the seven in view one lay on the gripper's white finger, two
+#: on its black one, one on the king. By the middles those were squares: the board was said to have moved, and the king
+#: was let go 5 mm off. In 274 saved looks (2026-12-21 to 12-28), the frame's shades taken either way round, the right
+#: board comes to 0.25 at most (0.89 by the middles, 0.7 the limit then); named a square or two off it is told from
+#: that 297 times, 209 by the middles.
+CLOSE_EDGE_MAX = 0.4     # of the board's contrast
+CLOSE_EDGE_SEEN = 5      # of a side's eight, two of each shade among them
 #: Further than the tracking looks (`wide`, from the look over the whole board): the shades
 #: tried coarsely first, each top apart then checked at the board's edge, then finely.
 WIDE_STEP = 0.003
@@ -367,6 +375,29 @@ def edge_contrast(grey, board, camera_in_base, k, d, offsets=None):
     means = _shades(grey, np.zeros((1, 3)), board, EDGE, EDGE_SAMPLE_AT, camera_in_base, k, d, offsets)[0]
     sides = [_contrast(means[None, s:s + 8], EDGE_DARK[s:s + 8])[0] for s in range(0, 32, 8)]
     return float(np.nanmax(sides)) if not np.all(np.isnan(sides)) else math.nan
+
+
+def edge_apart(grey, board, camera_in_base, k, d):
+    """
+    As edge_contrast, the camera close over one square: how far the darkest of a side's would-be light squares is over
+    the lightest of its dark ones, the most of the four sides (under 0: not apart; NaN where fewer than
+    CLOSE_EDGE_SEEN of every side are seen). Where squares go on they are apart all along a side; a finger of the
+    gripper or a piece over some of the frame does not set all the light ones over all the dark. The light's steady
+    fall along a side is taken out first, as those two apart have it (of one shade on any board): over a few squares
+    it is more than squares differ by. And each side is taken with its first and last, and without the one or the
+    other: of a board a square off along a diagonal one of those is past the end of the squares there are.
+    """
+    means = _shades(grey, np.zeros((1, 3)), board, EDGE, EDGE_SAMPLE_AT, camera_in_base, k, d)[0]
+    out = []
+    for shades, dark in zip(means.reshape(4, 8), EDGE_DARK.reshape(4, 8)):
+        for part in (slice(0, 8), slice(1, 8), slice(0, 7)):
+            side, black = shades[part], dark[part]
+            seen = ~np.isnan(side)
+            if seen.sum() < CLOSE_EDGE_SEEN or min((seen & black).sum(), (seen & ~black).sum()) < 2:
+                continue
+            level = side - np.nanmedian(side[2:] - side[:-2]) / 2 * np.arange(len(side))
+            out.append(float(np.nanmin(level[~black]) - np.nanmax(level[black])))
+    return max(out, default=math.nan)
 
 
 # ------------------------------------------------------------ 2. the corners
@@ -686,7 +717,7 @@ def find(image, board, camera_in_base, k, d, offsets=None, rms_max=FIT_RMS_MAX, 
                        f'{math.degrees(TURN_MAX):.0f} deg from where it was: measure it again '
                        '(make chess-board)')
     near = slid(board, dx, dy, turn)
-    _edge_there(grey, near, camera_in_base, k, d, contrast, offsets)
+    _edge_there(edge_contrast(grey, near, camera_in_base, k, d, offsets), EDGE_CONTRAST_MAX * contrast)
     found = corners_near(grey, near, camera_in_base, k, d, contrast, offsets, corners_min)
     _enough(found, corners_min, corners_min)
     fit = fit_grid(board, found, camera_in_base, k, d, offsets) if grid else None
@@ -722,7 +753,7 @@ def find_close(image, board, camera_in_base, k, d, rms_max, corners_min, slide_m
         _enough(found, least, corners_min)
         dx, dy, turn, residual, keep, _ = fit_corners(board, found, camera_in_base, k, d, corners_min=least)
     rms = _one_board(dx, dy, turn, residual, keep, corners_min, rms_max, slide_max)
-    _edge_there(grey, slid(board, dx, dy, turn), camera_in_base, k, d, contrast, most=CLOSE_EDGE_MAX)
+    _edge_there(edge_apart(grey, slid(board, dx, dy, turn), camera_in_base, k, d), CLOSE_EDGE_MAX * contrast)
     return _result(board, dx, dy, turn, rms, contrast, found, keep, camera_in_base, k, d,
                    f'{int(keep.sum())} corners the pieces left in view')
 
@@ -741,10 +772,9 @@ def _board_there(contrast, worst):
                        f'{contrast:.0f} grey levels (is it the wrist camera?)')
 
 
-def _edge_there(grey, board, camera_in_base, k, d, contrast, offsets=None, most=EDGE_CONTRAST_MAX):
-    """NotFound where squares go on past the board's edge."""
-    edge = edge_contrast(grey, board, camera_in_base, k, d, offsets)
-    if not math.isnan(edge) and edge > most * contrast:
+def _edge_there(edge, most):
+    """NotFound where squares go on past the board's edge: `edge` (edge_contrast, edge_apart) more than `most`."""
+    if not math.isnan(edge) and edge > most:
         raise NotFound('the squares go on past where the board\'s edge should be: it has moved by '
                        'whole squares. Measure it again (make chess-board)')
 
