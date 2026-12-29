@@ -326,6 +326,85 @@ class Motion(unittest.TestCase):
         low = [p for when, p in r.bus.packets if p[4] == sb.SYNC_READ and when >= r.bus.goals[9][0]]
         self.assertGreaterEqual(len(low), 2, 'it stopped on the first low reading')
 
+    def after_the_move(self, volts, also=None):
+        """
+        A move whose readings from the last goal on show these volts, one each (then 5.3 V):
+        (rig, the error that stopped it or None, how many readings came after the last goal).
+        `also(servos)` is done at the first of them.
+        """
+        r = rig(self)
+        r.arm.arm_on()
+        q = r.arm.positions()
+        target = q['elbow_flex'] - 0.5
+        serve, seen = r.bus._serve, []
+
+        def dip(sid, instr, params):
+            if instr == sb.SYNC_READ and r.arm.armed and r.arm.goal['elbow_flex'] == target:
+                if also and not seen:
+                    also(r.bus.servos)
+                low = volts[len(seen)] if len(seen) < len(volts) else 5.3
+                seen.append(low)
+                for s in r.bus.servos.values():
+                    s.volts = round(low * 10)
+            return serve(sid, instr, params)
+        r.bus._serve = dip
+        error = None
+        # An odd number of goals: the last one is not read on the way, so the first
+        # reading here is the one just after the move.
+        speed = 1.5 * 0.5 * sb.RATE / 38.5             # 39 goals
+        try:
+            r.arm.move({'elbow_flex': target}, speed=speed, clip=False)
+        except RuntimeError as exc:
+            error = str(exc)
+        return r, error, len(seen)
+
+    def test_one_low_reading_just_after_a_move_is_read_again(self):
+        r, error, readings = self.after_the_move([4.1])
+        self.assertIsNone(error)
+        self.assertEqual(readings, 2)
+        self.assertFalse(r.arm.holding)
+        self.assertIn('supply 4.1 V just after the move, 5.3 V on reading it again', r.text())
+        self.assertIn('supply down to 4.1 V', r.text(), 'the dip is not in the log')
+
+    def test_a_supply_still_low_just_after_a_move_holds_the_arm(self):
+        r, error, readings = self.after_the_move([4.1, 4.2])
+        self.assertIn('supply sagged to 4.2 V', error)
+        self.assertEqual(readings, 2, 'it waited for more than two')
+        self.assertTrue(r.arm.holding)
+
+    def test_low_at_the_end_of_the_way_and_just_after_is_two_in_a_row(self):
+        r = rig(self)
+        r.arm.arm_on()
+        states = r.arm.states()
+        real, reads = r.arm.states, []
+
+        def low(*args):
+            got = real(*args)
+            reads.append(None)
+            if r.arm.goal['elbow_flex'] == target:
+                for s in got.values():
+                    s['volts'] = 4.1
+            return got
+        target = r.arm.to_rad('elbow_flex', states['elbow_flex']['count']) - 0.4
+        r.arm.states = low
+        steps = 40                                     # even: the last goal is read on the way too
+        with self.assertRaises(RuntimeError) as ctx:
+            r.arm.move({'elbow_flex': target}, speed=1.5 * 0.4 * sb.RATE / (steps - 0.5), clip=False)
+        self.assertIn('supply sagged to 4.1 V', str(ctx.exception))
+        self.assertEqual(len(reads), steps // 2 + 1, 'read again after two low ones')
+        self.assertTrue(r.arm.holding)
+
+    def test_a_servo_s_trouble_just_after_a_move_is_not_read_again(self):
+        def hot(servos):
+            servos[4].temp = 65
+        r, error, readings = self.after_the_move([4.1], also=hot)
+        self.assertIsNotNone(error)
+        self.assertEqual(readings, 1)
+        self.assertTrue(r.arm.holding)
+        r, error, readings = self.after_the_move([5.3], also=hot)
+        self.assertIn('a servo is at 65 C', error)
+        self.assertEqual(readings, 1)
+
     def test_a_new_error_flag_holds_but_one_set_at_arming_does_not(self):
         r = rig(self)
         r.arm.arm_on()
