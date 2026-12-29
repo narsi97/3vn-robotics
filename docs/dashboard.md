@@ -67,9 +67,11 @@ with no effort reading, like every joint of the 3VN Arm 1, shows no load
 and is never judged; the check is missing, not passed.
 
 This matters because the trajectory controller can report `SUCCEEDED`
-for an arm that stopped against an obstacle: it sets no per-joint goal
-tolerance. Lesson *Alive is not the same as ready* shows exactly that,
-on the SO-101 in Gazebo.
+for an arm that stopped against an obstacle: the SO-101's accepts any
+joint within 0.15 rad of its goal, whatever stopped it there. Further
+away it reports `ABORTED`, which says that the arm is late, not which
+joint is pushing. Lesson *Alive is not the same as ready* shows both, on
+the SO-101 in Gazebo.
 
 ## Everything ages out
 

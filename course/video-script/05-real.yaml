@@ -403,16 +403,21 @@ lessons:
       |---|---|---|
       | the robot client | **rejects** before sending, naming the joint | a programmer's mistake, loudly |
       | the controller manager | **clamps** every command, below the seam | any caller, even one bypassing the client |
-      | the servo itself | **clamps** to angle limits stored in its own memory | the host crashing — **not set up yet** |
+      | the servo itself | **clamps** to angle limits stored in its own memory | the host crashing — written on the real arm by `arm/servo_limits.py` |
 
       They are not redundant. The client *tells you* — a mistake surfaces
       where the intent was expressed. The controller manager *prevents it*,
-      silently — and remember that **a clamped goal still reports
-      `SUCCEEDED`**, which is exactly why the loud layer is still wanted. The
-      servo's own limits are the only layer still standing when the computer
-      above it is not, and on this arm they are the one layer not yet in
-      place: an STS3215 keeps a minimum and maximum angle in its memory, and
-      this project's hardware interface does not write them yet.
+      silently — and remember that **a goal just past a limit still reports
+      `SUCCEEDED`**, because the controller accepts a joint within 0.15 rad
+      of its goal. Go further past and the goal is aborted, but only because
+      the arm is too far from its plan; the result names neither the joint
+      nor the limit. Only the robot's own log says that it clamped, and
+      whoever sent the goal does not see that log. That is exactly why the
+      loud layer is still wanted. The servo's own limits are the only layer
+      still standing when the computer above it is not. An STS3215 keeps a
+      minimum and maximum angle in its memory. On this arm
+      `arm/servo_limits.py` wrote them once, from the Mac; the hardware
+      interface reads them at start and never writes them.
 
       And none of them is a safety system. Software cannot stop a servo that
       has failed, a brownout, a stripped gear or a collision. The most
@@ -456,26 +461,46 @@ lessons:
             "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [3.14159, 0.0, 0.0, 0.0, 0.0], time_from_start: {sec: 2}}]}}"
           ros2 topic echo /joint_states --once
         expect: >-
-          `SUCCEEDED` — and `shoulder_pan` at 1.9199, its 110° limit, not 3.14.
+          `Aborted due to path tolerance violation`, status `ABORTED`, and
+          `shoulder_pan` at 1.9199, its 110° limit, not 3.14. The clamp
+          held. The result says only that the arm left its plan. The mock's
+          own terminal says more: `Command of at least one joint is out of
+          limits`, and the joint's name.
       - do: >-
-          Look for the third layer in the registers the hardware interface knows
-          about, and notice that it is not there.
+          Now a goal only just past the limit: 2.0 instead of 3.14159, which
+          is 0.08 rad too far.
+        run: |
+          ros2 action send_goal /arm_controller/follow_joint_trajectory \
+            control_msgs/action/FollowJointTrajectory \
+            "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [2.0, 0.0, 0.0, 0.0, 0.0], time_from_start: {sec: 2}}]}}"
+          ros2 topic echo /joint_states --once
+        expect: >-
+          `SUCCEEDED`, with `shoulder_pan` at 1.9199 again, not 2.0. The
+          clamp held here too, and only the mock's terminal says so.
+      - do: >-
+          Find the third layer among the registers the hardware interface
+          knows about.
         run: grep -n "constexpr uint8_t k" src/threevn_hardware/include/threevn_hardware/feetech_protocol.hpp
         expect: >-
-          The registers this project uses: id, torque, goal and present
-          position, speed, load, voltage and temperature. No angle limit. The
-          servo has one, in its own memory; nothing here writes it yet.
+          `kMinPositionLimit` and `kMaxPositionLimit`, among the id, torque,
+          goal, speed, load, voltage and temperature registers: the servo's
+          own angle limits, in its own memory. The hardware interface reads
+          them and never writes them.
     checkpoint: >-
-      You watched a goal be clamped and still report `SUCCEEDED`, and you
-      can say which layer catches which failure, and which one the SO-101
-      does not have yet.
+      You watched one clamped goal be aborted and another report
+      `SUCCEEDED`, and neither result mentioned a limit. You can say which
+      layer catches which failure, and which one is still there when the
+      host is not.
     pitfalls:
       - symptom: A limit test passes in Gazebo and fails on the mock.
         cause: The test is relying on the simulator's physical joint stop, not on any software.
         fix: Run limit tests on the mock, where nothing physical can stand in for enforcement.
-      - symptom: Every goal reports success, and the arm is not where it was told to be.
-        cause: A clamp below the seam changed the motion and reported success anyway.
+      - symptom: A goal reports success, and the arm is not where it was told to be.
+        cause: A clamp below the seam changed the motion by less than the controller's 0.15 rad tolerance, so it counts as arrived.
         fix: Validate above the seam as well, loudly, so a bad goal fails where it was written.
+      - symptom: A goal ends in `path tolerance violation`, and nothing was in the arm's way.
+        cause: The goal may lie past a joint's limit. The clamp stopped the joint there, and the plan went on.
+        fix: Look in the robot's own terminal for `Command of at least one joint is out of limits`, which names the joint. Or send the goal through the robot client, which refuses it and says why.
     concepts:
       - term: Defence in depth
         meaning: >-
@@ -492,13 +517,15 @@ lessons:
     quiz:
       - q: Which layer still enforces limits if the host computer crashes?
         a: >-
-          The servo's own angle limits, stored in its memory. On the SO-101 they
-          are not written yet, so today none of the three does.
+          The servo's own angle limits, stored in its memory. On this arm
+          they were written once, by `arm/servo_limits.py`. The other two
+          run on the host, and stop with it.
       - q: The controller manager already clamps everything. Why keep the client-side check?
         a: >-
-          The clamp is silent and the goal still reports `SUCCEEDED`. The
-          client rejects loudly, naming the joint, at the point the mistake
-          was made.
+          The clamp does not tell the sender. A goal just past a limit
+          still reports `SUCCEEDED`, and one far past it is aborted without
+          a word about the limit. The client rejects loudly, naming the
+          joint, at the point the mistake was made.
       - q: Why is none of these a safety system?
         a: >-
           All three are software, and depend on software running correctly, even
@@ -506,15 +533,16 @@ lessons:
           of them. Safety is the power switch and the hard stop.
     exercise:
       task: >-
-        Design the missing layer. Where in the stack should the servos' angle
-        limits be written: at every start-up, or once, at calibration? From
-        which numbers, given that the servo counts and the profile speaks
-        radians? And what test would prove they were written before the first
-        motion?
+        Review the third layer. The servos' angle limits were written once,
+        and the hardware interface only reads them. What would writing them
+        at every start-up gain, and what would it lose? Which numbers did
+        `arm/servo_limits.py` start from, given that the servo counts and the
+        profile speaks radians? And which tests show that a goal is kept
+        inside them, and that a joint outside them is not powered?
       hint: >-
-        The simulated bus already renumbers a servo when its id register is
-        written, as a real one does. Teaching it two more registers is how the
-        test would run with no arm attached.
+        The simulated bus keeps the two limit registers, as a real servo
+        does, so the tests run with no arm attached. Search
+        `src/threevn_hardware/test/` for `setPositionLimits`.
     read:
       - safety.md
       - so101.md
@@ -781,15 +809,16 @@ lessons:
           make shell
           ros2 action send_goal /arm_controller/follow_joint_trajectory \
             control_msgs/action/FollowJointTrajectory \
-            "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [0.0, 1.2, 0.8, 1.0, 0.0], time_from_start: {sec: 3}}]}}"
+            "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [0.0, -0.15, 0.8, 1.0, 0.0], time_from_start: {sec: 3}}]}}"
         expect: '`SUCCEEDED`. Remember that.'
       - do: Ask for readiness again, from the third terminal.
         run: curl -s -w "\n%{http_code}\n" http://127.0.0.1:8107/readyz
         expect: >-
-          `503`, with reasons: `shoulder_lift` and `elbow_flex` are
-          straining at about 100% of their limit. The arm stopped well
-          short of the goal, against the bench, and the controller
-          called the goal reached.
+          `503`, with reasons: `elbow_flex` is straining at about 100% of
+          its limit, and after a few seconds most answers name
+          `shoulder_lift` too. The arm stopped short of the goal, against
+          the bench. It was less than 0.15 rad short, which the controller
+          accepts, so the controller called the goal reached.
       - do: Send it back to its `ready` pose, and ask once more.
         run: |
           ros2 action send_goal /arm_controller/follow_joint_trajectory \
@@ -797,6 +826,19 @@ lessons:
             "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [0.0, -0.6, 0.8, 0.5, 0.0], time_from_start: {sec: 3}}]}}"
           curl -s -w "\n%{http_code}\n" http://127.0.0.1:8107/readyz
         expect: '`200` again. Nothing latches: readiness describes now.'
+      - do: >-
+          Now send it much further into the bench: the same goal, with
+          `shoulder_lift` at 1.2 instead of -0.15.
+        run: |
+          ros2 action send_goal /arm_controller/follow_joint_trajectory \
+            control_msgs/action/FollowJointTrajectory \
+            "{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [0.0, 1.2, 0.8, 1.0, 0.0], time_from_start: {sec: 3}}]}}"
+        expect: >-
+          `Aborted due to path tolerance violation`, status `ABORTED`. A
+          joint fell more than 0.25 rad behind the plan. The controller
+          does notice a miss this large, but not which joint is pushing, or
+          why. It gives up and holds the arm where it stopped. That can take
+          the load off, so `/readyz` may say either `503` or `200` now.
       - do: >-
           Finally, stop the simulator with Ctrl-C in its terminal, wait ten
           seconds, and ask again.
@@ -815,9 +857,9 @@ lessons:
     pitfalls:
       - symptom: A goal reports `SUCCEEDED` and the arm is not where it was sent.
         cause: >-
-          The trajectory controller here sets no per-joint goal
-          tolerance, so it checks that time ran out, not that the joints
-          arrived.
+          The controller accepts any joint that ends within 0.15 rad of
+          its goal (`goal` in `so101_controllers.yaml`), whatever stopped
+          it there.
         fix: >-
           Watch `/readyz`, which judges what the servos report, and
           compare the final joint state with the goal yourself.
@@ -852,9 +894,9 @@ lessons:
     quiz:
       - q: The goal said `SUCCEEDED` and `/readyz` said 503. Which one was right, and why could the other be wrong?
         a: >-
-          `/readyz`. The controller only checked that the trajectory's
-          time ran out; the servos reported that two joints were pushing
-          at their limit against something.
+          `/readyz`. The controller only checked that every joint ended
+          within 0.15 rad of its goal; the servos reported that two joints
+          were pushing at their limit against something.
       - q: Why is the gripper exempt from the strain check?
         a: >-
           A gripper closed on an object pushes at its limit by design.
