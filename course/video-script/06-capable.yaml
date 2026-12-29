@@ -333,24 +333,24 @@ lessons:
       - do: In a second terminal, the follower, driven through its real hardware interface over that bus.
         run: make robot BUS=fake
         expect: Three controllers active, as in the protocol lesson.
-      - do: In a third, the leader's bus, on its own port, with a hand on `shoulder_pan` swinging it 600 counts each way every 4 seconds.
-        run: make fake-bus BUS_PORT=6561 HAND=1:600:4
-        expect: '`a hand moves servo 1, 600 counts each way every 4.0 s`, then the six servos on 6561.'
+      - do: In a third, the leader's bus, on its own port, with a hand on `shoulder_pan` swinging it 200 counts each way every 6 seconds. That is at most 18 degrees a second. The follower is capped at about 29 (`max_velocity` in its profile, 0.5 rad/s), so it cannot follow a hand that moves faster than that.
+        run: make fake-bus BUS_PORT=6561 HAND=1:200:6
+        expect: '`a hand moves servo 1, 200 counts each way every 6.0 s`, then the six servos on 6561.'
       - do: In a fourth, the leader reader. Watch the follower in RViz with `make watch` if you like.
         run: make leader
-        expect: '`reading the leader at 127.0.0.1:6561, 30 Hz, servos [1, 2, 3, 4, 5, 6]`.'
+        expect: '`reading the leader at 127.0.0.1:6561, 30 Hz, servos [1, 2, 3, 4, 5, 6]`. For a second or two the follower''s terminal repeats `Holding position due to state tolerance violation`: its wrist roll starts 83 degrees from the leader''s, and catches up at the capped speed.'
       - do: In a fifth, measure how far behind the leader the follower runs.
         run: make leader-lag
-        expect: '`the leader swung 105 deg`, `follower behind the leader by 90 ms` (120 ms on a second run), with under 3 degrees of error left at that delay against about 6 to 8 if it were not behind; then `ok`. That is the software chain on fake buses.'
-      - do: 'Now push the leader past where the follower may go: stop the leader''s bus and the reader, start the bus again with `HAND=1:1500:4`, then `make leader`.'
-        run: make fake-bus BUS_PORT=6561 HAND=1:1500:4
-        expect: 'The reader warns `shoulder_pan: the leader is at +2.19 rad, past the follower''s limit; sending +1.92`. The follower''s limit decides. `make leader-lag` now fails, honestly: the follower is no longer copying the leader, by design.'
+        expect: '`the leader swung 35 deg`, `follower behind the leader by 80 ms` (75 ms on a second run), with about 0.1 degrees of error left at that delay against 1 if it were not behind; then `ok`. That is the software chain on fake buses.'
+      - do: 'Now push the leader past where the follower may go, still slowly enough to follow: stop the leader''s bus and the reader, start the bus again with `HAND=1:1500:40`, then `make leader`.'
+        run: make fake-bus BUS_PORT=6561 HAND=1:1500:40
+        expect: 'Within 15 seconds the reader warns on one side or the other, for example `shoulder_pan: the leader is at +2.22 rad, past the follower''s limit; sending +1.92`. The follower''s limit decides, and its driver stops it sooner still, at 1.37 rad, clear of the table clamp. `make leader-lag` now fails, honestly: the follower is no longer copying the leader, by design.'
       - do: Run the reader's tests, which need no bus.
         run: "make shell\ncd /ws/src/threevn_control\npython3 -m pytest test/test_feetech.py -q\n"
         expect: '`11 passed`: packets worked out by hand, a corrupted reply refused, the calibration applied, and no way in the module to write to a servo.'
     checkpoint: >-
       With two fake buses, `make leader` drives the follower and
-      `make leader-lag` reports the follower copying the leader about a
+      `make leader-lag` reports the follower copying the leader less than a
       tenth of a second behind; a leader pushed past a limit is clipped,
       with a warning. The lag between two physical arms is still to be
       measured.
@@ -363,14 +363,14 @@ lessons:
         fix: Correct the profile's `leader:` block, never the code; on a real pair, measure it in the calibration session.
       - symptom: '`make leader-lag` says the leader hardly moved.'
         cause: No hand on the leader's bus, and the reader never moves a servo itself.
-        fix: '`HAND=1:600:4` on the leader''s `make fake-bus`, or a real hand on a real leader.'
+        fix: '`HAND=1:200:6` on the leader''s `make fake-bus`, or a real hand on a real leader.'
     quiz:
       - q: Why can the leader reader not enable torque on the leader's servos?
         a: A leader is limp so a hand can move it. A reader that could lock its servos could lock a student's hand in place, so the module that talks to the leader's bus has no write instruction at all.
-      - q: What does the 90 to 120 ms measured here leave out?
+      - q: What do the 75 to 80 ms measured here leave out?
         a: Everything physical. Two fake buses measure a bus read, the node, the controller, the driver, a bus write and a simulated servo. Real servos, gears and USB adapters add their own, which waits on the physical pair.
       - q: The leader is pushed past the follower's limit. Who wins, and why does the lag check then fail?
-        a: The follower's limit, read from its description. The follower stops at the limit while the leader goes on, so it is no longer copying, and a check that compares the two says so.
+        a: The follower's. The reader clips to the limit in its description, and its driver stops it before that, short of the table clamp. The follower stays there while the leader goes on, so it is no longer copying, and a check that compares the two says so.
     exercise:
       task: Find the reader's rate in the profile, halve it, and measure the lag again. Explain the change from what one tick of the reader costs.
       hint: '`rate_hz` in the `leader:` block; a target is sent once per tick, and the trajectory it sends ends two ticks ahead.'

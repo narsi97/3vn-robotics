@@ -120,9 +120,25 @@ def test_joint_states_publishes_every_actuated_joint(robot):
 
 # -- limit enforcement, the Phase 2 finding, now closed ----------------
 
+def _joints_to_clamp():
+    """
+    Return the joints that between them meet every clamp below the seam.
+
+    The arm's first joint. On the SO-101's servo bus the driver stops
+    that one, short of the table clamp and well inside its <limit>, which
+    would hide whether ros2_control still clamps: so the first joint the
+    driver leaves to ros2_control is tried too. On every other target
+    the two are the same joint.
+    """
+    left_to_ros2_control = [
+        joint for joint in ARM_JOINTS
+        if ROBOT['goal_limits'][joint] == ROBOT['limits'][joint]]
+    return list(dict.fromkeys(ARM_JOINTS[:1] + left_to_ros2_control[:1]))
+
+
 def test_out_of_limit_command_is_clamped_below_the_seam(robot):
     """
-    ros2_control clamps a command that exceeds a joint limit.
+    A command past where a joint may go ends there, and not past it.
 
     THIS IS THE PHASE 2 FINDING, CLOSED. Measured then: commanding
     shoulder_pan_joint to 180 degrees against a 90 degree limit drove it
@@ -133,39 +149,41 @@ def test_out_of_limit_command_is_clamped_below_the_seam(robot):
     `enforce_command_limits: true` on controller_manager makes
     ResourceManager clamp instead - BELOW the hardware seam, so it holds
     for mock, Gazebo and the ESP32 alike rather than depending on the
-    backend.
+    backend. A driver may keep a joint tighter than its <limit>, and
+    then that clamp is the one a command meets.
 
     Deliberately sent straight to the action, bypassing RobotClient: the
     client's own validation is a separate layer and would mask whether
     this one works.
 
-    The joint is the robot's first, and the limit is its own: a quarter
-    turn past wherever this arm's pan stops.
+    The limit is the robot's own, where a goal ends on this target: each
+    joint is sent a quarter turn past it.
     """
-    joint = ARM_JOINTS[0]
-    limit = ROBOT['limits'][joint][1]
-    zeros = [0.0] * len(ARM_JOINTS)
-
-    send_arm_goal(zeros)
+    send_arm_goal([0.0] * len(ARM_JOINTS))
     time.sleep(1.0)
 
-    code, out = send_arm_goal([limit + math.pi / 2] + zeros[1:])
-    assert code == 0, out
-    time.sleep(1.5)
+    for joint in _joints_to_clamp():
+        limit = ROBOT['goal_limits'][joint][1]
+        clamp = ('enforce_command_limits' if limit == ROBOT['limits'][joint][1]
+                 else "the driver's max_rad")
+        code, out = send_arm_goal(
+            [limit + math.pi / 2 if j == joint else 0.0 for j in ARM_JOINTS])
+        assert code == 0, out
+        time.sleep(1.5)
 
-    actual = joint_positions()[joint]
-    assert actual <= limit + 0.01, (
-        f'{joint} reached {actual:.5f} rad '
-        f'({math.degrees(actual):.1f} deg) against a limit of {limit:.5f} rad '
-        '- enforce_command_limits is not working'
-    )
-    # And it got THERE, not nowhere. Without this, a controller that
-    # dropped the goal outright would pass a test about clamping.
-    assert actual >= limit - 0.05, (
-        f'{joint} stopped at {actual:.5f} rad, well short of its '
-        f'{limit:.5f} rad limit - the command was not clamped to the '
-        'limit, it was dropped'
-    )
+        actual = joint_positions()[joint]
+        assert actual <= limit + 0.01, (
+            f'{joint} reached {actual:.5f} rad '
+            f'({math.degrees(actual):.1f} deg) against a limit of '
+            f'{limit:.5f} rad - {clamp} is not working'
+        )
+        # And it got THERE, not nowhere. Without this, a controller that
+        # dropped the goal outright would pass a test about clamping.
+        assert actual >= limit - 0.05, (
+            f'{joint} stopped at {actual:.5f} rad, well short of its '
+            f'{limit:.5f} rad limit - the command was not clamped to the '
+            'limit, it was dropped'
+        )
 
 
 def test_in_limit_command_is_not_clamped(robot):

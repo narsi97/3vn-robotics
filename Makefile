@@ -514,8 +514,9 @@ HW_LAUNCH := $(if $(TRANSPORT),transport:=$(TRANSPORT),) $(if $(ENDPOINT),endpoi
 #
 # HAND puts a hand on limp servos, which is a leader arm being moved:
 # ID:AMPLITUDE_COUNTS:PERIOD_S, comma separated. The leader's bus is a
-# second fake bus on its own port:
-#   make fake-bus BUS_PORT=6561 HAND=1:600:4
+# second fake bus on its own port. The follower is capped at about 29
+# degrees a second (the profile's max_velocity), and this hand reaches 18:
+#   make fake-bus BUS_PORT=6561 HAND=1:200:6
 # A new arm's servos all leave the factory as id 1, and answer at once.
 # This numbers them 1 to 6, one plugged in at a time. It runs on the
 # host, not in the container: a Mac cannot hand a USB port to Docker.

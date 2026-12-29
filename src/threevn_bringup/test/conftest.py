@@ -37,6 +37,7 @@ protocol and the transport the physical arm will use, and only the far
 end of the socket is not a robot.
 """
 
+import math
 import os
 import signal
 import subprocess
@@ -67,12 +68,17 @@ FAKE_HARDWARE = {
     },
 }
 
-#: Its joints, limits, frames and named poses, from its description.
-#: Built at import, because pytest parametrizes at collection time. If
-#: the description cannot be built -- the SO-101's has to be fetched
-#: first -- collection fails here with the reason, which is the earliest
-#: and clearest place for it.
-ROBOT = robot_facts(PROFILE, target='mock')
+#: Its joints, limits, frames and named poses, from the description it
+#: runs on this target: the driver of a real arm may keep goals tighter,
+#: and slower, than the mock does. Built at import, because pytest
+#: parametrizes at collection time. If the description cannot be built --
+#: the SO-101's has to be fetched first -- collection fails here with the
+#: reason, which is the earliest and clearest place for it.
+ROBOT = robot_facts(PROFILE, target=TARGET)
+
+#: How much of the driver's speed cap a goal uses. At the whole of it, an
+#: arm that one late control cycle leaves behind never catches up.
+SPEED_SHARE = 0.8
 
 #: Frames every later phase depends on. The 3VN arm promises four; a
 #: foreign arm promises the tool frame its profile names.
@@ -205,8 +211,22 @@ def legal_targets(scale=1.0):
     return targets
 
 
-def send_arm_goal(positions, seconds=2):
-    """Send a one-point trajectory straight to the action, by CLI."""
+def send_arm_goal(positions):
+    """
+    Send a one-point trajectory straight to the action, by CLI.
+
+    In 2 s, or longer where the robot's driver caps how fast a goal moves
+    (`goal_speed`). A plan faster than the cap leaves the arm behind, and
+    the controller aborts it part way (`constraints` in the controllers
+    file): wherever the arm is then, it is not where the test sent it.
+    """
+    seconds = 2
+    if ROBOT['goal_speed']:
+        here = joint_positions()
+        farthest = max(abs(there - here[joint]) for joint, there
+                       in zip(ROBOT['arm_joints'], positions))
+        seconds = max(seconds, math.ceil(
+            farthest / (SPEED_SHARE * ROBOT['goal_speed'])))
     joints = ', '.join(ROBOT['arm_joints'])
     pos = ', '.join(str(p) for p in positions)
     goal = (f'{{trajectory: {{joint_names: [{joints}], '

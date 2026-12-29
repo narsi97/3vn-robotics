@@ -18,7 +18,7 @@ How far behind the leader does the follower run?
 
     make fake-bus                                  terminal 1: the follower's bus
     make robot BUS=fake                            terminal 2: the follower
-    make fake-bus BUS_PORT=6561 HAND=1:600:4       terminal 3: the leader's bus, moved
+    make fake-bus BUS_PORT=6561 HAND=1:200:6       terminal 3: the leader's bus, moved
     make leader                                    terminal 4: the reader
     make leader-lag                                terminal 5: this
 

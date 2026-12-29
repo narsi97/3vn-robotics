@@ -644,6 +644,38 @@ def test_a_measured_stop_narrows_the_hardwares_range_by_the_margin(tmp_path):
         assert all('min_rad' not in p for p in _joint_params(_root_of(profile, target)).values())
 
 
+def test_robot_facts_say_where_a_goal_ends_and_how_fast_it_goes(tmp_path):
+    """
+    The integration tests expect of a target what its driver does there.
+
+    Only the real arm's driver keeps clear of the clamp and caps the
+    speed. The test that sends a joint past its limit expected the mock's
+    answer from it, and failed from the day the cap came with nothing
+    wrong with the arm. `limits` stays the description's on both.
+    """
+    def mutate(cfg):
+        _real_setup(cfg)
+        cfg['hardware']['feetech']['max_velocity'] = 0.5
+    profile = _broken(tmp_path, mutate)
+    real = describing.robot_facts(profile, target='feetech')
+    mock = describing.robot_facts(profile, target='mock')
+    assert real['goal_limits']['j_a'] == (-0.7, 0.8)
+    assert real['goal_limits']['j_b'] == real['limits']['j_b']
+    assert mock['goal_limits'] == {j: mock['limits'][j] for j in ('j_a', 'j_b', 'j_jaw')}
+    assert real['limits']['j_a'] == mock['limits']['j_a']
+    assert (real['goal_speed'], mock['goal_speed']) == (0.5, None)
+
+
+def test_a_goal_to_our_own_gripper_ends_at_its_travel():
+    """The command range counts too: the finger's travel, inside its hard stops."""
+    facts = describing.robot_facts('threevn_arm_v1')
+    finger = facts['gripper_joint']
+    lower, upper = facts['limits'][finger]
+    closed, opened = facts['goal_limits'][finger]
+    assert (closed, opened) == (facts['gripper']['closed'], facts['gripper']['open'])
+    assert lower < closed < opened < upper
+
+
 def test_stops_that_leave_no_range_are_refused(tmp_path):
     """A margin wider than the gap between the stops is a profile error."""
     def mutate(cfg):

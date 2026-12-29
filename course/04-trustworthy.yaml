@@ -426,11 +426,11 @@ lessons:
       **Scope.** On the SO-101 this layer runs 14 tests and skips two,
       printing the reason for each skip. With `TARGET=feetech` it runs the
       same 14 through the real hardware interface, against a simulated
-      servo bus, in about a minute and a half.
+      servo bus, in two to three minutes: that driver caps the arm's speed.
 
-      **Not run automatically.** Neither `make test` nor CI runs this
-      layer; this was found while writing the lesson. On the project's
-      first robot, a redesign raised the arm's base by 15 mm. The
+      **Mostly run by hand.** `make test` does not run this layer. CI runs
+      it one way only: on the SO-101 with `TARGET=feetech`. On the
+      project's first robot, a redesign raised the arm's base by 15 mm. The
       hand-computed tool height in the fast suite was updated, but the copy
       in this layer was not, and it failed unnoticed for nearly two weeks,
       until the course's own verification ran `make test-ros`. A test layer
@@ -479,11 +479,13 @@ lessons:
     pitfalls:
       - symptom: A test in this layer fails on code nobody touched for weeks.
         cause: >-
-          The layer only runs when someone types `make test-ros`, so a change
-          elsewhere can break it silently.
+          Outside CI's one run, on the SO-101's servo driver, the layer only
+          runs when someone types `make test-ros`, so a change elsewhere can
+          break it silently.
         fix: >-
           Run it before every merge that touches the robot description or
-          the controllers, or add it to CI, which is this lesson's exercise.
+          the controllers, or add the rest to CI, which is this lesson's
+          exercise.
       - symptom: The integration tests are flaky only on a busy machine.
         cause: Controller activation has a wall-clock window, and a loaded machine misses it.
         fix: Run it alone. If it is still flaky, look for a wait that should be a poll.
@@ -509,14 +511,16 @@ lessons:
           no hard stops, so only the software can make the test pass.
     exercise:
       task: >-
-        Put this layer in CI. Add a job to your copy of the workflows that
-        builds the `ci` image, starts the mock robot and runs
-        `pytest -m ros` in `src/threevn_bringup`. Then confirm that it
-        detects a fault: break the hand-computed tool height in
+        Put the rest of this layer in CI: the project's first robot, on mock
+        hardware. Add a job to your copy of the workflows that builds the
+        `ci` image and runs `pytest -m ros` in `src/threevn_bringup` with
+        `THREEVN_PROFILE=threevn_arm_v1`. Then confirm that it detects a
+        fault: break the hand-computed tool height in
         `test_tf_matches_kinematics.py` on a branch and watch the job go red.
       hint: >-
-        `simulation-tests.yml` already runs a slow layer in CI; read how it
-        starts a robot and waits for it before copying the shape.
+        The last step of `simulation-tests.yml` runs this layer on the
+        SO-101. Read what it mounts and which variables it sets before
+        copying the shape; the first robot needs nothing fetched.
     read:
       - safety.md
       - architecture.md

@@ -843,6 +843,35 @@ def parse_semantics(urdf_xml):
     }
 
 
+def _params(block):
+    """Return {name: text} of the <param>s directly in a block, if there is one."""
+    return {} if block is None else {
+        p.get('name'): p.text for p in block.findall('param')}
+
+
+def _goal_limits(root, limits):
+    """
+    Return {joint: (lower, upper)}, where a goal to each commanded joint is kept.
+
+    Three things clamp a goal, and the tightest one decides: the joint's
+    <limit> and its command interface's range, which ros2_control holds
+    it to, and the range the target's driver was given (min_rad, max_rad:
+    on the real SO-101, short of a table clamp the description does not
+    have). A wheel turns without end and is left out.
+    """
+    out = {}
+    for joint in root.findall('ros2_control/joint'):
+        if joint.get('name') not in limits:
+            continue
+        lower, upper = limits[joint.get('name')]
+        command = _params(joint.find("command_interface[@name='position']"))
+        driver = _params(joint)
+        out[joint.get('name')] = (
+            max(lower, float(command.get('min', lower)), float(driver.get('min_rad', lower))),
+            min(upper, float(command.get('max', upper)), float(driver.get('max_rad', upper))))
+    return out
+
+
 def robot_facts(profile, target='mock', controllers=''):
     """
     Return what an integration test needs to know about a robot.
@@ -851,6 +880,10 @@ def robot_facts(profile, target='mock', controllers=''):
     drive a running robot, and what that robot is running is the
     description. A test that took joint names from the YAML would be
     comparing the profile with itself.
+
+    `limits` is how far each joint turns. `goal_limits` is where a goal
+    to it ends on this `target`, and `goal_speed` the fastest its driver
+    moves one, in rad/s, or None where the driver has no cap.
     """
     urdf = describe(profile, target=target, controllers=controllers)
     root = ET.fromstring(urdf)
@@ -869,6 +902,8 @@ def robot_facts(profile, target='mock', controllers=''):
         if mimic is not None:
             mimics[joint.get('name')] = mimic.get('joint')
     gripper = semantics['gripper']['joint']
+    caps = [float(_params(block).get('max_velocity', 0.0))
+            for block in root.findall('ros2_control/hardware')]
     return {
         'profile': str(profile),
         'kind': load_profile(profile)['meta']['kind'],
@@ -881,6 +916,8 @@ def robot_facts(profile, target='mock', controllers=''):
         'gripper_followers': sorted(
             follower for follower, leader in mimics.items() if leader == gripper),
         'limits': limits,
+        'goal_limits': _goal_limits(root, limits),
+        'goal_speed': min((cap for cap in caps if cap > 0.0), default=None),
         'base_frame': semantics['base_frame'],
         'tool_frame': semantics['tool_frame'],
         'poses': semantics['poses'],
