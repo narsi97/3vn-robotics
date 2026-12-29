@@ -12,8 +12,9 @@ make lab-test
 ```
 
 In a `python:3.12-alpine` container with PyYAML, as `make course-check`
-runs; nothing on the host but Docker. `make site` renders the lab itself
-and refuses a lab it cannot build.
+runs. Only `test_fetch.py` runs on the host, as the fetch scripts do: it
+needs `python3`, `bash`, `curl` and `openssl` there. `make site` renders the
+lab itself and refuses a lab it cannot build.
 
 ## What is here
 
@@ -26,7 +27,7 @@ and refuses a lab it cannot build.
 | `capture.js` | The recorder's picture encoder, a worker |
 | `flow.js` | The build-up panel |
 | `fetch_lab.sh` | three.js, pinned and checksummed (`make lab-fetch`; `make site` runs it) |
-| `test_flow.py`, `test_tasks.py` | The suites `make lab-test` runs: the build-up page, and the lessons' tasks |
+| `test_flow.py`, `test_tasks.py`, `test_fetch.py` | The suites `make lab-test` runs: the build-up page, the lessons' tasks, and what `fetch_lab.sh` and `scripts/fetch_so101.sh` do when a server refuses them a file |
 
 ## Interface
 

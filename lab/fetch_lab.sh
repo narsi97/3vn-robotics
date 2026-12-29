@@ -50,6 +50,27 @@ sha256() {
   fi
 }
 
+# One file, asked for again if it is refused: the same function as in
+# scripts/fetch_so101.sh, which says why. lab/test_fetch.py holds the two
+# together.
+fetch() {  # fetch URL FILE
+  local url="$1" file="$2" try=1 pause=2 code
+  until code="$(curl -fsSL --proto =https --tlsv1.2 --connect-timeout 20 \
+                     --speed-time 30 -w '%{http_code}' "$url" -o "$file")"; do
+    case "$code" in
+      403 | 408 | 429) ;;                # not now
+      4??) echo "  no such file, so not asked for again: $url" >&2; return 1 ;;
+    esac
+    if [ "$try" = 5 ]; then
+      echo "  gave up after $try tries: $url" >&2
+      return 1
+    fi
+    echo "    asking again in $pause s" >&2
+    sleep "$pause"
+    try=$((try + 1)) pause=$((pause * 2))
+  done
+}
+
 mkdir -p "$OUT"
 # Which release the files here came from. A file is only skipped if it is
 # both the pinned bytes AND from this VERSION; with THREE_TOFU=1 nothing is
@@ -65,7 +86,7 @@ while read -r path want; do
     continue
   fi
   echo "  fetching three@$VERSION/$path"
-  curl -fsSL --proto =https --tlsv1.2 "$BASE/$path" -o "$OUT/$name.part"
+  fetch "$BASE/$path" "$OUT/$name.part"
   got="$(sha256 "$OUT/$name.part")"
   if [ "${THREE_TOFU:-0}" = 1 ]; then
     echo "    $path $got"
