@@ -1,0 +1,12 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move f3f2)
+date: '2026-12-29'
+started: '2026-12-29T10:26:41'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: f3f2
+position_before: 8/7p/8/3Q2P1/3P4/3k1p2/1p6/4K3
+outcome: 'stopped: out of the rest: the jaw dips to 301 mm. Fold it by hand: the shoulder
+  back, the elbow bent down until the jaw is low by the table (the wrist not bent
+  all the way: then the camera mount stops the elbow), turned to the side of the board;
+  then run again.'
+ended: '2026-12-29T10:26:42'

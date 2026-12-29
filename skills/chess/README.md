@@ -30,7 +30,10 @@ and on pictures the tests make, so no arm and no camera.
 | `test_*.py` | The suites `make chess-skill-test` runs |
 
 Every move the arm makes is recorded in `datasets/trials/`
-(`chess-*.yaml`), which is this skill's; the site counts them.
+(`chess-*.yaml`), which is this skill's; the site counts them. If you saw a
+move fail and its record says `outcome: done`, say so in the record's
+`note`, with the words "Done by the log only": the site then counts it as a
+try, not as a move done.
 
 The app's Stop is Ctrl-C to the run: the arm holds where it is, and is let
 go only when you say you hold it. Kept holding, it can go on from there: Try

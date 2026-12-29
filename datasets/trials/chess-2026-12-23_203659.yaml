@@ -1,0 +1,91 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move g7h6)
+date: '2026-12-23'
+started: '2026-12-23T20:36:59'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: g7h6
+position_before: 8/p1p1k1p1/3p3P/1p2pP2/4P3/2PPK3/PP6/8
+outcome: 'stopped: the board was not found from the look: the corners seen do not
+  fit one board: 1.2 mm apart over 27 corners (the picture: datasets/chess/look-move-2026-12-23_203737/not-found.png)'
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+turned_aside_deg:
+- -23.4
+- -73.1
+plan:
+- piece: pawn
+  from: h6
+  to: off the board
+  pick_tilt_deg: 20
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  place_line: diagonal toward h1
+  carry_turn_deg: 14.9
+  clear_mm: 23.3
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.4709
+      shoulder_lift: -0.2717
+      elbow_flex: 0.0703
+      wrist_flex: 1.4231
+      wrist_roll: -1.3016
+    pick:
+      shoulder_pan: -0.4715
+      shoulder_lift: -0.2667
+      elbow_flex: 0.5505
+      wrist_flex: 0.938
+      wrist_roll: -1.2455
+    over_to:
+      shoulder_pan: 0.8718
+      shoulder_lift: 0.2793
+      elbow_flex: -0.476
+      wrist_flex: 1.5928
+      wrist_roll: -1.5611
+    place:
+      shoulder_pan: 0.8717
+      shoulder_lift: 0.2886
+      elbow_flex: -0.0042
+      wrist_flex: 1.1118
+      wrist_roll: -1.4905
+- piece: pawn
+  from: g7
+  to: h6
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  place_line: diagonal toward h8
+  carry_turn_deg: 1.3
+  clear_mm: 24.7
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.415
+      shoulder_lift: -0.1254
+      elbow_flex: 0.1069
+      wrist_flex: 1.5892
+      wrist_roll: -1.2
+    pick:
+      shoulder_pan: -0.4153
+      shoulder_lift: -0.1105
+      elbow_flex: 0.313
+      wrist_flex: 1.3682
+      wrist_roll: -1.1846
+    over_to:
+      shoulder_pan: -0.4578
+      shoulder_lift: -0.0585
+      elbow_flex: 0.0367
+      wrist_flex: 1.418
+      wrist_roll: -1.2226
+    place:
+      shoulder_pan: -0.4578
+      shoulder_lift: -0.0454
+      elbow_flex: 0.244
+      wrist_flex: 1.1976
+      wrist_roll: -1.2231
+stopped_after_s: 32.7
+ended: '2026-12-23T20:37:46'

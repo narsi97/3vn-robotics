@@ -1,0 +1,60 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move f3f2)
+date: '2026-12-28'
+started: '2026-12-28T01:00:26'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: b4b3
+position_before: 8/7p/3p4/P5P1/1p1P4/4kp2/8/4K3
+outcome: 'stopped: supply sagged to 4.3 V from 5.3 V'
+asked: f3f2
+refused:
+  f3f2: 'cannot pick the pawn on f3: along the file toward 1: the wrist cannot roll
+    the jaws onto that line at 30 deg; across the arm''s reach (12 deg off the rank):
+    the gripper +2 mm from the king on e3; across the arm''s reach (12 deg off the
+    rank, the other way): the gripper -4 mm from the king on e3 (at any lift from
+    30 to 65 mm)'
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+plan:
+- piece: pawn
+  from: b4
+  to: b3
+  pick_tilt_deg: 10
+  place_tilt_deg: 10
+  line: along the rank toward h
+  place_line: along the rank toward h
+  carry_turn_deg: 1.5
+  clear_mm: 13.6
+  gap_mm: 5.5
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.2329
+      shoulder_lift: 0.1088
+      elbow_flex: -0.1551
+      wrist_flex: 1.4425
+      wrist_roll: -1.3572
+    pick:
+      shoulder_pan: 0.2326
+      shoulder_lift: 0.1185
+      elbow_flex: 0.0544
+      wrist_flex: 1.2234
+      wrist_roll: -1.3178
+    over_to:
+      shoulder_pan: 0.2341
+      shoulder_lift: 0.3874
+      elbow_flex: -0.5606
+      wrist_flex: 1.5693
+      wrist_roll: -1.3828
+    place:
+      shoulder_pan: 0.2339
+      shoulder_lift: 0.3602
+      elbow_flex: -0.297
+      wrist_flex: 1.3331
+      wrist_roll: -1.3428
+stopped_after_s: 5.2
+ended: '2026-12-28T01:00:44'

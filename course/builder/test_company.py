@@ -6,11 +6,11 @@ The company's pages and the shared shell (docs/company-site.md).
 What it holds: every state a chip can show has a word and a shape, not
 a colour alone; every offer is dated; the chess player's figures are
 counted from its records, and the ones written down (CHESS_CONFIRMED, the
-guide for businesses) are what those records say; the guide is read under
-Solutions; the shell styles nothing outside its own header, footer and
-chips, so a screen that is not the site's (the chess app, the fleet view,
-the robot dashboard) can load it; and every token the site names is one
-the vendored tokens define.
+guide for businesses, the brief) are what those records say; the guide is
+read under Solutions; the shell styles nothing outside its own header,
+footer and chips, so a screen that is not the site's (the chess app, the
+fleet view, the robot dashboard) can load it; and every token the site
+names is one the vendored tokens define.
 """
 
 import pathlib
@@ -108,20 +108,55 @@ class ChessFacts(unittest.TestCase):
             self.record(trials, 'chess-2026-12-21_130539.yaml', date='2026-12-21',
                         outcome='stopped: camera 0 opened but gave no picture')
             self.record(trials, 'chess-2026-12-21_134347.yaml', date='2026-12-21',
-                        outcome='done', cycle_s=46.9, plan=[{'piece': 'pawn'}])
+                        outcome='done', cycle_s=46.9, plan=[{'piece': 'pawn', 'to': 'e5'}])
+            # The log wrote done, and a person saw it fail: a try, not a move done.
+            self.record(trials, 'chess-2026-12-21_173629.yaml', date='2026-12-21',
+                        outcome='done', cycle_s=9.9, plan=[{'piece': 'pawn', 'to': 'b5'}],
+                        note='the user saw it fail: the pawn flew out. Done by the log only.')
+            # The jaw lined up by a person, at the second time down.
             self.record(trials, 'chess-2026-12-22_114900.yaml', date='2026-12-22',
-                        outcome='done', cycle_s=88.6, plan=[{'piece': 'knight'}])
-            # A pawn takes a pawn: two pieces carried, so not a single pawn move.
+                        outcome='done', cycle_s=88.6, plan=[{'piece': 'knight', 'to': 'f6'}],
+                        steps=[{'by_hand': {'above': {'moves': []}},
+                                'again': [{'by_hand': {'above': {'moves': [['a', 5.0]]}}}]}])
+            # A pawn takes a pawn: two pieces carried, so not a single pawn move. A person was
+            # asked whether the jaw was right, and it was: no help.
             self.record(trials, 'chess-2026-12-22_120000.yaml', date='2026-12-22',
                         outcome='done', cycle_s=100.5,
-                        plan=[{'piece': 'pawn'}, {'piece': 'pawn'}])
+                        plan=[{'piece': 'pawn', 'to': 'off the board'},
+                              {'piece': 'pawn', 'to': 'd4'}],
+                        steps=[{'by_hand': {'above': {'moves': []}}}, {}])
             # Not a move tried: no outcome. And not a chess record at all.
             self.record(trials, 'chess-2026-12-22_130000.yaml', date='2026-12-22',
                         plan=[{'piece': 'pawn'}])
             self.record(trials, 'pick-2026-12-13_040324.yaml', outcome='done', cycle_s=1)
             facts = bs.chess_facts(root)
-        self.assertEqual(facts, {'tried': 4, 'done': 3, 'pawns': 1, 'first': '2026-12-21',
-                                 'last': '2026-12-22', 'median_s': 89})
+        self.assertEqual(facts, {'tried': 5, 'done': 3, 'pawns': 1,
+                                 'kinds': [('single pawn move', 1), ('knight move', 1),
+                                           ('capture of a pawn by a pawn', 1)],
+                                 'helped': 1, 'first': '2026-12-21', 'last': '2026-12-22',
+                                 'median_s': 89})
+
+    def test_the_moves_done_in_words(self):
+        for kinds, words in (
+                ([], 'no move'),
+                ([('single pawn move', 13)], '13 single pawn moves'),
+                ([('king move', 2), ('capture of a pawn by a king', 1)],
+                 '2 king moves and 1 capture of a pawn by a king'),
+                ([('single pawn move', 28), ('king move', 13), ('capture of a pawn by a pawn', 5)],
+                 '28 single pawn moves, 13 king moves and 5 captures of a pawn by a pawn')):
+            self.assertEqual(bs.chess_kinds({'kinds': kinds}), words)
+
+    def test_robot_apps_names_what_was_moved_and_the_help(self):
+        meta = {'id': 'a-course', 'robot': {'name': 'SO-101'}}
+        facts = {**bs.CHESS_CONFIRMED, 'tried': 9, 'done': 4, 'helped': 1,
+                 'kinds': [('king move', 3), ('single pawn move', 1)]}
+        html = bs.apps_html(meta, facts, {}, '../')
+        self.assertIn('it has finished 3 king moves and 1 single pawn move, and it has not played '
+                      'a full game.', html)
+        self.assertIn('In 1 of the 4 done, a person first used', html)
+        self.assertIn('The other 5 failed, or were stopped', html)
+        alone = bs.apps_html(meta, {**facts, 'helped': 0}, {}, '../')
+        self.assertNotIn('a person first used', alone)
 
     def test_the_confirmed_figures_where_there_are_no_records(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -129,7 +164,9 @@ class ChessFacts(unittest.TestCase):
 
     def test_the_confirmed_figures_add_up(self):
         facts = bs.CHESS_CONFIRMED
-        self.assertLessEqual(facts['pawns'], facts['done'])
+        self.assertEqual(sum(n for _, n in facts['kinds']), facts['done'])
+        self.assertEqual(dict(facts['kinds'])['single pawn move'], facts['pawns'])
+        self.assertLessEqual(facts['helped'], facts['done'])
         self.assertLessEqual(facts['done'], facts['tried'])
         self.assertLessEqual(facts['first'], facts['last'])
 
@@ -153,20 +190,24 @@ class Guide(unittest.TestCase):
     def test_it_quotes_the_chess_figures(self):
         facts = bs.CHESS_CONFIRMED
         done = [record for record in map(yaml.safe_load, (p.read_text() for p in CONFIRMED_DAYS))
-                if record.get('outcome') == 'done']
+                if bs.chess_done(record)]
         slowest = round(max(record['cycle_s'] for record in done))
         alone = sum(sum(c.isalpha() for c in record['position_before'].split()[0]) == 1
                     for record in done)
+        self.assertEqual({step['piece'] for record in done for step in record['plan']},
+                         {'pawn', 'king'})
         for quote in (
-                f'On {facts["first"]} and {facts["last"]} the arm finished {facts["done"]} of the '
-                f'{facts["tried"]} chess moves it tried',
-                f'Each of the {facts["pawns"]} carried a single pawn',
+                f'From {facts["first"]} to {facts["last"]} the arm finished {facts["done"]} of the '
+                f'{facts["tried"]} chess moves it tried: {bs.chess_kinds(facts)}.',
                 f'a median of {facts["median_s"]} seconds',
                 f'the arm finished only {facts["done"]} of the {facts["tried"]} chess moves',
-                f'| {facts["done"]} of {facts["tried"]} |',
+                f'every move tried, {facts["first"]} to {facts["last"]} | {facts["done"]} of '
+                f'{facts["tried"]} |',
                 f'| {facts["median_s"]} s and {slowest} s |',
-                f'in {alone} of the {facts["done"]} that pawn was the only piece on the board',
-                f'The other {facts["tried"] - facts["done"]} tries were stopped'):
+                f'who in {facts["helped"]} of the {facts["done"]} first used the app\'s buttons',
+                'The arm carried only pawns and a king',
+                f'in {alone} of the {facts["done"]} a single pawn was the only piece on the board',
+                f'The other {facts["tried"] - facts["done"]} tries failed, or were stopped'):
             self.assertIn(quote, self.text)
 
     def test_it_says_what_the_front_page_says_of_the_trained_model(self):
@@ -188,6 +229,29 @@ class Guide(unittest.TestCase):
         self.assertEqual(bs.doc_label(bs.GUIDE), bs.GUIDE_LABEL)
         self.assertEqual(bs.guide_frame('').count('href="solutions/index.html"'), 2)
         self.assertIn('href="solutions/index.html"', bs.guide_nav(''))
+
+
+class Brief(unittest.TestCase):
+    """docs/company-site.md says where every claim comes from: its chess figures, held here."""
+
+    def test_it_quotes_the_chess_figures(self):
+        facts = bs.CHESS_CONFIRMED
+        text = ' '.join((ROOT / 'docs' / 'company-site.md').read_text().split())
+        lost = [path.name for path in CONFIRMED_DAYS
+                if (record := yaml.safe_load(path.read_text()))['outcome'] == 'done'
+                and not bs.chess_done(record)]
+        for quote in (
+                f'(up to {facts["last"]}: {bs.chess_kinds(facts)}), in how many of them a person '
+                f'lined the jaw up first ({facts["helped"]})',
+                f'| {facts["done"]} of {facts["tried"]} moves done on the real arm, '
+                f'{facts["first"]} to {facts["last"]}, median {facts["median_s"]} s per move '
+                'done |',
+                f'The other {facts["tried"] - facts["done"]} failed, or were stopped',
+                f'(one, `{lost[0]}`)',
+                f'| The moves done: {bs.chess_kinds(facts)} (',
+                f'| In {facts["helped"]} of the moves done a person first used'):
+            self.assertIn(quote, text)
+        self.assertEqual(len(lost), 1)
 
 
 class Shell(unittest.TestCase):

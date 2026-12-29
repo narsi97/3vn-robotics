@@ -13,9 +13,10 @@ on a bench here, driven from a laptop, since 2026-12-08. That is not
 long, and this page says plainly what has been measured on it and what
 has not.
 
-> **Measured so far: chess moves, not your part.** On 2026-12-21 and
-> 2026-12-22 the arm finished 13 of the 41 chess moves it tried. Each of
-> the 13 carried a single pawn, and they took a median of 89 seconds.
+> **Measured so far: chess moves, not your part.** From 2026-12-21 to
+> 2026-12-29 the arm finished 46 of the 146 chess moves it tried: 28
+> single pawn moves, 13 king moves and 5 captures of a pawn by a pawn.
+> They took a median of 84 seconds.
 > How often the arm picks and places an ordinary part, and how long that
 > takes, needs a 20-trial pick-and-place run on the real arm, which is
 > still to come. Until then those figures are left blank on this page
@@ -27,7 +28,7 @@ has not.
 |---|---|
 | Moving light, rigid things from one place on a table to another: parts into bins, samples into racks, sorting by colour or type | **Maybe yes.** Test it on your own parts first (below). |
 | A demonstration piece, a teaching aid, a trial before buying something bigger | **Yes.** Learning and demonstration are what the arm is most widely used for. |
-| The same, but it has to work unattended for hours, or nearly every time | **Not yet.** Nothing here has run unattended, and the arm finished only 13 of the 41 chess moves it tried. |
+| The same, but it has to work unattended for hours, or nearly every time | **Not yet.** Nothing here has run unattended, and the arm finished only 46 of the 146 chess moves it tried. |
 | Anything heavy, fast, or needing sub-millimetre placement | **No.** See [what the arm can and cannot do](#what-the-arm-can-and-cannot-do). |
 | Anything where a failure could hurt someone, or that works next to people who are not watching it | **No**, not without guarding and a proper risk assessment. See [safety](#safety-and-responsibility). |
 | Food, medicine or anything regulated | **No.** Neither the arm nor our code is certified for any of it. |
@@ -128,8 +129,8 @@ not.
 
 | Measure | Value | Provenance |
 |---|---|---|
-| Chess moves finished, of every move tried, 2026-12-21 to 2026-12-22 | 13 of 41 | *measured*: a record for each, `datasets/trials/chess-*.yaml` |
-| Time of a finished chess move, median and slowest | 89 s and 196 s | *measured*: from the same records |
+| Chess moves finished, of every move tried, 2026-12-21 to 2026-12-29 | 46 of 146 | *measured*: a record for each, `datasets/trials/chess-*.yaml` |
+| Time of a finished chess move, median and slowest | 84 s and 218 s | *measured*: from the same records |
 | Pick-and-place success rate, one object, 20 trials | — | *planned*: from the real 20-trial run |
 | Cycle time per pick, median and slowest | — | *planned*: from the same run |
 | Placement error, in mm | — | *planned*: from the same run |
@@ -137,12 +138,13 @@ not.
 | Sorting several kinds of object into bowls (Season 1 capstone) | — | *planned*: stages 7 and 8 are not built yet |
 
 **The chess figures are for chess moves, not for a customer's part.**
-Each finished move took one pawn from one square to another, with a
-person at the arm, and in 12 of the 13 that pawn was the only piece on
-the board. The other 28 tries were stopped by the arm's own checks or by
-a person, some of them before the arm moved. These figures show where one
-robot app stands. They do not say how often the arm would pick up your
-part, or how fast.
+Each finished move was made with a person at the arm, who in 5 of the 46
+first used the app's buttons to line the jaw up with the piece. The arm
+carried only pawns and a king, and in 11 of the 46 a single pawn was the
+only piece on the board. The other 100 tries failed, or were stopped by
+the arm's own checks or by a person, some of them before the arm moved.
+These figures show where one robot app stands. They do not say how often
+the arm would pick up your part, or how fast.
 
 **A block has been tried too, by a trained model (ACT).** On 2026-12-13
 it touched the block, and picked it up in 0 of 6 runs.
