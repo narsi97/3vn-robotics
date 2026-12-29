@@ -3433,7 +3433,7 @@ def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS, w
                             raise
                 founds.append((found, image, cib))
             except bf.NotFound as exc:
-                why = str(exc)
+                why, shots = str(exc), [(image, q)]       # the picture kept: the one it was not found in
                 break
         if why is None:
             apart = max(np.linalg.norm(f['board'].centre_of(square) - founds[0][0]['board'].centre_of(square))
