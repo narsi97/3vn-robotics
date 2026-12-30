@@ -712,7 +712,8 @@ chess-test: camera-host
 # the arm before it goes limp) are buttons on the page. Its server runs in
 # Terminal.app, for the camera permission, and opens the page.
 #   make chess-app                 http://127.0.0.1:8754/ (CHESS_APP_PORT=...)
-#   make chess-app FAKE=1          the same page on the fakes: no arm, no camera
+#   make chess-app FAKE=1          the same page, started on the fakes: no arm, no camera
+#                                  (either way the page shows which arm it has, and changes it)
 #                                  (a pretend datasets/ in datasets/chess-app-demo)
 #   make chess-app-test            offline tests (QUICK=1 leaves out the runs on the fakes)
 # The arm's moves come from Stockfish if it is installed (brew install
