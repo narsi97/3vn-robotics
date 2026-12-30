@@ -1,0 +1,15 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move f7f5)
+date: '2026-12-23'
+started: '2026-12-23T20:16:47'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: f7f5
+position_before: 8/p1p2pp1/1p1pk2p/4p1P1/4PP1P/3PK3/PPP5/8
+outcome: 'stopped: cannot put the pawn down on f5: along the file toward 1: the wrist
+  cannot roll the jaws onto that line at 30 deg; across the arm''s reach (14 deg off
+  the rank): the gripper -4 mm from the pawn on e5; across the arm''s reach (14 deg
+  off the rank, the other way): the gripper -3 mm from the pawn on g5 (lifting it
+  as high as 65 mm). Fold it by hand: the shoulder back, the elbow bent down until
+  the jaw is low by the table (the wrist not bent all the way: then the camera mount
+  stops the elbow), turned to the side of the board; then run again.'
+ended: '2026-12-23T20:16:49'

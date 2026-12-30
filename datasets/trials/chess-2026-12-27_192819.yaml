@@ -1,0 +1,9 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move f6f5)
+date: '2026-12-27'
+started: '2026-12-27T19:28:19'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: f6f5
+position_before: 8/p1p2k1p/5p2/3P2p1/1p1P2KP/1PP5/P7/8
+outcome: stopped by the person at the arm
+ended: '2026-12-27T19:28:25'

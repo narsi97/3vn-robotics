@@ -1,0 +1,54 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move c7c5)
+date: '2026-12-23'
+started: '2026-12-23T21:51:32'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: c7c5
+position_before: 5k2/p1p5/3p3p/1p2pP2/4P3/1PPP1K2/P7/8
+outcome: 'stopped: servo error flags before arming: {''gripper'': 32}'
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+turned_aside_deg:
+- 14.2
+- 75.6
+plan:
+- piece: pawn
+  from: c7
+  to: c5
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  place_line: along the rank toward a
+  carry_turn_deg: 134.3
+  clear_mm: 26.3
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.1798
+      shoulder_lift: -0.2574
+      elbow_flex: 0.2466
+      wrist_flex: 1.5816
+      wrist_roll: -0.5923
+    pick:
+      shoulder_pan: 0.1795
+      shoulder_lift: -0.241
+      elbow_flex: 0.453
+      wrist_flex: 1.3588
+      wrist_roll: -0.5846
+    over_to:
+      shoulder_pan: 0.1312
+      shoulder_lift: -0.0629
+      elbow_flex: 0.0442
+      wrist_flex: 1.415
+      wrist_roll: 1.7513
+    place:
+      shoulder_pan: 0.1311
+      shoulder_lift: -0.047
+      elbow_flex: 0.248
+      wrist_flex: 1.1953
+      wrist_roll: 1.7195
+ended: '2026-12-23T21:51:41'
