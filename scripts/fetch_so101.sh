@@ -40,6 +40,40 @@ sha256() {
   fi
 }
 
+# One file, asked for again if it is refused. GitHub's file server turns
+# one request away now and then (503) while it answers the ones beside it,
+# and so does jsDelivr (403): 9 of 3990 from 2026-12-22 to 29, and every
+# one failed the run it was in. So: five tries, 2, 4, 8 and 16 seconds
+# apart, and a server that goes quiet (20 s to connect, 30 s without a
+# byte) counts as refusing. A wrong address (404) will not come right, so
+# it ends at once. curl's own --retry would leave a 403 alone, and with
+# --retry-all-errors it would wait for a 404 as well.
+#
+# --proto =https: a redirect may never downgrade to plain HTTP. The URDF
+# is checksummed, but the meshes are trusted on the pinned commit alone,
+# so the transport is the only thing vouching for them.
+#
+# lab/fetch_lab.sh has the same function, since the site's image takes each
+# script by itself. lab/test_fetch.py holds the two together, and shows
+# them a server that refuses.
+fetch() {  # fetch URL FILE
+  local url="$1" file="$2" try=1 pause=2 code
+  until code="$(curl -fsSL --proto =https --tlsv1.2 --connect-timeout 20 \
+                     --speed-time 30 -w '%{http_code}' "$url" -o "$file")"; do
+    case "$code" in
+      403 | 408 | 429) ;;                # not now
+      4??) echo "  no such file, so not asked for again: $url" >&2; return 1 ;;
+    esac
+    if [ "$try" = 5 ]; then
+      echo "  gave up after $try tries: $url" >&2
+      return 1
+    fi
+    echo "    asking again in $pause s" >&2
+    sleep "$pause"
+    try=$((try + 1)) pause=$((pause * 2))
+  done
+}
+
 # Optional parts the real arm is fitted with and the URDF does not name
 # (the profile's `fitted:` block): the wrist camera mount, which replaces
 # the gripper's body. Each is checksummed, as the URDF is. Fetched first,
@@ -54,7 +88,7 @@ for entry in "${OPTIONAL[@]}"; do
   dest="$OUT/optional/$(basename "$path")"
   if [ -f "$dest" ] && [ "$(sha256 "$dest")" = "$want" ]; then continue; fi
   echo "  fetching $path"
-  curl -fsSL --proto =https --tlsv1.2 "$REPO/$path" -o "$dest.part"
+  fetch "$REPO/$path" "$dest.part"
   if [ "$(sha256 "$dest.part")" != "$want" ]; then
     rm -f "$dest.part"
     echo "  $path does not match its pinned checksum; nothing installed." >&2
@@ -66,10 +100,7 @@ if [ "${1:-}" = "--optional" ]; then echo "  ok -> $OUT/optional"; exit 0; fi
 
 mkdir -p "$OUT/assets"
 echo "  fetching $SIM/so101_new_calib.urdf @ ${REF:0:12}"
-# --proto =https: a redirect may never downgrade to plain HTTP. The URDF
-# is checksummed, but the meshes are trusted on the pinned commit alone,
-# so the transport is the only thing vouching for them.
-curl -fsSL --proto =https --tlsv1.2 "$REPO/$SIM/so101_new_calib.urdf" -o "$OUT/so101.urdf.part"
+fetch "$REPO/$SIM/so101_new_calib.urdf" "$OUT/so101.urdf.part"
 
 GOT="$(sha256 "$OUT/so101.urdf.part")"
 if [ "$GOT" != "$URDF_SHA256" ]; then
@@ -88,7 +119,7 @@ fi
 grep -o 'filename="assets/[^"]*"' "$OUT/so101.urdf.part" \
   | sed 's/filename="assets\///;s/"$//' | sort -u | while read -r mesh; do
     echo "  fetching assets/$mesh"
-    curl -fsSL --proto =https --tlsv1.2 "$REPO/$SIM/assets/$mesh" -o "$OUT/assets/$mesh"
+    fetch "$REPO/$SIM/assets/$mesh" "$OUT/assets/$mesh"
 done
 
 # The URDF goes into place LAST. The Makefile takes vendor/so101/so101.urdf

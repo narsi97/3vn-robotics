@@ -24,6 +24,10 @@ It never writes anything of its own to the bus. When the client goes
 away it stops passing bytes and waits for the next one; the servos keep
 whatever they were last told, which is the bus's behaviour, not this
 relay's.
+
+If the port itself fails, a cable pulled out while the robot runs, it
+says so and hangs up, so the robot sees the bus go rather than fall
+silent. Ctrl-C lets go of the port before closing it.
 """
 
 import argparse
@@ -62,6 +66,22 @@ def parse_listen(text):
     return host, int(port)
 
 
+def receive(conn):
+    """The client's next bytes; none once it has left, however it left."""
+    try:
+        return conn.recv(4096)
+    except OSError:
+        return b''
+
+
+def hang_up(conn):
+    """End the connection, which also wakes a receive() waiting on it."""
+    try:
+        conn.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass                             # the client was first
+
+
 class Relay:
     """Pass bytes between one serial port and one TCP client at a time."""
 
@@ -89,49 +109,81 @@ class Relay:
             threading.Thread(target=self._client, args=(conn, peer), daemon=True).start()
 
     def _client(self, conn, peer):
+        """The bus is this client's until it leaves, and is given back however it does."""
+        try:
+            self._pass_bytes(conn, peer)
+        finally:
+            conn.close()
+            self.busy.release()          # last: close() waits for it
+
+    def _pass_bytes(self, conn, peer):
         self.clients += 1
-        # The bus is request and reply, a few bytes each: wait for nothing.
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            # The bus is request and reply, a few bytes each: wait for nothing.
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            return                       # it has left already, which macOS says here
         self.log(f'  client {peer[0]}:{peer[1]} connected')
-        self.ser.reset_input_buffer()    # nothing stale from before it came
         counts = {'to_bus': 0, 'from_bus': 0}
         done = threading.Event()
+        # What the port raised, if it failed: a SerialException, an OSError or
+        # a termios.error, depending on the call that found out. The client's
+        # own errors are dealt with where they happen, and are no fault.
+        faults = []
 
         def bus_to_client():
-            while not done.is_set():
-                data = self.ser.read(self.ser.in_waiting or 1)
-                if data:
-                    try:
-                        conn.sendall(data)
-                    except OSError:
-                        break
-                    counts['from_bus'] += len(data)
-            done.set()
+            try:
+                while not (done.is_set() or self.stopping.is_set()):
+                    data = self.ser.read(self.ser.in_waiting or 1)
+                    if data:
+                        try:
+                            conn.sendall(data)
+                        except OSError:
+                            break
+                        counts['from_bus'] += len(data)
+            except Exception as error:
+                faults.append(error)
+            finally:
+                done.set()
+                hang_up(conn)
 
         reader = threading.Thread(target=bus_to_client, daemon=True)
-        reader.start()
         started = time.monotonic()
         try:
+            self.ser.reset_input_buffer()    # nothing stale from before it came
+            reader.start()
             while not done.is_set():
-                data = conn.recv(4096)
+                data = receive(conn)
                 if not data:
                     break
                 self.ser.write(data)
                 counts['to_bus'] += len(data)
-        except OSError:
-            pass
+        except Exception as error:
+            faults.append(error)
         finally:
             done.set()
-            reader.join(timeout=1)
-            conn.close()
-            self.busy.release()
+            if reader.is_alive():
+                reader.join(timeout=1)
+            if faults and not self.stopping.is_set():
+                self.log(f'  FAIL  the serial port stopped working: {faults[0]}\n'
+                         f'        If its cable came out, plug it back in and start this again.')
             self.log(f'  client {peer[0]}:{peer[1]} left after '
                      f'{time.monotonic() - started:.1f} s: {counts["to_bus"]} bytes to the bus, '
                      f'{counts["from_bus"]} back')
 
     def close(self):
+        """
+        Stop, and let go of the port: once this returns nothing here uses
+        it, and whoever opened it can close it. Closing it under a thread
+        that still reads it would look, to that thread, like a lost cable.
+        """
+        if self.stopping.is_set():
+            return
         self.stopping.set()
         self.server.close()
+        # A client holds this until both its threads are done with the port.
+        # Not given back: nobody after this gets a port about to be closed.
+        self.busy.acquire(timeout=2)
 
 
 def main(argv=None):
