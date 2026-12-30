@@ -44,7 +44,7 @@ robot a PR produces.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `ci.yml` | push, PR | lint, build, 300+ tests, on amd64 **and** arm64 |
-| `simulation-tests.yml` | push, PR touching sim | Gazebo integration + acceptance report |
+| `simulation-tests.yml` | push, PR touching sim or the robot | Gazebo integration + acceptance report, and the ROS suite on the SO-101's servo driver |
 | `docker.yml` | push, tag | builds the runtime image natively per arch, verifies it, publishes to GHCR |
 | `release.yml` | tag `v*` | version manifest + GitHub release |
 | `hardware-deploy.yml` | **manual only** | deploys to a robot, behind an approval gate |

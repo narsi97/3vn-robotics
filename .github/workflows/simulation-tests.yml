@@ -1,11 +1,11 @@
-# Gazebo integration tests.
+# Gazebo integration tests, and the SO-101's servo driver under real ROS.
 #
 # Separate from ci.yml on purpose. Starting a simulator takes about two
 # minutes, and putting that in the main workflow would slow down every
 # pull request for a check that only a subset of changes can break.
 #
-# This runs on pushes to main, on PRs that touch simulation or the robot
-# description, and on demand.
+# This runs on pushes to main, on PRs that touch simulation, the robot
+# description, the controllers or the drivers, and on demand.
 name: Simulation tests
 
 on:
@@ -17,6 +17,7 @@ on:
       - 'src/threevn_robot_description/**'
       - 'src/threevn_control/**'
       - 'src/threevn_bringup/**'
+      - 'src/threevn_hardware/**'
       - 'docker/**'
       - '.github/workflows/simulation-tests.yml'
   workflow_dispatch:
@@ -174,4 +175,27 @@ jobs:
               ros2 launch threevn_bringup robot.launch.py target:=mock > /tmp/mock.log 2>&1 &
               sleep 25
               ros2 run threevn_control run_scenario --all
+            '
+
+      - name: The ROS suite on the SO-101, through its servo driver
+        # `make test-ros TARGET=feetech`: the driver that moves the real
+        # arm, under the real controllers, on a simulated servo bus. No
+        # step above starts that driver. When it got a speed cap and a
+        # tighter range on 2026-12-11, a test in here went red, and it
+        # stayed red for 18 days because nobody typed the command.
+        run: |
+          docker run --rm \
+            -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+            -e THREEVN_PROFILE=so101_follower \
+            -e THREEVN_TARGET=feetech \
+            -v "$PWD/src:/ws/src" \
+            -v "$PWD/vendor:/ws/vendor:ro" \
+            -v "$PWD/arm/firmware:/ws/arm/firmware:ro" -v "$PWD/VERSION:/ws/VERSION:ro" \
+            -w /ws \
+            threevn-robotics-ci:local \
+            bash -lc '
+              colcon build --symlink-install > /dev/null &&
+              source install/setup.bash &&
+              cd src/threevn_bringup &&
+              python3 -m pytest test -m ros -v -rs
             '

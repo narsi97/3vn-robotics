@@ -22,7 +22,7 @@
 /// way about where it started, once every PERIOD seconds. That is a
 /// leader arm being moved, for a reader that must only read:
 ///
-///     ros2 run threevn_hardware fake_feetech_bus --port 6561 --hand 1:600:4
+///     ros2 run threevn_hardware fake_feetech_bus --port 6561 --hand 1:200:6
 ///
 /// So that the real hardware interface, in the real controller manager,
 /// under the real launch file, can be started with target:=feetech and

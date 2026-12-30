@@ -118,10 +118,10 @@ def test_tool0_matches_hand_computed_home_position(robot):
     The first term was 0.030 until the CAD showed the base could not hold
     its own pan servo and it grew to 45 mm. The fast-suite copies of this
     number were updated then; this one lives in `make test-ros`, which
-    nothing runs automatically, and it stayed wrong until running the
-    course's Tier 4 lessons found it. Kept hand-computed anyway: a value
-    derived by the code under test would agree with that code by
-    construction.
+    nothing runs automatically for this arm, and it stayed wrong until
+    running the course's Tier 4 lessons found it. Kept hand-computed
+    anyway: a value derived by the code under test would agree with that
+    code by construction.
 
     Homes the arm explicitly. The robot fixture is session-scoped and
     shared, so an earlier test in another module may well have left it

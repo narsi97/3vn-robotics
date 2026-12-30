@@ -27,12 +27,17 @@ Current: **672 fast tests** (Python and C++, including lint), **15 ROS
 integration tests**, **12 Gazebo integration tests**, and a passing
 end-to-end acceptance run.
 
-**`make test-ros` is not in CI**, and that has already cost something.
-When the CAD raised the base by 15 mm, the hand-computed tool height was
-updated in the fast suite but not in `test_tf_matches_kinematics.py`,
-which failed, unnoticed, until the course's own verification ran it on
-2026-10-06. Run it before merging anything that touches the description
-or the controllers.
+**CI runs `make test-ros` one way only**: on the SO-101 with
+`TARGET=feetech`, its servo driver on a simulated bus, in
+`simulation-tests.yml`. The mock target and the 3VN Arm 1 run by hand,
+and running by hand has already cost something, twice. When the CAD
+raised the base by 15 mm, the hand-computed tool height was updated in
+the fast suite but not in `test_tf_matches_kinematics.py`, which failed,
+unnoticed, until the course's own verification ran it on 2026-10-06.
+When the servo driver got a speed cap and a tighter range on 2026-12-11,
+the limit test still expected the bare arm, and was red for 18 days. Run
+it before merging anything that touches the description or the
+controllers.
 
 That includes **53 C++ tests** covering the wire protocol, the hardware
 interface (against a fake transport) and the ESP32 firmware's safety
