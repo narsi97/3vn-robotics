@@ -38,13 +38,20 @@ const ui = {
 // used to be asked for every 0.7 s whether or not the last answer had come: on a busy computer those requests took
 // all six of the browser's connections to the app, and Stop waited behind them (2026-12-31).
 const asking = {};
+
+// The app said no, and why. Any other error in a request means that nothing was heard from it.
+async function refusal(r) {
+  const { error } = await r.json().catch(() => ({}));
+  return Object.assign(new Error(error || r.statusText), { refused: true });
+}
+
 async function get(path) {
   if (asking[path]) asking[path].abort();
   const mine = new AbortController();
   asking[path] = mine;
   try {
     const r = await fetch(path, { cache: 'no-store', signal: mine.signal });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    if (!r.ok) throw await refusal(r);
     return await r.json();
   } catch (err) {
     if (mine.signal.aborted) return null;
@@ -61,9 +68,8 @@ async function post(path, body = {}) {
     headers: { 'Content-Type': 'application/json', 'X-Chess-App': '1', ...(ui.state ? { 'X-Chess-Arm': ui.state.mode } : {}) },
     body: JSON.stringify(body),
   });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || r.statusText);
-  return data;
+  if (!r.ok) throw await refusal(r);
+  return r.json().catch(() => ({}));
 }
 
 async function act(path, body, after) {
@@ -228,9 +234,12 @@ async function stop(path) {
   const late = setTimeout(() => lost(true), SILENT);
   // No header of the app's own here, or the browser would first ask the app for leave to send it.
   const other = fetch(OTHER_NAME + path, { method: 'POST', body: JSON.stringify({ press, arm: ui.state && ui.state.mode }) })
-    .then((r) => { if (!r.ok) throw new Error(r.statusText); });
+    .then(async (r) => { if (!r.ok) throw await refusal(r); });
+  const sent = [post(path, { press }), other];
+  // A Rest it refused: the other copy is then answered as if all were well.
+  for (const one of sent) one.catch((err) => { if (err.refused) say(err.message); });
   try {
-    await Promise.any([post(path, { press }), other]);
+    await Promise.any(sent);
     lost(false);
   } catch (err) {
     lost(true);

@@ -969,12 +969,14 @@ class App:
         """
         The arm's move as its mover planned it, for the lab to play (lab_board.handed_out), with where it stands
         ('state'): 'asked', the arm waits for your go; 'going'; or 'only', planned and not to be made (plan
-        only). None before it is planned, and once it is over: the arm then stands elsewhere.
+        only). None before it is planned, or before the arm asks for the go; and once it is over: the arm then
+        stands elsewhere.
         """
         with self.lock:
             job, pending = self.runner.job, (self.pending or {}).get('uci')
         if job is None or job.name != 'move' or not job.started or job.stopped:
             return None
+        asks = job.question is not None            # seen before the answers: the go takes the question away
         if job.meta.get('plan_only') and job.returncode in (None, 0):
             state = 'only'
         elif job.running:
@@ -982,7 +984,7 @@ class App:
         else:
             return None
         plan = lab_board.handed_out(self.paths, job.started)
-        if plan is None or (state == 'only' and plan['move'] != pending):
+        if plan is None or (state == 'only' and plan['move'] != pending) or (state == 'asked' and not asks):
             return None
         return dict(plan, state=state)
 
@@ -1218,9 +1220,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return self._send(400, {'error': 'not JSON'})
         app = self.arms.app
+        # So that the page can read the answer to what it sent by the app's other name.
+        page = self._page() if url.path in SENT_TWICE else None
+        extra = {'Access-Control-Allow-Origin': page} if page else None
         if url.path != '/api/stop' and not self._same_arm(app, body):       # Stop always gets through
             return self._send(409, {'error': f'This page is now connected to the {app.mode_words}: nothing was '
-                                             'done. Look at it again, then press what you want.'})
+                                             'done. Look at it again, then press what you want.'}, extra=extra)
         routes = {
             '/api/connect': lambda: self.arms.connect(body.get('mode'), body.get('anyway') is True).state(),
             '/api/settings': lambda: (app.set_settings(body), app.state())[1],
@@ -1244,12 +1249,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         route = routes.get(url.path)
         if route is None:
             return self._send(404, {'error': 'no such action'})
-        # So that the page can read the answer to what it sent by the app's other name.
-        page = self._page() if url.path in SENT_TWICE else None
         try:
-            return self._send(200, route(), extra={'Access-Control-Allow-Origin': page} if page else None)
+            return self._send(200, route(), extra=extra)
         except (ValueError, RuntimeError) as exc:
-            return self._send(400, {'error': str(exc)})
+            return self._send(400, {'error': str(exc)}, extra=extra)
 
 
 def held_in_jaw(trial):

@@ -838,10 +838,11 @@ class Server(unittest.TestCase):
                 'position': {'d7': 'p', 'e4': 'P'}, 'off': [{'piece': 'P', 'stands': [0.23, -0.18, 0.0]}]}
         path = self.app.paths.out / 'plan.json'
 
-        def job(**changes):
+        def job(asks=True, **changes):
             self.app.runner.job = types.SimpleNamespace(**{
                 'name': 'move', 'started': time.time() - 5, 'running': True, 'stopped': False, 'answers': [],
                 'meta': {}, 'returncode': None, **changes})
+            self.app.runner.job.question = {'id': 1, 'kind': 'go'} if asks else None
 
         def lab():
             is_ = json.loads(self.call('/api/lab/board')[1])
@@ -852,6 +853,9 @@ class Server(unittest.TestCase):
         job()
         self.assertIsNone(lab()[0], 'not planned yet')
         path.write_text(json.dumps(plan))
+        job(asks=False)
+        self.assertIsNone(lab()[0], 'planned, but it does not ask for the go yet: there is nothing to answer')
+        job()
         # As the plan has it: its board, its pieces, the one taken before beside the board.
         state, is_ = lab()
         self.assertEqual(state, 'asked')
@@ -862,6 +866,8 @@ class Server(unittest.TestCase):
         self.assertEqual(is_['pieces'][2]['at'], [0.23, -0.18, 0.0])
         job(answers=[{'question': 'Type go to switch torque on:', 'answer': 'go'}])
         self.assertEqual(lab()[0], 'going')
+        self.app.runner.job.question = None
+        self.assertEqual(lab()[0], 'going', 'the go takes the question away')
         # Over, called off, another run, an earlier move's: the board as the game and the last look have it.
         for why, changes in (('done', {'running': False, 'returncode': 0}), ('stopped', {'stopped': True}),
                              ('not a move', {'name': 'first_look'}), ('an earlier plan', {'started': time.time() + 5})):
@@ -1029,9 +1035,10 @@ class Server(unittest.TestCase):
     def test_only_stop_and_rest_are_taken_by_the_apps_other_name_and_only_from_its_own_page(self):
         port = self.http.server_address[1]
         own, other = f'http://127.0.0.1:{port}', f'http://localhost:{port}'
-        with mock.patch.object(self.app, 'rest', return_value={}) as rest:
+        with mock.patch.object(self.app, 'rest', side_effect=[{}, RuntimeError('nothing was started')]) as rest:
             for origin, path, arm, status in (
                     (own, '/api/stop', 'fake', 200), (other, '/api/stop', 'fake', 200), (other, '/api/rest', 'fake', 200),
+                    (other, '/api/rest', 'fake', 400),                                           # refused, and why
                     (other, '/api/stop', 'real', 200), (other, '/api/rest', 'real', 409),        # a page of the other arm
                     (other, '/api/run', 'fake', 403), (f'http://localhost:{port + 1}', '/api/stop', 'fake', 403),
                     ('http://evil.example', '/api/rest', 'fake', 403), ('null', '/api/stop', 'fake', 403)):
@@ -1044,8 +1051,8 @@ class Server(unittest.TestCase):
                     except urllib.error.HTTPError as exc:
                         got, may_read = exc.code, exc.headers['Access-Control-Allow-Origin']
                     self.assertEqual(got, status)
-                    self.assertEqual(may_read, origin if status == 200 else None)
-        rest.assert_called_once()
+                    self.assertEqual(may_read, None if status == 403 else origin)
+        self.assertEqual(rest.call_count, 2)
 
     def test_asked_again_how_things_stand_the_app_reads_no_record_and_starts_no_program(self):
         # The page asks more than once a second, and each answer took 0.25 s of processor (2026-12-31): the board's
@@ -1799,7 +1806,8 @@ class Page(unittest.TestCase):
             there = true; under[host] += 1;
             reached.push({ host, path: url.pathname, body: how.body || '', headers: Object.keys(how.headers || {}),
               answers: (data) => { ends(); ok({ ok: true, json: async () => data }); },
-              refuses: (error) => { ends(); ok({ ok: false, json: async () => ({ error }) }); } });
+              refuses: (error) => { ends(); ok({ ok: false, json: async () => ({ error }) }); },
+              breaks: () => { ends(); no(new TypeError('Failed to fetch')); } });
           };
           line[host].push(go);
           if (how.signal) how.signal.addEventListener('abort', () => {
@@ -1909,6 +1917,32 @@ class Page(unittest.TestCase):
         self.assertEqual(sent[0][2]['press'], sent[1][2]['press'], 'one press')
         self.assertEqual([s[2].get('arm') for s in sent if s[0] == 'localhost'], ['fake'], 'which arm the page shows')
         self.assertFalse(shown, 'it reached the app')
+
+    def test_a_rest_the_app_refused_is_said_whichever_of_the_two_it_refused(self):
+        # The other copy is then answered as if all were well: it only says that the press had come.
+        for refused, taken in (('127.0.0.1', 'localhost'), ('localhost', '127.0.0.1')):
+            with self.subTest(refused=refused):
+                said, shown = self.page('play', self.SLOW + f'''
+                    $('#btn-rest').click(); await settle();
+                    const by = (host) => got('/api/rest').find((r) => r.host === host);
+                    by('{refused}').refuses('nothing was started'); by('{taken}').answers({{ stopped: true }});
+                    await settle();
+                    return [ui.error, !$('#not-stopped').hidden];''', **self.running())
+                self.assertEqual((said, shown), ('nothing was started', False))
+
+    def test_one_way_to_the_app_that_fails_says_nothing_if_the_other_got_through(self):
+        for path, button in (('/api/stop', '#btn-stop'), ('/api/rest', '#btn-rest')):
+            with self.subTest(path=path):
+                said, shown, both = self.page('play', self.SLOW + f'''
+                    $('{button}').click(); await settle();
+                    const by = (host) => got('{path}').find((r) => r.host === host);
+                    by('localhost').breaks(); by('127.0.0.1').answers({{ stopped: true }}); await settle();
+                    const one = [ui.error, !$('#not-stopped').hidden];
+                    reached.length = 0; $('{button}').click(); await settle();
+                    by('localhost').breaks(); by('127.0.0.1').breaks(); await settle();
+                    return [...one, !$('#not-stopped').hidden];''', **self.running())
+                self.assertEqual((said, shown), (None, False))
+                self.assertTrue(both, 'neither got through')
 
     def test_the_setup_is_asked_for_once_at_a_time_too(self):
         asked = self.page('setup', self.SLOW + '''
