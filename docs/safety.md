@@ -50,8 +50,25 @@ commanding `shoulder_pan_joint` to 180° now stops it at exactly
 They are not redundant. The client **tells you** — it rejects loudly, so
 a programmer error surfaces at the point the intent was expressed. The
 enforcement **prevents it** — silently, for any caller, including one
-that bypasses the client entirely. Note that a clamped goal still reports
-`SUCCEEDED`, which is exactly why the loud layer is still wanted.
+that bypasses the client entirely.
+
+The goal's own verdict does not fill that gap. Measured on the mock on
+2026-12-29, with the pan sent past its limit:
+
+| The goal ends | SO-101 reports | 3VN Arm 1 reports |
+|---|---|---|
+| up to 0.15 rad past the limit | `SUCCEEDED` | `SUCCEEDED` |
+| further past | `ABORTED` | `SUCCEEDED` |
+
+The joint stops at its limit every time, and no verdict says so. Only the
+robot's own log does (`Command of at least one joint is out of limits`,
+with the joint's name), and the goal's result does not carry it. Since
+2026-12-12 the SO-101's controller has tolerances for each joint
+(`constraints` in `so101_controllers.yaml`), so it notices an arm that is
+far from its plan. It cannot say why: an obstacle, a plan too fast for the
+arm and a stalled computer end in the same `path tolerance violation`. The
+3VN Arm 1's controller has no such tolerances. Neither verdict names the
+limit, which is exactly why the loud layer is still wanted.
 
 ## What that is, and what it is not
 

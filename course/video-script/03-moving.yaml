@@ -717,8 +717,21 @@ lessons:
       - q: Why should code ask the controller for its joints instead of carrying a list?
         a: A list is right for one robot. The SO-101's joints are not the names this project's first robot used, and a hardcoded list would have stopped every scenario on it. The controller's own parameter is, by definition, the list it will act on.
     exercise:
-      task: Send a goal with `shoulder_pan` at `3.0` rad — far beyond its 110° limit — to the mock, then read `/joint_states`. Where did the joint end up, and what status did the goal report? Hold on to the answer; Tier 5 is built on it.
-      answer: The joint stops at 1.9199 rad, its limit, because the controller manager clamps commands — and the goal still reports `SUCCEEDED`. A clamped motion is a "successful" motion to somewhere you did not ask for.
+      task: >-
+        Send a goal with `shoulder_pan` at `3.0` rad — far beyond its 110°
+        limit — to the mock, then read `/joint_states`. Do it again with `2.0`
+        rad, only just beyond it. Where did the joint end up each time, and
+        what status did each goal report? Hold on to the answers;
+        Tier 5 is built on them.
+      answer: >-
+        The joint stops at 1.9199 rad, its limit, both times, because the
+        controller manager clamps commands. The first goal reports `ABORTED`:
+        the plan went on without the joint, and the controller gives up on an
+        arm more than 0.25 rad behind its plan. That stops the whole arm, so
+        the other joints end short of their targets too. The second reports
+        `SUCCEEDED`, because the joint ended within 0.15 rad of its goal.
+        That one is a "successful" motion to somewhere you did not ask for,
+        and neither result mentions a limit.
     read:
       - architecture.md
       - decisions/0003-hardware-seam.md

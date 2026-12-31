@@ -412,10 +412,13 @@ lessons:
       **not** — because a clamp that clamps everything would pass the first
       test alone.
 
-      Note one thing the clamp does not do. **A clamped goal still reports
-      `SUCCEEDED`.** The motion went somewhere you did not ask for, and the
-      status says all is well. That is why Tier 5 adds a loud check above
-      the seam as well as this silent one below it.
+      Note one thing the clamp does not do: it does not tell the sender.
+      **A goal that ends just past a limit still reports `SUCCEEDED`.** The
+      motion went somewhere you did not ask for, and the status says all is
+      well. Go far past the limit and the goal is aborted, because the arm
+      is too far from its plan, but that message does not mention a limit
+      either. That is why Tier 5 adds a loud check above the seam as well
+      as this silent one below it.
 
       On the SO-101 this layer runs 14 tests, and skips two, each with
       its reason printed. With `TARGET=feetech` it runs the same 14
@@ -1293,8 +1296,8 @@ lessons:
           check: {did: home, pose: home}
         - do: >-
             Now drive the arm into the bench. It goes, turns red, and is
-            reported, but nothing stopped it: a gap like a clamped goal that
-            still reports `SUCCEEDED`.
+            reported, but nothing stopped it: a gap like a goal just past a
+            joint's limit, which is clamped and still reports `SUCCEEDED`.
           check: {contact: true}
     steps:
       - do: Find every place the workflow uses an input.
