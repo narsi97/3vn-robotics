@@ -63,6 +63,8 @@ SITE_HEADERS = {
     'Permissions-Policy': 'serial=(), camera=(), microphone=(), usb=(), bluetooth=()',
 }
 DEFAULT_PORT = 8754
+#: What the page sends by both of the app's names, so that nothing can hold it up (app.js, stop).
+SENT_TWICE = '/api/stop', '/api/rest'
 HEADER = 'X-Chess-App'
 #: Which arm the page showed when its button was pressed: 'fake' or 'real' (Handler._same_arm).
 ARM_HEADER = 'X-Chess-Arm'
@@ -122,7 +124,7 @@ class App:
         self.retired = False                       # another arm was chosen: nothing starts on this one
         self.runner.before_start += [self._not_retired, self._camera_off]
         self.lock = threading.RLock()
-        self.presses = collections.deque(maxlen=100)       # the presses of Stop taken (_first_of)
+        self.presses = collections.deque(maxlen=100)       # the presses of Stop and Rest taken (_first_of)
         self.pressing = threading.Lock()                   # its own: Stop waits for nothing that `lock` is held for
         self.paths.out.mkdir(parents=True, exist_ok=True)
         self.state_path = self.paths.out / 'app-state.json'
@@ -413,8 +415,8 @@ class App:
 
     def _first_of(self, press):
         """
-        A press of Stop is sent twice, so that nothing can hold it up (app.js, stop). True for the first to
-        come: a second Ctrl-C would call off what the first brought, the question before letting go.
+        A press of Stop, or of Rest during a run, is sent twice, so that nothing can hold it up (app.js, stop).
+        True for the first to come: a second Ctrl-C would call off the question that the first one brought.
         """
         if press is None:
             return True
@@ -433,7 +435,8 @@ class App:
         ended without asking is followed by the letting down. Pressed again it changes nothing: a second
         Ctrl-C would call off the very question it is pressed for, and leave the arm holding.
         """
-        first = self._first_of(press)              # else its other half, a Stop, has stopped the run
+        if not self._first_of(press):
+            return {'stopped': True}
         job = self.runner.job
         if not self.runner.busy():
             self.run('rest')
@@ -442,7 +445,7 @@ class App:
             return {'started': 'rest'}
         if self._rest_next not in job.on_end:
             job.on_end.append(self._rest_next)
-        if first and (not job.stopped or job.stop_late()):
+        if not job.stopped or job.stop_late():
             job.stop()
         return {'stopped': True}
 
@@ -1088,13 +1091,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _same_page(self, path):
         """
-        The app's own page, by the header only it sends. Stop is taken without it too: it also comes by the
-        app's other name (app.js, stop), and there a browser would first ask for leave to send the header.
+        The app's own page, by the header only it sends. Stop and Rest are taken without it too: they also come
+        by the app's other name (app.js, stop), where a browser would first ask for leave to send the header.
         """
         page = self._page()
         if self.headers.get('Origin') and not page:
             return False
-        return self.headers.get(HEADER) == '1' or (path == '/api/stop' and page is not None)
+        return self.headers.get(HEADER) == '1' or (path in SENT_TWICE and page is not None)
 
     def _page(self):
         """The address of the page that asks, as its browser gives it, if it is this app's, else None."""
@@ -1105,12 +1108,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return None
 
-    def _same_arm(self, app):
+    def _same_arm(self, app, body):
         """
         A page left open while another window changed the arm must not move the real one with a button
         that still said pretend. A page that does not say (loaded before it could) only gets the pretend.
         """
-        return self.headers.get(ARM_HEADER, 'fake') == app.mode
+        return (self.headers.get(ARM_HEADER) or body.get('arm') or 'fake') == app.mode
 
     def _send(self, code, body, kind='application/json', extra=None):
         data = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
@@ -1215,7 +1218,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return self._send(400, {'error': 'not JSON'})
         app = self.arms.app
-        if url.path != '/api/stop' and not self._same_arm(app):       # Stop always gets through
+        if url.path != '/api/stop' and not self._same_arm(app, body):       # Stop always gets through
             return self._send(409, {'error': f'This page is now connected to the {app.mode_words}: nothing was '
                                              'done. Look at it again, then press what you want.'})
         routes = {
@@ -1241,8 +1244,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         route = routes.get(url.path)
         if route is None:
             return self._send(404, {'error': 'no such action'})
-        # So that the page can read the answer to a Stop it sent by the app's other name.
-        page = self._page() if url.path == '/api/stop' else None
+        # So that the page can read the answer to what it sent by the app's other name.
+        page = self._page() if url.path in SENT_TWICE else None
         try:
             return self._send(200, route(), extra={'Access-Control-Allow-Origin': page} if page else None)
         except (ValueError, RuntimeError) as exc:

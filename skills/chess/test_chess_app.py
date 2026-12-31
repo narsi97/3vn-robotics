@@ -983,36 +983,40 @@ class Server(unittest.TestCase):
         state = until(lambda s: not s['busy'], 'still running after Stop')
         self.assertEqual(state['arm']['state'], 'holding', 'and the arm was not let go')
 
-    def test_one_press_of_stop_that_comes_two_ways_stops_once(self):
-        # The page sends each press by the app's two names (app.js, stop). A second Ctrl-C would call off the
+    def test_a_press_sent_by_both_of_the_apps_names_counts_once(self):
+        # As the page sends Stop, and Rest during a run (app.js, stop). A second Ctrl-C would call off the
         # question the first brought, whether to let the arm down.
         asks = ("import time\nprint('  torque on, holding', flush=True)\ntry:\n time.sleep(30)\nexcept KeyboardInterrupt:\n"
                 " print('  stopped', flush=True)\n try:\n  input('\\n>>> Support the arm, then press Enter on an empty line "
                 "to release torque; anything else keeps it holding. ')\n except KeyboardInterrupt:\n  print('  still holding')\n")
-        own = {'Origin': self.base}                    # by the other name: no header of the app's own
-        for first, second in (('/api/stop', '/api/stop'), ('/api/rest', '/api/stop'), ('/api/stop', '/api/rest')):
-            with self.subTest(first=first, second=second), mock.patch.object(
-                    self.app, 'mover_argv', return_value=[sys.executable, '-I', '-c', asks]):
-                run = self.app.start('move', ['move'], 'The arm\'s move')
-                self.until(lambda: any('torque on' in line for line in run.output()), 'it never began')
-                if second == '/api/rest':       # its other half here, but not at the run yet: no Ctrl-C of its own
-                    with mock.patch.object(run, 'stop') as ctrl_c:
-                        self.app._first_of('half')
-                        self.app.rest('half')
-                        ctrl_c.assert_not_called()
-                        self.app.rest('whole')
-                        ctrl_c.assert_called_once()
-                headers = {'/api/stop': own, '/api/rest': None}
-                self.assertEqual(self.call(first, {'press': first + second}, headers[first])[0], 200)
-                self.until(lambda: run.state()['question'], 'it never stopped')
-                asked = run.state()['question']
-                self.assertEqual(asked['kind'], 'release')
-                self.assertEqual(self.call(second, {'press': first + second}, headers[second])[0], 200)
-                time.sleep(0.4)
-                self.assertEqual(run.state()['question'], asked, 'the same press: nothing more')
-                self.assertEqual(self.call('/api/stop', {'press': f'after {first}{second}'}, own)[0], 200)
-                self.assertTrue(run.wait(10), 'another press is another Stop')
-                self.assertIn('  still holding', run.output())
+        names = [{'X-Chess-App': '1'}, {'Origin': self.base}]          # by the other name: no header of the app's own
+        for path in ('/api/stop', '/api/rest'):
+            for first, second in (names, names[::-1]):
+                with self.subTest(path=path, first=first), mock.patch.object(
+                        self.app, 'mover_argv', return_value=[sys.executable, '-I', '-c', asks]):
+                    run = self.app.start('move', ['move'], 'The arm\'s move')
+                    self.until(lambda: any('torque on' in line for line in run.output()), 'it never began')
+
+                    def press(headers, n):
+                        body = {'press': f'{path} {first} {n}', 'arm': 'fake'}
+                        self.assertEqual(self.call(path, body, headers)[0], 200)
+                    press(first, 1)
+                    self.until(lambda: run.state()['question'], 'it never stopped')
+                    asked = run.state()['question']
+                    self.assertEqual(asked['kind'], 'release')
+                    press(second, 1)
+                    time.sleep(0.3)
+                    self.assertEqual(run.state()['question'], asked, 'the same press: nothing more')
+                    press(first, 2)
+                    press(second, 2)
+                    if path == '/api/stop':
+                        self.assertTrue(run.wait(10), 'another press is another Stop')
+                        self.assertIn('  still holding', run.output())
+                    else:
+                        time.sleep(0.3)
+                        self.assertEqual(run.state()['question'], asked, 'Rest pressed again waits for its question')
+                        run.answer('')
+                        self.assertTrue(run.wait(10))
 
     def until(self, true, why, timeout=15):
         end = time.monotonic() + timeout
@@ -1020,20 +1024,26 @@ class Server(unittest.TestCase):
             self.assertLess(time.monotonic(), end, why)
             time.sleep(0.02)
 
-    def test_stop_alone_is_taken_by_the_apps_other_name_and_only_from_its_own_page(self):
+    def test_only_stop_and_rest_are_taken_by_the_apps_other_name_and_only_from_its_own_page(self):
         port = self.http.server_address[1]
-        for origin, path, status in ((f'http://127.0.0.1:{port}', '/api/stop', 200), (f'http://localhost:{port}', '/api/stop', 200),
-                                     (f'http://localhost:{port}', '/api/run', 403), (f'http://localhost:{port + 1}', '/api/stop', 403),
-                                     ('http://evil.example', '/api/stop', 403), ('null', '/api/stop', 403)):
-            with self.subTest(origin=origin, path=path):
-                req = urllib.request.Request(self.base + path, data=b'{"press": "1"}', headers={'Origin': origin})
-                try:
-                    with urllib.request.urlopen(req, timeout=20) as r:
-                        got, may_read = r.status, r.headers['Access-Control-Allow-Origin']
-                except urllib.error.HTTPError as exc:
-                    got, may_read = exc.code, exc.headers['Access-Control-Allow-Origin']
-                self.assertEqual(got, status)
-                self.assertEqual(may_read, origin if status == 200 else None)
+        own, other = f'http://127.0.0.1:{port}', f'http://localhost:{port}'
+        with mock.patch.object(self.app, 'rest', return_value={}) as rest:
+            for origin, path, arm, status in (
+                    (own, '/api/stop', 'fake', 200), (other, '/api/stop', 'fake', 200), (other, '/api/rest', 'fake', 200),
+                    (other, '/api/stop', 'real', 200), (other, '/api/rest', 'real', 409),        # a page of the other arm
+                    (other, '/api/run', 'fake', 403), (f'http://localhost:{port + 1}', '/api/stop', 'fake', 403),
+                    ('http://evil.example', '/api/rest', 'fake', 403), ('null', '/api/stop', 'fake', 403)):
+                with self.subTest(origin=origin, path=path, arm=arm):
+                    req = urllib.request.Request(self.base + path, data=json.dumps({'press': '1', 'arm': arm}).encode(),
+                                                 headers={'Origin': origin})
+                    try:
+                        with urllib.request.urlopen(req, timeout=20) as r:
+                            got, may_read = r.status, r.headers['Access-Control-Allow-Origin']
+                    except urllib.error.HTTPError as exc:
+                        got, may_read = exc.code, exc.headers['Access-Control-Allow-Origin']
+                    self.assertEqual(got, status)
+                    self.assertEqual(may_read, origin if status == 200 else None)
+        rest.assert_called_once()
 
     def test_asked_again_how_things_stand_the_app_reads_no_record_and_starts_no_program(self):
         # The page asks more than once a second, and each answer took 0.25 s of processor (2026-12-31): the board's
@@ -1885,16 +1895,18 @@ class Page(unittest.TestCase):
         self.assertEqual((words, disabled, hidden), ('the app is not answering', False, False))
         self.assertIn('switch its power off now', what)
 
-    def test_rest_during_a_run_stops_it_by_the_other_way_and_says_if_rest_itself_was_refused(self):
-        sent, said = self.page('play', self.SLOW + '''
+    def test_rest_during_a_run_is_sent_twice_too_and_both_times_as_rest(self):
+        # As a Stop, its second copy would call off the question that Rest waits for, if Rest is pressed again.
+        sent, shown = self.page('play', self.SLOW + '''
             $('#btn-rest').click(); await settle();
-            const sent = reached.filter((r) => r.path !== '/api/state').map((r) => [r.host, r.path, JSON.parse(r.body).press]);
-            got('/api/stop')[0].answers({ stopped: true }); await settle();
-            got('/api/rest')[0].refuses('This page is now connected to the real arm'); await settle();
-            return [sent, [$('#not-stopped').hidden, $('#toast').textContent]];''', **self.running())
-        self.assertEqual(sorted(s[:2] for s in sent), [['127.0.0.1', '/api/rest'], ['localhost', '/api/stop']])
-        self.assertEqual(sent[0][2], sent[1][2], 'one press')
-        self.assertEqual(said, [True, 'This page is now connected to the real arm'], 'stopped, but not let down')
+            const sent = reached.filter((r) => r.path !== '/api/state').map((r) => [r.host, r.path, JSON.parse(r.body)]);
+            got('/api/rest').find((r) => r.host === 'localhost').answers({ stopped: true });
+            await pass(5000);
+            return [sent, !$('#not-stopped').hidden];''', **self.running())
+        self.assertEqual(sorted(s[:2] for s in sent), [['127.0.0.1', '/api/rest'], ['localhost', '/api/rest']])
+        self.assertEqual(sent[0][2]['press'], sent[1][2]['press'], 'one press')
+        self.assertEqual([s[2].get('arm') for s in sent if s[0] == 'localhost'], ['fake'], 'which arm the page shows')
+        self.assertFalse(shown, 'it reached the app')
 
     def test_the_setup_is_asked_for_once_at_a_time_too(self):
         asked = self.page('setup', self.SLOW + '''

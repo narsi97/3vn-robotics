@@ -226,19 +226,17 @@ async function stop(path) {
   const press = `${Date.now()} ${Math.random()}`;
   const lost = (is) => { ui.stopLost = is; renderNotStopped(ui.state); };
   const late = setTimeout(() => lost(true), SILENT);
-  const own = post(path, { press });
-  // As it is, no header of the app's own: with one, the browser would first ask the app for leave.
-  const other = fetch(`${OTHER_NAME}/api/stop`, { method: 'POST', body: JSON.stringify({ press }) })
+  // No header of the app's own here, or the browser would first ask the app for leave to send it.
+  const other = fetch(OTHER_NAME + path, { method: 'POST', body: JSON.stringify({ press, arm: ui.state && ui.state.mode }) })
     .then((r) => { if (!r.ok) throw new Error(r.statusText); });
   try {
-    await Promise.any([own, other]);
+    await Promise.any([post(path, { press }), other]);
     lost(false);
   } catch (err) {
     lost(true);
   }
   clearTimeout(late);
   refresh();
-  if (path !== '/api/stop') own.catch((err) => say(err.message));       // stopped, but not let down
 }
 
 // ------------------------------------------------------------------ the arm's questions

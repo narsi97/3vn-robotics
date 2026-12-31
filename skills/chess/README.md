@@ -42,13 +42,13 @@ on with the first piece that is not where it goes yet. When a run has not
 stopped after 3 seconds the page says so, and what to do: switch the arm's
 power off, or answer the question the run still waits at.
 
-Each press of Stop is sent to the app twice, by its two names on this computer
-(`127.0.0.1` and `localhost`), and counts once. A browser opens at most six
-connections to one name, for all its tabs together: on 2026-12-31, on a busy
-computer, status requests had taken all six, and a Stop waited behind them
-until it was called off. The page now sends one status request at a time, and
-says when the app has not answered for 3 seconds: what it shows may then be
-old, and Stop can be pressed whatever it says is running.
+Each press of Stop, and of Rest during a run, is sent to the app twice, by its
+two names on this computer (`127.0.0.1` and `localhost`), and counts once. A
+browser opens at most six connections to one name, for all its tabs together:
+on 2026-12-31, on a busy computer, status requests had taken all six, and a
+Stop waited behind them until it was called off. The page now sends one status
+request at a time, and says when the app has not answered for 3 seconds: what
+it shows may then be old, and Stop can be pressed whatever it says is running.
 
 ## The board in the lab
 
