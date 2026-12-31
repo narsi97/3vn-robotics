@@ -749,7 +749,7 @@ class Server(unittest.TestCase):
         self.app = server.App(sf.Paths(ROOT, world), fake_world=world,
                               opener=__import__('camera').FakeOpener(cm.board_at('250,-12,177,25')), seed=1)
         self.addCleanup(self.app.close)
-        self.http = server.serve(self.app, 0)
+        self.http = server.serve(self, 0)
         port = self.http.server_address[1]
         self.http.RequestHandlerClass.port = port
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
@@ -852,6 +852,69 @@ class Server(unittest.TestCase):
         for stands in ('moving', 'waiting', 'still'):
             self.assertIn(f'\n  {stands}: [', words)
         self.assertIn('Switch the arm\\\'s power off now', words.split('moving: [')[1].split('],')[0])
+
+    def both_arms(self):
+        """The server on Arms: the pretend one, and a "real" one in a scratch folder. Nothing is run on it."""
+        lock = tempfile.NamedTemporaryFile()  # noqa: SIM115
+        self.addCleanup(lock.close)
+        patch = mock.patch.object(server, 'REAL_LOCK', pathlib.Path(lock.name))
+        patch.start()
+        self.addCleanup(patch.stop)
+        real = sf.Paths(ROOT, scratch_world(self))
+        fake = self.app
+        make = {'fake': lambda: server.App(fake.paths, fake_world=fake.fake_world, seed=1),
+                'real': lambda: server.App(real, seed=1)}
+        arms = server.Arms(make, 'fake')
+        self.addCleanup(arms.close)
+        self.http.RequestHandlerClass.arms = arms
+        return arms, make
+
+    def press(self, path, body, arm):
+        status, said = self.call(path, body, {'X-Chess-App': '1', 'X-Chess-Arm': arm})
+        return status, json.loads(said)
+
+    def test_the_page_changes_between_the_pretend_arm_and_the_real_one(self):
+        arms, make = self.both_arms()
+        status, state = self.press('/api/connect', {'mode': 'real'}, 'fake')
+        self.assertEqual((status, state['mode']), (200, 'real'))
+        self.assertEqual(state['data'], str(arms.app.paths.data))
+        self.assertNotEqual(arms.app.paths.data, self.app.paths.data, 'each has its own records')
+        with self.assertRaisesRegex(RuntimeError, 'Another chess app'):
+            server.Arms(make, 'real')
+        # The real arm left up: said first, and left only if you mean it.
+        arms.app.arm = {'state': 'waiting over the board', 'since': None, 'by': None}
+        status, said = self.press('/api/connect', {'mode': 'fake'}, 'real')
+        self.assertEqual((status, arms.app.mode), (400, 'real'))
+        self.assertIn('Press Rest first', said['error'])
+        status, state = self.press('/api/connect', {'mode': 'fake', 'anyway': True}, 'real')
+        self.assertEqual((status, state['mode']), (200, 'fake'))
+        server.Arms(make, 'real').close()           # the real arm is free again
+        self.assertEqual(self.press('/api/connect', {'mode': 'other'}, 'fake')[0], 400)
+
+    def test_a_page_that_shows_the_pretend_arm_cannot_press_the_real_ones_buttons(self):
+        arms, _ = self.both_arms()
+        old = arms.app
+        arms.connect('real')
+        with mock.patch.object(arms.app, 'start') as start:
+            self.assertEqual(self.press('/api/run', {'kind': 'rest'}, 'fake')[0], 409)
+            self.assertEqual(self.call('/api/run', {'kind': 'rest'})[0], 409, 'a page that does not say')
+            start.assert_not_called()
+            self.assertEqual(self.press('/api/stop', {}, 'fake')[0], 200, 'Stop always gets through')
+            self.assertEqual(self.press('/api/run', {'kind': 'rest'}, 'real')[0], 200)
+            start.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, 'other arm'):
+            old.run('rest')                         # a press that was on its way as the arm changed
+        self.assertIsNone(old.runner.job)
+
+    def test_the_arm_does_not_change_while_a_run_is_going(self):
+        arms, _ = self.both_arms()
+        arms.app.runner.job = mock.Mock(running=True, title='A move')
+        try:
+            status, said = self.press('/api/connect', {'mode': 'real'}, 'fake')
+        finally:
+            arms.app.runner.job = None
+        self.assertEqual((status, arms.app.mode, arms.app.retired), (400, 'fake', False))
+        self.assertIn('A move is still running', said['error'])
 
     def test_a_bad_pieces_file_is_not_saved(self):
         before = self.app.paths.pieces.read_text()
@@ -1345,6 +1408,25 @@ class Page(unittest.TestCase):
                                                'look': look}, default=str))
         self.assertEqual(ran.returncode, 0, ran.stderr)
         return json.loads(ran.stdout)
+
+    def test_the_page_says_which_arm_it_has_and_changes_it(self):
+        look = '''const [strip, words] = [$('#connection'), $('#connection-words')];
+                  const pressed = ['fake', 'real'].map((m) => $(`#connect-${m}`).attrs['aria-pressed']);
+                  const off = ['fake', 'real'].map((m) => Boolean($(`#connect-${m}`).disabled));
+                  %s
+                  return [strip.dataset.mode, words.textContent, pressed, off, posted];'''
+        press = "$('#connect-real').click(); await settle();"
+        mode, words, pressed, off, posted = self.page('play', look % press)
+        self.assertEqual((mode, pressed, off), ('fake', ['true', 'false'], [False, False]))
+        self.assertIn('Nothing real moves', words)
+        self.assertEqual(posted, [['/api/connect', {'mode': 'real', 'anyway': False}]])
+        real = {'mode': 'real', 'arm': {'state': 'limp', 'port': '/dev/cu.usbmodem1', 'ports': ['/dev/cu.usbmodem1']}}
+        mode, words, pressed, _, _ = self.page('play', look % '', **real)
+        self.assertEqual((mode, pressed), ('real', ['false', 'true']))
+        self.assertIn('/dev/cu.usbmodem1: what you start here moves it', words)
+        job = {'name': 'reach', 'title': 'Working out the reach map', 'meta': {}, 'question': None, 'stopping': None,
+               'stopped': False, 'started': 1.0, 'log': [], 'output': []}
+        self.assertEqual(self.page('play', look % '', busy=True, job=job)[3], [False, True], 'not during a run')
 
     def test_the_run_card_and_the_header_say_the_same_in_the_same_colour(self):
         question = {'id': 1, 'kind': 'go', 'text': 'Switch torque on?', 'buttons': []}

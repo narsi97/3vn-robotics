@@ -11,6 +11,8 @@ Terminal would, its questions turned into buttons.
 
     .venv-host/bin/python -I skills/chess/app/server.py [--port 8754] [--fake WORLD]
 
+Either way the page says which arm it is connected to, and changes it (Arms).
+
 Setup, Play and Records: see setup_flow.py, game.py and records.py. Only
 this computer can reach it (127.0.0.1), and a page from anywhere else
 cannot press its buttons.
@@ -18,6 +20,7 @@ cannot press its buttons.
 
 import argparse
 import datetime
+import fcntl
 import http.server
 import json
 import os
@@ -48,6 +51,14 @@ import setup_flow as sf  # noqa: E402
 STATIC = HERE / 'static'
 DEFAULT_PORT = 8754
 HEADER = 'X-Chess-App'
+#: Which arm the page showed when its button was pressed: 'fake' or 'real' (Handler._same_arm).
+ARM_HEADER = 'X-Chess-Arm'
+#: The pretend datasets/ folder, unless --fake names another.
+DEMO = ROOT / 'datasets/chess-app-demo'
+#: Held by the one chess app connected to the real arm, whichever checkout it runs from.
+REAL_LOCK = pathlib.Path(f'/tmp/3vn-chess-app-real-arm-{os.getuid()}.lock')
+#: The arm holds itself up with its motors on.
+HOLDING = ('held upright', 'waiting over the board', 'holding')
 
 DEFAULTS = {
     'camera': None,             # the wrist camera's number; None: the board record's, else 0
@@ -95,7 +106,8 @@ class App:
         self.stockfish = stockfish
         self.seed = seed
         self.runner = jobs.Runner()
-        self.runner.before_start.append(self._camera_off)
+        self.retired = False                       # another arm was chosen: nothing starts on this one
+        self.runner.before_start += [self._not_retired, self._camera_off]
         self.lock = threading.RLock()
         self.paths.out.mkdir(parents=True, exist_ok=True)
         self.state_path = self.paths.out / 'app-state.json'
@@ -126,6 +138,14 @@ class App:
     @property
     def fake(self):
         return self.fake_world is not None
+
+    @property
+    def mode(self):
+        return 'fake' if self.fake else 'real'
+
+    @property
+    def mode_words(self):
+        return 'pretend arm' if self.fake else 'real arm'
 
     def _default_opener(self):
         if self.fake:
@@ -242,6 +262,27 @@ class App:
         if self.settings.get('camera') is not None:
             return str(self.settings['camera'])
         return str((self.board_record() or {}).get('camera', '0'))
+
+    # -- leaving this arm for the other
+    def _not_retired(self, job):
+        if self.retired:
+            raise RuntimeError('The page was connected to the other arm meanwhile: nothing was started.')
+
+    def retire(self):
+        """Nothing starts here from now on. Refused while a run is going."""
+        with self.runner.lock:                     # as Runner.start takes it: no run slips in between
+            if self.runner.busy():
+                raise RuntimeError(f'{self.runner.job.title} is still running: wait for it, or press Stop, '
+                                   'before you connect to the other arm.')
+            self.retired = True
+
+    def leaving(self):
+        """What to know before leaving the real arm for the pretend one, or None."""
+        if self.fake or not (self.held or self.arm.get('state') in HOLDING):
+            return None
+        piece = f', the {self.held["piece"]} in its jaw' if self.held else ''
+        return (f'The real arm was last left holding itself up{piece}. It stays so, and Rest will not let it '
+                'down while the page is on the pretend arm. Press Rest first, unless its power is off.')
 
     # -- the camera check
     def _camera_off(self, job):
@@ -379,7 +420,7 @@ class App:
     def _rest_next(self, job):
         """After a run stopped for Rest: let the arm down, if it holds itself and was not asked about yet."""
         asked = any('release torque' in line for line in job.output())
-        if not asked and self.arm.get('state') in ('held upright', 'waiting over the board', 'holding'):
+        if not asked and self.arm.get('state') in HOLDING:
             self.run('rest')
 
     def answer(self, text, question_id=None):
@@ -879,7 +920,9 @@ class App:
             self._follow_instead(job)
         ports = self.ports()
         return {
-            'mode': 'fake' if self.fake else 'real',
+            'mode': self.mode,
+            'data': str(self.paths.data),
+            'leaving': self.leaving(),
             'arm': dict(self.arm, port=ports[0] if len(ports) == 1 else None, ports=ports),
             'camera': dict(self.preview.state(), wrist=self.camera_number()),
             'job': self.job_state(),
@@ -896,10 +939,81 @@ class App:
         self.opponent.close()
 
 
+# ------------------------------------------------------------------ which arm
+
+class Arms:
+    """
+    The arm the page is connected to, pretend or real, and the change from one to the other. Each has
+    its own App on its own datasets/ folder (game, board, trials), so nothing pretend gets into the
+    real records. One chess app at a time has the real arm (REAL_LOCK).
+    """
+
+    def __init__(self, make, mode):
+        self.make = make                           # {'fake': a function giving that App, 'real': ...}
+        self.changing = threading.Lock()
+        self.real = None                           # the open REAL_LOCK, while connected to the real arm
+        self.app = self._open(mode)
+
+    def _open(self, mode):
+        if mode == 'real':
+            self._take_real()
+        try:
+            return self.make[mode]()
+        except BaseException:
+            if mode == 'real':
+                self._leave_real()
+            raise
+
+    def _take_real(self):
+        lock = open(REAL_LOCK, 'a+')  # noqa: SIM115
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.seek(0)
+            who = lock.read().strip()
+            lock.close()
+            raise RuntimeError('Another chess app on this computer is connected to the real arm'
+                               f'{f" ({who})" if who else ""}: close it, or set it to the pretend arm, '
+                               'first.') from None
+        lock.truncate(0)
+        lock.write(f'process {os.getpid()}, in {ROOT}')
+        lock.flush()
+        self.real = lock
+
+    def _leave_real(self):
+        if self.real:
+            self.real.close()                      # and with it the lock
+            self.real = None
+
+    def connect(self, mode, anyway=False):
+        if mode not in self.make:
+            raise ValueError('the arm is fake or real')
+        with self.changing:
+            old = self.app
+            if old.mode == mode:
+                return old
+            if old.leaving() and not anyway:
+                raise ValueError(old.leaving())
+            old.retire()
+            try:
+                self.app = self._open(mode)
+            except BaseException:
+                old.retired = False
+                raise
+            old.close()
+            if mode != 'real':
+                self._leave_real()
+            return self.app
+
+    def close(self):
+        self.app.close()
+        self._leave_real()
+
+
 # ------------------------------------------------------------------ HTTP
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    app = None
+    arms = None
     port = DEFAULT_PORT
     server_version = 'chess-app'
 
@@ -920,6 +1034,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return False
         return self.headers.get(HEADER) == '1'
 
+    def _same_arm(self, app):
+        """
+        A page left open while another window changed the arm must not move the real one with a button
+        that still said pretend. A page that does not say (loaded before it could) only gets the pretend.
+        """
+        return self.headers.get(ARM_HEADER, 'fake') == app.mode
+
     def _send(self, code, body, kind='application/json', extra=None):
         data = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
         self.send_response(code)
@@ -937,7 +1058,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(403, {'error': 'only this computer'})
         url = urllib.parse.urlparse(self.path)
         path = url.path
-        app = self.app
+        app = self.arms.app
         try:
             if path in ('/', '/index.html'):
                 return self._file(STATIC / 'index.html')
@@ -981,9 +1102,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', f'multipart/x-mixed-replace; boundary={boundary}')
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
+        preview = self.arms.app.preview
         try:
             while True:
-                frame = self.app.preview.frame()
+                frame = preview.frame()
                 if frame is None:
                     break
                 self.wfile.write(f'--{boundary}\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame)}'
@@ -1002,8 +1124,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b'{}') if length else {}
         except ValueError:
             return self._send(400, {'error': 'not JSON'})
-        app = self.app
+        app = self.arms.app
+        if url.path != '/api/stop' and not self._same_arm(app):       # Stop always gets through
+            return self._send(409, {'error': f'This page is now connected to the {app.mode_words}: nothing was '
+                                             'done. Look at it again, then press what you want.'})
         routes = {
+            '/api/connect': lambda: self.arms.connect(body.get('mode'), body.get('anyway') is True).state(),
             '/api/settings': lambda: (app.set_settings(body), app.state())[1],
             '/api/camera/open': lambda: app.camera_open(body.get('number', app.camera_number())),
             '/api/camera/close': lambda: (app.preview.close(), {'ok': True})[1],
@@ -1051,37 +1177,42 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
-def serve(app, port=DEFAULT_PORT, host='127.0.0.1'):
-    handler = type('BoundHandler', (Handler,), {'app': app, 'port': port})
+def serve(arms, port=DEFAULT_PORT, host='127.0.0.1'):
+    """`arms`: Arms, or anything with the App in use as its `app`."""
+    handler = type('BoundHandler', (Handler,), {'arms': arms, 'port': port})
     return Server((host, port), handler)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('--port', type=int, default=int(os.environ.get('CHESS_APP_PORT', DEFAULT_PORT)))
-    p.add_argument('--fake', metavar='WORLD', help='run on the fakes, in this pretend datasets/ folder '
+    p.add_argument('--fake', metavar='WORLD', help='start on the fakes, in this pretend datasets/ folder '
                                                     '(inside the repository; made if missing)')
     p.add_argument('--new', action='store_true', help='with --fake: start the pretend world afresh')
     p.add_argument('--pace', type=float, default=0.4, help='with --fake: real seconds per arm motion')
     p.add_argument('--no-browser', action='store_true')
     args = p.parse_args(argv)
+    world = ROOT / args.fake if args.fake else DEMO        # an absolute one stays as it is
     if args.fake:
-        import fake_mover  # noqa: PLC0415
-        world = pathlib.Path(args.fake)
-        world = world if world.is_absolute() else ROOT / world
         if not world.resolve().is_relative_to(ROOT):
             p.error('the pretend world has to be inside the repository (chess_mover writes paths from its top)')
         if args.new and world.exists():
             import shutil  # noqa: PLC0415
             shutil.rmtree(world)
+
+    def pretend():
         if not (world / 'world.yaml').exists():
+            import fake_mover  # noqa: PLC0415
             fake_mover.make_world(world)
-        app = App(sf.Paths(ROOT, world), fake_world=world, pace=args.pace)
-    else:
-        app = App(sf.Paths(ROOT))
-    server = serve(app, args.port)
+        return App(sf.Paths(ROOT, world), fake_world=world, pace=args.pace)
+    try:
+        arms = Arms({'fake': pretend, 'real': lambda: App(sf.Paths(ROOT))}, 'fake' if args.fake else 'real')
+    except RuntimeError as exc:
+        print(f'  {exc}', file=sys.stderr)
+        return 1
+    server = serve(arms, args.port)
     url = f'http://127.0.0.1:{args.port}/'
-    print(f'  the chess app: {url}' + ('  (on the fakes: no arm, no camera)' if app.fake else ''), flush=True)
+    print(f'  the chess app: {url}' + f'  (connected to the {arms.app.mode_words}; the page can change it)', flush=True)
     print('  Ctrl-C here stops it (a run going is stopped first, the arm left holding).', flush=True)
     if not args.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
@@ -1096,7 +1227,7 @@ def main(argv=None):
     finally:
         print('\n  closing: stopping any run first', flush=True)
         server.server_close()
-        app.close()
+        arms.close()
     return 0
 
 

@@ -34,7 +34,13 @@ a { color: var(--3vn-link); }
 .status .label { font-weight: 400; }
 .status .value { overflow: hidden; text-overflow: ellipsis; }
 .banner { background: var(--3vn-warning-bg); color: var(--3vn-warning); font-size: 13.5px; font-weight: 600;
-  padding: 7px max(20px, 50vw - 670px); }
+  padding: 7px max(20px, 50vw - 670px); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.banner[hidden] { display: none; }
+.banner[data-mode="real"] { background: var(--3vn-accent); color: var(--3vn-accent-text); }
+#connection-words { flex: 1 1 320px; }
+.which-arm { display: inline-flex; gap: 6px; }
+.which-arm button { padding: 3px 12px; background: transparent; color: inherit; border-color: currentColor; }
+.which-arm button[aria-pressed="true"] { background: var(--3vn-surface); color: var(--3vn-text); border-color: var(--3vn-surface); }
 
 button { font: inherit; font-weight: 600; border-radius: var(--3vn-radius-pill); padding: 7px 16px; cursor: pointer; border: 1px solid transparent; }
 button.primary { background: var(--3vn-accent); color: var(--3vn-accent-text); }

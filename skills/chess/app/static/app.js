@@ -41,7 +41,9 @@ async function get(path) {
 
 async function post(path, body = {}, within = null) {
   const r = await fetch(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Chess-App': '1' },
+    method: 'POST',
+    // The arm this page shows: the app refuses the button if it is connected to the other one by now.
+    headers: { 'Content-Type': 'application/json', 'X-Chess-App': '1', ...(ui.state ? { 'X-Chess-Arm': ui.state.mode } : {}) },
     body: JSON.stringify(body), signal: within ? AbortSignal.timeout(within) : null,
   });
   const data = await r.json().catch(() => ({}));
@@ -75,8 +77,40 @@ function say(text) {
 
 // ------------------------------------------------------------------ the bar: arm, camera, run, Stop, Rest
 
+// Which arm the page is connected to, on every view, and the change to the other.
+function renderConnection(s) {
+  const real = s.mode === 'real';
+  const port = s.arm.port;
+  const box = $('#connection');
+  box.hidden = false;
+  box.dataset.mode = s.mode;
+  box.title = `Its game and records: ${s.data}`;
+  $('#connection-words').textContent = !real
+    ? 'Test: a pretend arm and camera. Nothing real moves, and it has its own board, game and records.'
+    : port ? `Real arm on ${port}: what you start here moves it.`
+      : 'Real arm chosen, but its servo board was not found: plug in its USB cable and switch its power on.';
+  document.title = `${real ? 'Real arm' : 'Test'} · Chess with the arm · 3VN Robotics`;
+  for (const mode of ['fake', 'real']) {
+    const b = $(`#connect-${mode}`);
+    const on = mode === s.mode;
+    b.setAttribute('aria-pressed', String(on));
+    b.disabled = s.busy && !on;
+    b.title = b.disabled ? 'A run is going: wait for it to end, or press Stop, to change the arm' : '';
+  }
+}
+
+function connect(mode) {
+  const s = ui.state;
+  if (!s || s.mode === mode) return;
+  const ask = mode === 'real'
+    ? 'Connect to the real arm? Nothing moves by connecting. After that, the moves and setup steps you start move the real arm: keep clear of it, with its power switch in reach.'
+    : s.leaving && `${s.leaving}\n\nChange to the pretend arm anyway?`;
+  if (ask && !window.confirm(ask)) return;
+  act('/api/connect', { mode, anyway: Boolean(s.leaving) });     // refresh() then loads the page afresh
+}
+
 function renderBar(s) {
-  $('#fake-banner').hidden = s.mode !== 'fake';
+  renderConnection(s);
   const arm = Object.assign({}, s.arm || {});
   if (s.busy && s.job) {
     // While a run holds the arm: its torque as the run's own words last said it.
@@ -1138,6 +1172,7 @@ $('#btn-undo').addEventListener('click', () => act('/api/game/undo', {}, (out) =
   say(`Taken back: ${out.taken_back.join(', ')}. Put the pieces back on the real board too.`);
 }));
 $('#btn-new').addEventListener('click', newGame);
+for (const mode of ['fake', 'real']) $(`#connect-${mode}`).addEventListener('click', () => connect(mode));
 $('#copy-fen').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(ui.state.game.fen); say('FEN copied.'); } catch (err) { say('Could not copy: select it by hand.'); }
 });
@@ -1159,6 +1194,8 @@ function showView() {
 async function refresh() {
   let s;
   try { s = await get('/api/state'); } catch (err) { chip('#chip-run', 'the app is not answering', 'bad'); return; }
+  // The other arm, chosen here or in another window: another game, board and records.
+  if (ui.state && ui.state.mode !== s.mode) { location.reload(); return; }
   const ended = ui.wasBusy && !s.busy;
   const cameraChanged = ui.state && ui.state.camera && s.camera.open !== ui.state.camera.open;
   ui.state = s;

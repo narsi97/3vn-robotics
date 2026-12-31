@@ -74,6 +74,19 @@ its square's middle, the arm stops and says so. Another piece, or a king not
 seen surely, is tried once more where it was, moved by what the camera saw of
 the board down there.
 
+## The pretend arm or the real one
+
+The strip under the app's header says which arm the page is connected to, on
+every view, and changes it: **Test (pretend arm)** or **Real arm**. `make
+chess-app` starts on the real one, `make chess-app FAKE=1` on the pretend one.
+Each has its own board, game and records (`datasets/` and
+`datasets/chess-app-demo/`; the strip's tooltip names the folder), so setting
+up one does not set up the other.
+
+The arm does not change while a run is going. A page left open on the pretend
+arm cannot press a button once another window has changed to the real one, all
+but Stop. One chess app on the computer has the real arm at a time.
+
 ## Correcting the arm by hand
 
 Over each piece, before it goes down, the arm asks whether the jaw is lined up,

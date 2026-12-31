@@ -30,7 +30,13 @@
     </div>
   </div>
 </header>
-<div id="fake-banner" class="banner" hidden>Pretend arm and camera: nothing real moves. The arm is simulated and the camera sees a drawn board.</div>
+<div id="connection" class="banner" hidden>
+  <span id="connection-words"></span>
+  <span class="which-arm" role="group" aria-label="Which arm this page is connected to">
+    <button type="button" id="connect-fake">Test (pretend arm)</button>
+    <button type="button" id="connect-real">Real arm</button>
+  </span>
+</div>
 
 <section id="not-stopped" class="question" data-kind="go" role="alert" hidden>
   <div class="q-head"><span class="q-tag">Stop did not work</span></div>
