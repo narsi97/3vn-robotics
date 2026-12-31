@@ -50,7 +50,8 @@ async function get(path) {
   const mine = new AbortController();
   asking[path] = mine;
   try {
-    const r = await fetch(path, { cache: 'no-store', signal: mine.signal });
+    // The header: this is the page that asks, with Stop on it. Without one open, Auto gives no go.
+    const r = await fetch(path, { cache: 'no-store', signal: mine.signal, headers: { 'X-Chess-App': '1' } });
     if (!r.ok) throw await refusal(r);
     return await r.json();
   } catch (err) {
@@ -189,7 +190,7 @@ function renderSilence() {
 // How the run stands, in words and a colour: the same in the header and on the run's card.
 function runStands(s) {
   if (s.busy && s.job.stopping) return lateStop(s) ? ['did not stop', 'bad'] : ['stopping…', 'warn'];
-  if (s.busy) return openQuestion(s) ? ['waiting for you', 'warn'] : ['running', 'ok'];
+  if (s.busy) return autoGoes(s) ? ['about to move', 'warn'] : openQuestion(s) ? ['waiting for you', 'warn'] : ['running', 'ok'];
   if (!s.last) return ['nothing running', 'idle'];
   if (s.last.ok) return ['done', 'idle'];
   return s.last.stopped ? ['stopped', 'idle'] : ['did not finish', 'bad'];
@@ -286,6 +287,12 @@ function openQuestion(s) {
   return job && job.question && ui.answered !== `${job.started}:${job.question.id}` ? job.question : null;
 }
 
+// The go that Auto is about to give by itself, or null.
+function autoGoes(s) {
+  const q = openQuestion(s);
+  return q && q.auto_s != null ? q : null;
+}
+
 // No question now, but one you wait for, or an answer still on its way: what to expect, said where the buttons
 // come. With nothing there, Rest and Stop were pressed again, which called off what they were pressed for.
 function comingUp(s) {
@@ -306,7 +313,9 @@ function renderQuestion(s) {
   const q = openQuestion(s);
   const box = $('#question');
   const coming = q ? null : comingUp(s);
+  const goes = autoGoes(s);
   box.hidden = !q && !coming;
+  $('#q-tag').textContent = goes ? 'About to move' : 'The arm asks';
   if (!q) {
     box.dataset.id = '';
     box.dataset.key = '';
@@ -320,16 +329,27 @@ function renderQuestion(s) {
     }
     return;
   }
+  if (goes) {
+    $('#q-text').textContent = `Hands off the board: the arm moves in ${Math.max(1, Math.ceil(q.auto_s))} s`;
+  }
   // Each run numbers its questions from 1: the run's start tells two runs' questions apart.
-  if (box.dataset.key === `${job.started}:${q.id}`) return;
-  box.dataset.key = `${job.started}:${q.id}`;
+  const key = [job.started, q.id, Boolean(goes), s.auto].join(':');
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
   box.dataset.id = String(q.id);
   box.dataset.kind = q.kind;
-  $('#q-run').textContent = job.title;
-  $('#q-text').textContent = q.text;
-  $('#q-note').textContent = NOTES[q.kind] || '';
+  $('#q-run').textContent = s.auto && !goes ? `${job.title} · Auto leaves this one to you` : job.title;
   const buttons = $('#q-buttons');
   buttons.replaceChildren();
+  if (goes) {
+    $('#q-note').textContent = 'Auto is on. If it should not move, press Stop.';
+    $('#q-pad').replaceChildren();
+    $('#q-form').hidden = true;
+    buttons.append(el('button', { class: 'danger', onclick: () => stop('/api/stop') }, 'Stop'));
+    return;
+  }
+  $('#q-text').textContent = q.text;
+  $('#q-note').textContent = NOTES[q.kind] || '';
   const form = $('#q-form');
   form.hidden = !!q.buttons;
   $('#q-pad').replaceChildren(...(q.pad ? handPad(s, q) : q.picture ? clickPicture(q, buttons) : []));
@@ -432,6 +452,23 @@ $('#q-form').addEventListener('submit', (e) => {
 $('#q-skip').addEventListener('click', () => answer('', Number($('#question').dataset.id)));
 $('#btn-stop').addEventListener('click', () => stop('/api/stop'));
 $('#btn-rest').addEventListener('click', () => (busy() ? stop('/api/rest') : act('/api/rest')));
+
+// ------------------------------------------------------------------ Auto
+
+// The app presses the arm's buttons for you (jobs.py, Auto): the switch, what it asks of you, and on every view that
+// it is on.
+function renderAuto(s) {
+  $('#auto').checked = s.auto;
+  $('#auto-card').dataset.on = String(s.auto);
+  $('#chip-auto').hidden = !s.auto;
+  $('#auto-words').textContent = inLab(s)
+    ? (s.auto ? 'On: the arm makes its moves without waiting for your go. Stop switches Auto off.' : 'Off: the arm waits for your go before each move.')
+    : s.auto ? 'On: once you click your move, the arm makes its own without asking, except what it cannot judge itself. So move your '
+      + 'piece on the board first, take your hand away, then click. Keep the table round the arm clear. Stop or Rest switches Auto off.'
+    : `Off: the arm asks before it moves${s.settings.step ? ', and at each step on the way' : ''}.`;
+}
+
+$('#auto').addEventListener('change', (e) => act('/api/auto', { on: e.target.checked }));
 
 // ------------------------------------------------------------------ the run's progress
 
@@ -864,7 +901,7 @@ function renderPlay(force = false) {
   const g = s.game;
   const job = s.job;
   const sig = JSON.stringify([g, s.busy, job && [job.name, job.question && job.question.id, job.stopping, (job.log || []).length,
-    (job.output || []).length], s.job_look, s.last, s.arm, ui.picked, ui.promo, ui.choosing, ui.answered]);
+    (job.output || []).length], s.auto, s.job_look, s.last, s.arm, ui.picked, ui.promo, ui.choosing, ui.answered]);
   if (!force && sig === ui.playSig) return;
   ui.playSig = sig;
   if (!g.arm_turn) ui.choosing = false;
@@ -914,10 +951,10 @@ function renderTurn(s) {
   } else if (s.busy && job && job.name === 'move') {
     parts.push(el('p', { class: 'eyebrow' }, `The arm's move · ${SIDE[g.arm_side]}`),
       el('p', { class: 'big' }, `The arm is making ${(g.pending && g.pending.san) || job.meta.move}`),
-      el('p', {}, openQuestion(s) ? 'It is waiting for you: answer its question at the top of the page.'
-        : job.question ? 'Your answer is on its way to it.'
+      el('p', {}, openQuestion(s) && !autoGoes(s) ? 'It is waiting for you: answer its question at the top of the page.'
+        : job.question && !autoGoes(s) ? 'Your answer is on its way to it.'
         : lateStop(s) ? 'Stop did not work: what to do is at the top of the page.'
-        : inLab(s) ? labMoves(job)
+        : inLab(s) ? labMoves(s)
         : 'Keep your hands clear of the board until it has stopped and it is your turn. Stop (top right) holds it where it is.'));
   } else if (s.busy) {
     parts.push(el('p', { class: 'eyebrow' }, 'Wait'),
@@ -943,8 +980,8 @@ function renderTurn(s) {
 }
 
 // The lab's arm at its move: first it works the way out, then it goes, over there.
-function labMoves(job) {
-  if (!(job.output || []).some((l) => l.includes('torque on, holding'))) return 'It works out its way. That takes a few seconds, then it asks for your go.';
+function labMoves(s) {
+  if (!(s.job.output || []).some((l) => l.includes('torque on, holding'))) return `It works out its way. That takes a few seconds, then it ${s.auto ? 'goes' : 'asks for your go'}.`;
   return ['It moves in the lab. Stop (top right) calls the move off: the arm and the pieces go back to where they were. ',
     labLink('Watch it in the lab')];
 }
@@ -1218,7 +1255,7 @@ function renderPlaySettings(s, force = false) {
   const g = s.game;
   const st = s.settings;
   ui.newGame = ui.newGame || { kinds: [...st.kinds], arm_side: st.arm_side };
-  const sig = JSON.stringify([st, g.opponent_note, g.stockfish, s.busy, ui.newGame]);
+  const sig = JSON.stringify([st, g.opponent_note, g.stockfish, s.busy, s.auto, ui.newGame]);
   if (!force && (sig === ui.settingsSig || box.contains(document.activeElement))) return;
   ui.settingsSig = sig;
   const set = (changes) => act('/api/settings', changes);
@@ -1247,8 +1284,9 @@ function renderPlaySettings(s, force = false) {
         el('div', { class: 'row tight' }, el('select', { 'aria-label': 'How fast the arm moves', onchange: (e) => set({ times: Number(e.target.value) }) },
           [1, 2, 4].map((n) => el('option', { value: n, selected: st.times === n }, `${n === 1 ? '' : `${n} times `}as fast as the real arm`))))] : [])),
     ...(inLab(s) ? [] : [
-      check('step', 'Ask before each phase of a move', 'to the grip, the lift, the put-down: each waits for Go on'),
-      check('correct', 'Let me correct the arm', 'over each piece it always asks; with this on, also down at it, before it grips and lets go'),
+      check('step', 'Ask before each phase of a move', s.auto ? 'Auto is on: nothing waits for you' : 'to the grip, the lift, the put-down: each waits for Go on'),
+      check('correct', 'Let me correct the arm', s.auto ? 'Auto is on: it asks only where it could not bring its jaw over the piece'
+        : 'over each piece it always asks; with this on, also down at it, before it grips and lets go'),
       check('look', 'Look for the board before each move', 'in case it was nudged since the last look')]),
     el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: st.wait === 'board',
       onchange: (e) => set({ wait: e.target.checked ? 'board' : 'upright' }) }),
@@ -1312,6 +1350,7 @@ async function refresh() {
   renderBar(s);
   renderNotStopped(s);
   renderQuestion(s);
+  renderAuto(s);
   renderRun(s);
   if (ui.view === 'setup') {
     if (ended || cameraChanged) await loadSetup(true); else loadSetup();

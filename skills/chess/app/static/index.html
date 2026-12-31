@@ -28,6 +28,7 @@
       <div class="state-chip" id="chip-arm" data-tone="idle" title="The arm"><span class="label">Arm</span><span class="value">…</span></div>
       <div class="state-chip" id="chip-camera" data-tone="idle" title="The wrist camera"><span class="label">Camera</span><span class="value">…</span></div>
       <div class="state-chip" id="chip-run" data-tone="idle" title="What is running"><span class="label">Run</span><span class="value">…</span></div>
+      <div class="state-chip" id="chip-auto" data-tone="warn" title="The arm makes its moves without asking you. The switch is on the Play page" hidden><span class="label">Auto</span><span class="value">on</span></div>
     </div>
   </div>
 </header>
@@ -47,7 +48,7 @@
 </section>
 
 <section id="question" class="question" hidden>
-  <div class="q-head"><span class="q-tag">The arm asks</span><span id="q-run"></span></div>
+  <div class="q-head"><span class="q-tag" id="q-tag">The arm asks</span><span id="q-run"></span></div>
   <p id="q-text"></p>
   <p id="q-note" class="q-note"></p>
   <div id="q-pad" class="q-pad"></div>
@@ -76,6 +77,10 @@
       </div>
       <div class="side-col">
         <div id="turn-card" class="card"></div>
+        <div id="auto-card" class="card">
+          <label>Auto<input type="checkbox" role="switch" id="auto" aria-describedby="auto-words"></label>
+          <p id="auto-words"></p>
+        </div>
         <div id="arm-card" class="card"></div>
         <div class="card">
           <h3>Moves</h3>

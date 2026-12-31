@@ -107,7 +107,8 @@ in windows side by side.
   to make: it refuses here what it would refuse the real arm.
 - One question. No one stands at the arm, so the mover's others (is that spot
   clear, hold the arm) are answered for you, and its output says so. The go is
-  yours, on the chess page or in the lab, beside the move it is for.
+  yours, on the chess page or in the lab, beside the move it is for. Auto (see
+  below) gives that one too.
 - In step. The drawn arm plays the plan by the clock from the go on, as fast as
   the real arm or 2 or 4 times that, and the pretend arm the mover drives keeps
   to the same clock (`fake_mover.LabRig`). So the move is over on both pages
@@ -164,6 +165,37 @@ folder the strip's tooltip names, so setting up one does not set up another.
 The arm does not change while a run is going. A page left open on one arm
 cannot press a button once another window has changed to another, all but Stop.
 One chess app on the computer has the real arm at a time.
+
+## Auto: the arm makes its move without asking
+
+The **Auto** switch on the Play page has the app press the arm's buttons for
+you: once you click your move, the arm makes its own from start to end. It is
+the same run as without it, only the answers come by themselves, so it can be
+switched on or off in the middle of a move. Switched off, the next question
+waits for you. The session log has `y` where Auto answered and nothing where you
+did.
+
+- Move your piece on the board first, take your hand away, then click the move.
+  Keep the table round the arm clear: Auto also says yes to "is the table clear
+  beside it" and "is that spot clear".
+- Before the arm starts, the page counts down 3 seconds, with **Stop** beside
+  it. The go is given only while the page is open, since Stop is on it. In the
+  Lab, where nothing real moves, the drawn arm goes as soon as it has its way
+  worked out.
+- Stop and Rest switch Auto off, and so does letting the arm go limp. It is off
+  each time the app starts, and after a change to another arm.
+
+Some questions stay yours, and the page says so:
+
+- letting the arm go limp: it has to be held;
+- a jaw the arm could not bring over the piece, or that would come down on one
+  beside it. Once you have moved it there by hand, whether it is right at that
+  piece is yours to say as well;
+- the spots for captured pieces all taken: the arm uses the first one again,
+  and cannot see whether you cleared it;
+- a click in a picture, and what measuring the board asks.
+
+The rules are in `app/jobs.py` (`by_itself`, `Auto`).
 
 ## Correcting the arm by hand
 

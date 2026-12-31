@@ -94,6 +94,21 @@ NEVER_MOVE = ('board', 'reach')
 #: What a move of the lab's arm comes to that you stop, or do not let it make.
 BACK = 'Stopped: the arm and the pieces are back where they were.'
 
+#: The kinds of question Auto answers for you, and with what: y where your button sends an empty line. The session log
+#: tells the two apart by it, and no answer of Auto's can let the arm go limp: that takes an empty line. The other
+#: kinds need your hands, your eyes or a click.
+AUTO = {'go': 'go', 'confirm': 'y', 'step': 'y', 'by_hand': 'y'}
+#: The jaw, or the piece in it, where the mover meant to bring it. Where it could not, it says so in this same question
+#: ("6 mm off the pawn on e7", "but would come down on a piece beside it") and counts on you to say no.
+IN_PLACE = re.compile(r'The (?:jaw is over the \w+ on|jaw is open round the \w+ on|\w+ is over) ([a-h][1-8]), '
+                      r'about to (?:go down|close|be let go)\. Is it right\?')
+#: What the mover says when a captured piece goes to the first spot again: whether you cleared it, it cannot know.
+NO_SPOT = 'no free spot left beside the board'
+#: s: how long the page says that the arm is about to move before Auto gives the go; and a page not heard from for
+#: so long is gone, and Stop with it.
+AUTO_WAIT = 3.0
+PAGE_GONE = 3.0
+
 
 def classify(text):
     """(kind, the question without its keyboard hint, buttons or None for a typed answer)."""
@@ -125,6 +140,20 @@ def only_stops(question):
     left = [b for b in question['buttons'] or [] if b['answer'] in STOP_ANSWERS]
     question = {k: v for k, v in question.items() if k not in ('pad', 'picture', 'wide')}
     return dict(question, buttons=left or [{'label': 'Stop', 'answer': 'q', 'style': 'danger'}])
+
+
+def by_itself(job, question):
+    """What Auto answers to `question`, asked by the run `job`, or None: it is left to you."""
+    kind, asked = question['kind'], question['raw']
+    if kind == 'by_hand':
+        at = IN_PLACE.match(asked)
+        if not at or job.moved_by_hand(at.group(1)):
+            return None
+    if kind == 'confirm':                       # is it clear? Any other yes would be to something it does not know
+        spot = 'is that spot clear' in asked
+        if not (spot or 'is the table clear' in asked) or (spot and any(NO_SPOT in line for line in job.output())):
+            return None
+    return AUTO.get(kind)
 
 
 class Job:
@@ -253,6 +282,11 @@ class Job:
         """The answer that gave the go ({'question', 'answer', 'at'}), or None: not given yet."""
         return next((a for a in self.answers if a['answer'].split()[:1] == ['go']), None)
 
+    def moved_by_hand(self, square):
+        """Whether you moved the jaw a few mm at `square` in this run: if it is right there is then yours to say."""
+        return any('[by hand:' in a['question'] and f' {square}' in a['question'] and a['answer'] not in ('', 'y')
+                   for a in self.answers)
+
     def stop(self):
         """Ctrl-C, as at the Terminal: the mover holds the arm where it is and asks before letting go."""
         if self.proc is None or self.proc.poll() is not None:
@@ -375,3 +409,69 @@ class Runner:
                 pass
             if not job.wait(wait):
                 job.kill()
+
+
+class Auto:
+    """
+    Presses the arm's buttons for you while it is on (by_itself: which). The run is the same one, so switched off, its
+    next question waits for you again. The go is given only `wait` s after the page was told that the arm is about to
+    move, and only while the page is there: Stop is on it. With a `wait` of 0 it is given at once, page or no page: for
+    an arm that is only drawn. A stopped run gets no more answers.
+    """
+
+    def __init__(self, runner, answer, wait=AUTO_WAIT):
+        self.runner, self.answer, self.wait = runner, answer, wait
+        self.mark = None            # while on, the thread that presses knows itself by it; None: off
+        self.told = None            # the go the page was told of: 'go' (its run, its number), 'since' and last 'heard'
+
+    @property
+    def on(self):
+        return self.mark is not None
+
+    def switch(self, on):
+        if on == self.on:
+            return
+        self.told = None
+        self.mark = mark = object() if on else None
+        if on:
+            threading.Thread(target=self._press, args=(mark,), name='auto', daemon=True).start()
+
+    def _press(self, mark):
+        try:
+            while self.mark is mark:
+                time.sleep(0.05)
+                job = self.runner.job
+                question = job.question if job is not None and not job.stopped else None
+                says = question and by_itself(job, question)
+                if not says or (question['kind'] == 'go' and not self._may_go((job, question['id']))):
+                    continue
+                if self.mark is mark:
+                    try:
+                        self.answer(says, question['id'])
+                    except RuntimeError:
+                        pass        # answered on the page, or stopped, just before
+        finally:
+            if self.mark is mark:
+                self.mark = None    # no one presses any more: the page has the questions again
+
+    def _may_go(self, go):
+        told, now = self.told, time.monotonic()
+        return not self.wait or (told is not None and told['go'] == go and now - told['since'] >= self.wait
+                                 and now - told['heard'] < PAGE_GONE)
+
+    def shown(self, job, question, page=True):
+        """
+        `question` as the page gets it: None where Auto answers at once, and the go with the seconds until Auto gives
+        it ('auto_s'), counted from when the page was first told of it, or was back. `page`: whether it is the page
+        that asks, with Stop on it. Anyone else who reads the state is told the same, and counts for nothing.
+        """
+        if question is None or not self.on or job.stopped or by_itself(job, question) is None:
+            return question
+        if question['kind'] != 'go' or not self.wait:
+            return None
+        go, now, told = (job, question['id']), time.monotonic(), self.told
+        if told is None or told['go'] != go or now - told['heard'] >= PAGE_GONE:
+            told = {'go': go, 'since': now}
+        if page:
+            self.told = dict(told, heard=now)
+        return dict(question, auto_s=round(max(0.0, self.wait - (now - told['since'])), 1))
