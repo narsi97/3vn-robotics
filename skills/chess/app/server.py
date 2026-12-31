@@ -117,6 +117,8 @@ def now():
 class App:
     """Everything the page sees and does; the HTTP handler only passes requests in."""
 
+    auto_wait = jobs.AUTO_WAIT      # s the page says that the arm is about to move, before Auto lets it
+
     def __init__(self, paths, python=sys.executable, fake_world=None, pace=0.0, opener=None,
                  stockfish=None, seed=None):
         self.paths = paths
@@ -128,6 +130,7 @@ class App:
         self.runner = jobs.Runner()
         self.retired = False                       # another arm was chosen: nothing starts on this one
         self.runner.before_start += [self._not_retired, self._camera_off]
+        self.auto = jobs.Auto(self.runner, self.answer, self.auto_wait)    # off as the app starts: not kept
         self.lock = threading.RLock()
         self.presses = collections.deque(maxlen=100)       # the presses of Stop and Rest taken (_first_of)
         self.pressing = threading.Lock()                   # its own: Stop waits for nothing that `lock` is held for
@@ -363,8 +366,10 @@ class App:
         with self.lock:
             if arm:
                 self.arm = {'state': arm, 'since': now(), 'by': job.title}
-            if arm == 'limp' and self.held:
-                self._let_go(self.held)
+            if arm == 'limp':
+                self.auto.switch(False)            # let down: it does not come up again unasked
+                if self.held:
+                    self._let_go(self.held)
             self.last = {'name': job.name, 'title': job.title, 'ok': problem is None, 'problem': problem,
                          'stopped': (problem or '').startswith('Stopped:'),     # by you: no fault to show
                          'returncode': job.returncode, 'at': now(), 'meta': job.meta}
@@ -434,16 +439,22 @@ class App:
             return True
 
     def stop(self, press=None):
-        return {'stopped': self.runner.stop() if self._first_of(press) else True}
+        """Stop also switches Auto off: what comes next is asked again."""
+        if not self._first_of(press):
+            return {'stopped': True}
+        stopped = self.runner.stop()
+        self.auto.switch(False)
+        return {'stopped': stopped}
 
     def rest(self, press=None):
         """
         Rest: the arm let down. A run going is stopped first; it then asks before letting go, and one that
         ended without asking is followed by the letting down. Pressed again it changes nothing: a second
-        Ctrl-C would call off the very question it is pressed for, and leave the arm holding.
+        Ctrl-C would call off the very question it is pressed for, and leave the arm holding. Auto goes off.
         """
         if not self._first_of(press):
             return {'stopped': True}
+        self.auto.switch(False)
         job = self.runner.job
         if not self.runner.busy():
             self.run('rest')
@@ -943,15 +954,18 @@ class App:
         return {'steps': steps, 'game': {'board': game['board'], 'fen': game['fen'], 'refused': game['refused'],
                                          'arm_side': game['arm_side'], 'white_sits': game['white_sits']}}
 
-    def job_state(self):
-        """The run as the page shows it: the picture its question names by its address there."""
+    def job_state(self, page=True):
+        """The run as the page shows it: its question, if Auto leaves it to you, with its picture's address there."""
         job = self.runner.job
         state = job.state() if job else None
+        if state:
+            state['question'] = self.auto.shown(job, state['question'], page)
         if state and state['question'] and 'picture' in state['question']:
             state['question'] = dict(state['question'], picture=self.paths.url(state['question']['picture']))
         return state
 
-    def state(self):
+    def state(self, page=True):
+        """Everything the page shows. `page`: whether it is the page that asks (jobs.Auto.shown)."""
         job = self.runner.job
         if job and job.name == 'move' and self.runner.busy():
             self._follow_instead(job)
@@ -962,9 +976,10 @@ class App:
             'leaving': self.leaving(),
             'arm': dict(self.arm, port=ports[0] if len(ports) == 1 else None, ports=ports),
             'camera': dict(self.preview.state(), wrist=self.camera_number()),
-            'job': self.job_state(),
+            'job': self.job_state(page),
             'job_look': self.live_look(),
             'busy': self.runner.busy(),
+            'auto': self.auto.on,
             'last': self.last,
             'settings': self.settings,
             'game': self.game_state(),
@@ -1008,6 +1023,7 @@ class App:
         raise ValueError(f'The go for the {self.mode_words} is given on the chess page, beside Stop.')
 
     def close(self):
+        self.auto.switch(False)
         self.runner.shutdown()
         self.preview.close()
         self.opponent.close()
@@ -1023,6 +1039,7 @@ class LabApp(App):
     """
 
     mode, mode_words = 'lab', 'arm in the lab'
+    auto_wait = 0               # no one stands at it to be warned
     thinks = False              # you made your move, and the arm's is being chosen
 
     def ports(self):
@@ -1071,9 +1088,9 @@ class LabApp(App):
         """The go also says how fast (fake_mover.LabRig)."""
         return super().answer(f'go {self.settings["times"]}' if text == 'go' else text, question_id)
 
-    def job_state(self):
+    def job_state(self, page=True):
         """The go in the lab's own words: it switches no motor on."""
-        state = super().job_state()
+        state = super().job_state(page)
         question = state and state['question']
         if question and question['kind'] == 'go':
             words = {'go': 'Make the move', 'no': 'Not now'}
@@ -1268,7 +1285,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == '/api/lab/board':
                 return self._send(200, app.lab_board())
             if path == '/api/state':
-                return self._send(200, app.state())
+                return self._send(200, app.state(page=self.headers.get(HEADER) == '1'))
             if path == '/api/setup':
                 return self._send(200, app.setup_state())
             if path == '/api/records':
@@ -1346,6 +1363,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         routes = {
             '/api/connect': lambda: self.arms.connect(body.get('mode'), body.get('anyway') is True).state(),
             '/api/settings': lambda: (app.set_settings(body), app.state())[1],
+            '/api/auto': lambda: (app.auto.switch(body.get('on') is True), app.state())[1],
             '/api/camera/open': lambda: app.camera_open(body.get('number', app.camera_number())),
             '/api/camera/close': lambda: (app.preview.close(), {'ok': True})[1],
             '/api/run': lambda: (app.run(body.get('kind'), body), app.state())[1],

@@ -201,6 +201,16 @@ table.sizes tbody, table.sizes thead { white-space: nowrap; }
 #turn-card p, #arm-card p { margin: 8px 0; }
 #turn-card .eyebrow { margin: 0; }
 #turn-card .big { margin: 2px 0 8px; }
+/* Auto, in the colour of a warning while it is on: the arm then moves unasked. */
+#auto-card label { display: flex; align-items: center; justify-content: space-between; min-height: 28px; font: 600 18px/1.35 var(--3vn-font-serif); cursor: pointer; }
+#auto-card p { margin: 4px 0 0; }
+#auto-card[data-on=false] p { color: var(--3vn-subtitle); font-size: 13.5px; }
+#auto-card[data-on=true] { background: var(--3vn-warning-bg); border-color: var(--3vn-warning); }
+input[role=switch] { appearance: none; flex: none; width: 48px; height: 28px; margin: 0; padding: 3px; border-radius: var(--3vn-radius-pill);
+  border: 1px solid var(--3vn-subtitle); background: var(--3vn-muted); cursor: pointer; }
+input[role=switch]::before { content: ''; display: block; height: 20px; width: 20px; border-radius: 50%; background: var(--3vn-subtitle); }
+input[role=switch]:checked { background: var(--3vn-warning); border-color: var(--3vn-warning); }
+input[role=switch]:checked::before { background: var(--3vn-surface); margin-left: auto; }
 .promo-row { display: flex; gap: 10px; align-items: center; padding: 10px 0 0; flex-wrap: wrap; }
 .promo { display: flex; gap: 6px; }
 .promo button { padding: 2px 12px; border-radius: 10px; }

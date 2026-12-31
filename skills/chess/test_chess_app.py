@@ -14,6 +14,8 @@ The chess app (skills/chess/app/), offline: no arm, no camera.
 * chess_mover's questions read from its output and answered, Stop as
   Ctrl-C (a pretend mover that asks with pick_place's own words), however
   the app was started, and what the page is told when a run does not take it;
+* Auto: which of those questions the app answers for you, and that it says so
+  first, keeps still without the page, and is over with Stop;
 * the setup's steps from the records, and what a failure says, in words;
 * the server: only this computer and the app's own page may press its
   buttons; the camera check; the pieces file checked before it is saved;
@@ -38,6 +40,7 @@ Each run on the fakes writes a pretend datasets/ folder under datasets/
 """
 
 import contextlib
+import inspect
 import io
 import json
 import math
@@ -510,6 +513,133 @@ class Questions(unittest.TestCase):
             left = jobs.only_stops({'kind': kind, 'buttons': [{'label': b[0], 'answer': b[1], 'style': b[2]}
                                                               for b in buttons] if buttons else None})
             self.assertEqual([b['answer'] for b in left['buttons']], answers, asked)
+
+    def auto(self, job, wait=0.5):
+        """Auto switched on for the run `job`; and what the page then gets of its question each time it asks."""
+        runner = jobs.Runner()
+        runner.job = job
+        auto = jobs.Auto(runner, runner.answer, wait)
+        self.addCleanup(auto.switch, False)
+        auto.switch(True)
+        return auto, lambda: auto.shown(job, job.state(with_output=False)['question'])
+
+    def test_auto_gives_the_go_once_the_page_has_said_so_and_answers_every_step_on_the_way(self):
+        job = self.mover()
+        _, page = self.auto(job)
+        self.assertEqual(self.question(job)['kind'], 'go')
+        time.sleep(1.0)
+        self.assertEqual(job.answers, [], 'no page is open: no Stop, so no go')
+        told, seen = time.time(), []
+        while not job.wait(0.05):
+            self.assertLess(time.time(), told + 20, job.output())
+            seen.append(page())
+        self.assertEqual(job.returncode, 0, job.output())
+        self.assertEqual([a['answer'] for a in job.answers], ['go', 'y', 'y', 'y'])
+        self.assertGreaterEqual(job.answers[0]['at'] - told, 0.45)
+        shown = [q for q in seen if q]
+        self.assertEqual({q['kind'] for q in shown}, {'go'}, 'nothing else was there to press')
+        left = [q['auto_s'] for q in shown]
+        self.assertEqual((left, left[0]), (sorted(left, reverse=True), 0.5), 'the seconds left, going down')
+
+    def test_auto_keeps_still_while_the_page_is_gone_and_waits_as_long_again_once_it_is_back(self):
+        job = self.mover()
+        with mock.patch.object(jobs, 'PAGE_GONE', 0.3):
+            _, page = self.auto(job)
+            self.question(job)
+            self.assertEqual(page()['auto_s'], 0.5)
+            time.sleep(1.0)                                 # told once, then the page was closed
+            self.assertEqual(job.answers, [])
+            back = time.time()
+            self.assertEqual(page()['auto_s'], 0.5)
+            self.until(job, lambda: page() is None and job.answers, 'it never went')
+            self.assertGreaterEqual(job.answers[0]['at'] - back, 0.45)
+
+    def test_an_arm_that_is_only_drawn_is_given_its_go_at_once(self):
+        self.assertEqual((server.App.auto_wait, server.LabApp.auto_wait), (3.0, 0))
+        job = self.mover()
+        _, page = self.auto(job, wait=server.LabApp.auto_wait)
+        self.assertEqual(self.question(job)['kind'], 'go')
+        self.assertIsNone(page(), 'nothing to warn of')
+        self.assertTrue(job.wait(10), 'the lab may be in front of the page, and the page not heard from')
+        self.assertEqual([a['answer'] for a in job.answers], ['go', 'y', 'y', 'y'])
+
+    def test_auto_that_cannot_answer_is_off_and_the_question_is_yours(self):
+        job = self.mover()
+        auto, page = self.auto(job, wait=0)
+        auto.switch(False)
+        auto.answer = mock.Mock(side_effect=ValueError('for this test'))
+        with mock.patch.object(threading, 'excepthook'):
+            auto.switch(True)
+            self.until(job, lambda: auto.answer.called and not auto.on, 'it stayed on with no one to press')
+        self.assertEqual(page()['kind'], 'go')
+
+    def test_auto_switched_off_half_way_leaves_the_next_question_to_you_and_on_again_goes_on(self):
+        job = self.mover(motion=1.0)
+        auto, page = self.auto(job, wait=0.1)
+        self.until(job, lambda: page() is None and '  move over e7' in job.output(), 'the arm never moved')
+        auto.switch(False)
+        asked = self.question(job)
+        time.sleep(0.4)
+        self.assertEqual(page(), asked, 'yours to answer')
+        self.assertEqual(asked['text'], 'Down to it')
+        auto.switch(True)
+        self.assertTrue(job.wait(10))
+        self.assertEqual(job.returncode, 0, job.output())
+
+    def test_a_stopped_run_gets_no_more_answers_from_auto(self):
+        # The second one missed the Ctrl-C, and comes to its next step.
+        for deaf, motion, kind, left in ((False, 20, 'release', ['', 'keep']), (True, 1.0, 'step', ['stop'])):
+            job = self.mover(deaf=deaf, motion=motion)
+            _, page = self.auto(job, wait=0.1)
+            self.until(job, lambda: page() is None and '  move over e7' in job.output(), 'the arm never moved')
+            with mock.patch.object(jobs, 'STOP_LATE', 0.5):
+                job.stop()
+                self.until(job, page, 'it never asked')
+                time.sleep(0.4)
+                asked = page()
+            self.assertEqual((asked['kind'], [b['answer'] for b in asked['buttons']]), (kind, left))
+            self.assertEqual(len(job.answers), 3, 'the go, the spot clear, and over the pawn: before the Stop')
+
+    def test_auto_leaves_to_you_what_the_arm_cannot_know(self):
+        import by_hand  # noqa: PLC0415
+        import chess_mover as cm  # noqa: PLC0415
+        job = jobs.Job('move', [], None)
+
+        def auto(words):
+            job._take(f'\n>>> {words} ')
+            said, job.question, job.partial = jobs.by_itself(job, job.question), None, ''
+            return said
+
+        def is_right(what):                                 # as the arm asks it
+            words = []
+            with self.assertRaises(KeyboardInterrupt):
+                by_hand.correct(what, {'a': (0, -1, 0)}, None, lambda w: words.append(w) or 'stop')
+            return words[0]
+        self.assertEqual(auto(is_right('The jaw is over the pawn on e7, about to go down')), 'y')
+        # The jaw could not be brought over the piece: the mover says so there, and counts on you to say no.
+        near = types.SimpleNamespace(asking=True, short=None)
+        with mock.patch.object(cm, 'say'):
+            for left, beside in ((2 * cm.PIECE_LEFT, False), (0.0, True)):
+                cm.NearLooks.left_off(near, {'piece': 'p', 'from': 'e7'}, left, 'no room there', beside)
+                self.assertIsNone(auto(is_right(f'The jaw is {near.short}, about to go down')), near.short)
+        # Moved by you a few mm: right is what you say, at that piece.
+        job.answers.append({'question': is_right('The jaw is over the pawn on e7, about to go down'), 'answer': 'h 1'})
+        self.assertIsNone(auto(is_right('The jaw is open round the pawn on e7, about to close')))
+        self.assertEqual(auto(is_right('The jaw is open round the pawn on d4, about to close')), 'y')
+        self.assertEqual(auto('Close the jaw [Enter goes on; anything else stops]'), 'y')
+        # The spots for captured pieces all taken: whether you cleared the first, it cannot know.
+        spot = 'A piece will be put down off the board: is that spot clear? [Enter; q quits]'
+        self.assertEqual([auto(spot), auto(f'{cm.TURNS_FIRST} [Enter; q quits]')], ['y', 'y'])
+        self.assertIsNone(auto('The rook goes from h8 to f8 by hand. Done? [Enter; q quits]'), 'one it does not know')
+        self.assertIn(jobs.NO_SPOT, inspect.getsource(cm.free_spots))
+        job._take(f'  WARN  {jobs.NO_SPOT} for a captured piece\n')
+        self.assertIsNone(auto(spot))
+        self.assertNotIn('', jobs.AUTO.values(), 'an empty line lets the arm go limp, if it is that that is asked')
+        for words in ('Support the arm with a hand, then press Enter on an empty line to release torque; anything else '
+                      'keeps it holding.', 'Click the middle of the pawn on e6 in datasets/x/click.png, its top 53 px wide: ',
+                      'Is that the piece the move put on e6? y keeps it', 'The pieces did not say. Type here where white sits',
+                      'Something it never asked before'):
+            self.assertIsNone(auto(words), words)
 
     def test_a_run_is_over_only_once_the_app_has_noted_how_it_ended(self):
         # For a moment the page had the arm free and what it had done not known yet: a new try would not have
@@ -1428,6 +1558,47 @@ class Server(unittest.TestCase):
             self.app._ended(job)
             self.assertEqual(self.app.arm['state'], 'waiting over the board')
 
+    def test_auto_is_switched_on_by_the_page_and_off_by_stop_by_rest_and_when_the_arm_is_let_go(self):
+        def on():
+            status, state = self.press('/api/auto', {'on': True}, 'fake')
+            self.assertEqual((status, state['auto']), (200, True))
+        self.assertFalse(self.app.state()['auto'], 'off as the app starts')
+        self.assertEqual(self.call('/api/auto', {'on': True}, headers={})[0], 403)
+        self.assertEqual(self.press('/api/auto', {'on': True}, 'real')[0], 409, 'a page of the other arm')
+        self.assertFalse(self.app.auto.on)
+        for path, body in (('/api/auto', {'on': False}), ('/api/auto', {}), ('/api/stop', {}), ('/api/rest', {})):
+            on()
+            with mock.patch.object(self.app, 'run') as run:
+                self.assertEqual(self.press(path, body, 'fake')[0], 200)
+            self.assertFalse(self.app.auto.on, path)
+            self.assertEqual(run.called, path == '/api/rest')
+        for said, still in (('  The arm waits over the board, holding itself, until', True), ('  torque off', False)):
+            on()
+            job = mock.Mock(title='The arm\'s move x', returncode=0 if still else 1, stopped=False, meta={})
+            job.name = 'move'
+            job.output.return_value = ['  torque on, holding', said]
+            self.app._ended(job)
+            self.assertEqual(self.app.auto.on, still, said)
+        on()
+        self.app.save()
+        again = server.App(self.app.paths, fake_world=self.app.fake_world, seed=1)
+        self.addCleanup(again.close)
+        self.assertFalse(again.auto.on, 'and not kept from one start to the next')
+        arms, _ = self.all_arms()
+        arms.app.auto.switch(True)
+        was = arms.app
+        self.assertFalse(self.press('/api/connect', {'mode': 'lab'}, 'fake')[1]['auto'], 'nor for another arm')
+        self.assertFalse(was.auto.on)
+
+    def test_only_the_page_itself_counts_as_open_for_auto(self):
+        self.app.runner.job = job = jobs.Job('look', [], None)
+        job._take('\n>>> Type go to switch torque on: ')
+        with mock.patch.object(self.app.auto, 'mark', object()):        # on, with no one there who presses
+            for asks, counts in (({}, False), ({'X-Chess-App': '1'}, True)):
+                said = json.loads(self.call('/api/state', headers=asks)[1])
+                self.assertEqual(said['job']['question']['auto_s'], 3.0, asks)
+                self.assertEqual(self.app.auto.told is not None, counts, asks)
+
     def test_you_can_choose_the_arms_move_and_one_it_cannot_make_is_yours_by_hand(self):
         self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
         self.app.new_game()
@@ -2166,6 +2337,65 @@ class Page(unittest.TestCase):
         for other in (dict(job, name='first_look'), dict(job, question=dict(question, kind='step'))):
             self.assertEqual(self.page('play', look, busy=True, job=other), [[], 1], 'nothing planned to show')
 
+    def test_auto_is_a_switch_on_the_play_page_and_said_on_every_view_while_it_is_on(self):
+        look = """const words = () => [$('#auto').checked, $('#auto-words').textContent, $('#chip-auto').hidden];
+                  const was = words();
+                  $('#auto').checked = !$('#auto').checked;
+                  $('#auto').on.change({ target: $('#auto') });
+                  await settle();
+                  return [was, posted, $('#auto').checked, $('#settings').textContent];"""
+        (on, words, unsaid), posted, _, settings = self.page('play', look)
+        self.assertEqual((on, unsaid, posted), (False, True, [['/api/auto', {'on': True}]]))
+        self.assertIn('asks before it moves, and at each step', words)
+        self.assertNotIn('Auto is on', settings)
+        for mode, tells in (('real', 'take your hand away, then click'), ('lab', 'without waiting for your go')):
+            (on, words, unsaid), posted, still, settings = self.page('play', look, mode=mode, auto=True)
+            self.assertEqual((on, unsaid, posted), (True, False, [['/api/auto', {'on': False}]]))
+            self.assertIn(tells, words)
+            self.assertIn('Stop', words, 'what ends it')
+            self.assertTrue(still, 'as the app says it is, not as it was clicked')
+            self.assertEqual('Auto is on' in settings, mode == 'real')
+        self.assertFalse(self.page('setup', "return $('#chip-auto').hidden;", auto=True))
+        # Without a page open Auto gives no go: the page says that it is one.
+        asks = self.page('play', """const real = globalThis.fetch, asked = {};
+                  globalThis.fetch = (path, how) => { asked[path] = how.headers; return real(path, how); };
+                  await refresh();
+                  return asked['/api/state'];""")
+        self.assertEqual(asks, {'X-Chess-App': '1'})
+
+    def test_before_autos_go_the_page_counts_down_with_stop_as_the_only_button(self):
+        question = {'id': 1, 'kind': 'go', 'text': 'Switch torque on?', 'auto_s': 2.3,
+                    'buttons': [{'label': 'Switch torque on', 'answer': 'go', 'style': 'primary'}]}
+        look = """const seen = () => [$('#q-text').textContent, $('#q-buttons').querySelectorAll('button').map((b) => b.textContent),
+                    $('.value', $('#chip-run')).textContent, $('#turn-card').textContent, $('#q-run').textContent,
+                    $('#q-tag').textContent];
+                  const first = seen();
+                  gives.go(0.4); await refresh();
+                  const then = seen();
+                  $('#q-buttons').querySelector('button').click(); await settle();
+                  const sent = posted.map(([path]) => path);
+                  gives.go(null); await refresh();                      // Auto off: the question is yours again
+                  return [first, then, sent, seen()];"""
+        gives = "const gives = { go: (left) => { ui.next = structuredClone(ui.state); ui.next.auto = left !== null; " \
+                "if (left === null) delete ui.next.job.question.auto_s; else ui.next.job.question.auto_s = left; } };" \
+                "const real = globalThis.fetch; globalThis.fetch = async (path, how) => (path === '/api/state' && ui.next" \
+                " ? { ok: true, json: async () => ui.next } : real(path, how));"
+        first, then, sent, yours = self.page('play', gives + look, mode='real', auto=True, **self.running(question=question))
+        self.assertEqual([first[0], then[0]], [f'Hands off the board: the arm moves in {n} s' for n in (3, 1)])
+        self.assertEqual(first[1], ['Stop'])
+        self.assertTrue(first[2].endswith(': about to move'), first[2])
+        self.assertNotIn('waiting for you', first[3])
+        self.assertEqual(sorted(sent), ['/api/stop', 'http://localhost:8754/api/stop'], 'as the header\'s Stop does')
+        self.assertEqual(yours[:2], ['Switch torque on?', ['Switch torque on']])
+        self.assertTrue(yours[2].endswith(': waiting for you'), yours[2])
+        self.assertIn('It is waiting for you', yours[3])
+        self.assertNotIn('Auto', yours[4])
+        self.assertEqual([first[5], yours[5]], ['About to move', 'The arm asks'])
+        # One that Auto leaves to you says so.
+        left = self.page('play', "return $('#q-run').textContent;", auto=True,
+                         **self.running(question={k: v for k, v in question.items() if k != 'auto_s'}))
+        self.assertIn('Auto leaves this one to you', left)
+
     def test_an_arm_left_holding_is_offered_to_be_let_down(self):
         look = '''const card = $('#turn-card');
                   const b = card.querySelectorAll('button').find((n) => n.textContent === 'Let the arm down');
@@ -2722,6 +2952,34 @@ class OnTheFakes(unittest.TestCase):
         self.assertAlmostEqual(landed['offset_mm']['files'], 2.0, delta=1.0)
         self.assertAlmostEqual(landed['offset_mm']['ranks'], -1.5, delta=1.0)
         self.assertTrue(landed['url'].endswith('marked.png'))
+
+    def test_with_auto_on_a_capture_is_made_from_your_move_on_with_nothing_to_press(self):
+        world = lab_world(self)
+        app = server.App(sf.Paths(ROOT, world), fake_world=world, seed=3)
+        self.addCleanup(app.close)
+        app.set_settings({'step': True, 'correct': True})       # every question the mover has
+        for move, by in (('e2e4', 'you'), ('d7d5', 'arm')):
+            app.game.push(move, by)
+        app.auto.wait = 0.5
+        app.auto.switch(True)
+        with mock.patch.object(app, 'arm_moves', return_value=(['d5e4'], {})):
+            app.human_move('a2a3')
+        job, end, seen = app.runner.job, time.monotonic() + 240, []
+        while not job.wait(0.05):
+            self.assertLess(time.monotonic(), end, '\n'.join(job.output()[-20:]))
+            seen.append(app.state()['job']['question'])          # as the page asks
+        self.assertEqual({q['kind'] for q in seen if q}, {'go'}, 'only that it is about to move')
+        kinds = [jobs.classify(a['question'])[0] for a in job.answers]
+        self.assertEqual(set(kinds), {'confirm', 'go', 'step', 'by_hand'}, 'each kind was asked')
+        self.assertLess(kinds.index('confirm'), kinds.index('go'))
+        self.assertGreater(kinds.count('by_hand'), 2, 'over the pieces, down at them, and before one is let go')
+        self.assertEqual({a['answer'] for a in job.answers}, {'go', 'y'})
+        self.assertTrue(app.last['arm_move']['ok'], f'{app.last}\n' + '\n'.join(job.output()[-25:]))
+        self.assertEqual((app.game.moves[-1]['uci'], app.game.moves[-1]['by']), ('d5e4', 'arm'))
+        self.assertTrue(app.auto.on, 'on for the next move too')
+        trial = yaml.safe_load((ROOT / app.last['arm_move']['trial']).read_text())
+        self.assertEqual((trial['outcome'], len(trial['steps'])), ('done', 2))
+        self.assertFalse(trial['steps'][0]['by_hand']['above']['moves'], 'no hand is said to have put it right')
 
     def test_in_the_lab_a_capture_waits_for_the_go_alone_and_is_made_in_its_time_or_not_at_all(self):
         world = lab_world(self)
