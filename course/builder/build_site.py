@@ -111,6 +111,7 @@ Three constraints come from where this is served -- behind the shared
 """
 
 import argparse
+import collections
 import datetime
 import hashlib
 import html as htmllib
@@ -4255,8 +4256,41 @@ def offers_html(door, state, paged=True, course_id=''):
 #: quotes these. The pages count the records themselves at every build
 #: (chess_facts) and show these only when a checkout has none.
 #: test_company.py fails if they are not what the records say.
-CHESS_CONFIRMED = {'tried': 41, 'done': 13, 'pawns': 13, 'first': '2026-12-21',
-                   'last': '2026-12-22', 'median_s': 89}
+CHESS_CONFIRMED = {'tried': 146, 'done': 46, 'pawns': 28,
+                   'kinds': [('single pawn move', 28), ('king move', 13),
+                             ('capture of a pawn by a pawn', 5)],
+                   'helped': 5, 'first': '2026-12-21', 'last': '2026-12-29', 'median_s': 84}
+
+#: How a record's note says that a person saw the move fail after its log
+#: wrote 'done' (chess-2026-12-21_173629: the pawn flew out of the jaw on
+#: the way).
+DONE_BY_LOG_ONLY = 'Done by the log only'
+
+
+def chess_done(record):
+    """Whether the arm made the move: its log says so, and no note says otherwise."""
+    return (record.get('outcome') == 'done'
+            and DONE_BY_LOG_ONLY not in str(record.get('note') or ''))
+
+
+def chess_kind(record):
+    """What a move done was, by the pieces the arm carried (the record's plan)."""
+    plan = record.get('plan') or []
+    pieces = [step.get('piece') for step in plan]
+    if len(plan) == 1:
+        return 'single pawn move' if pieces == ['pawn'] else f'{pieces[0]} move'
+    if len(plan) == 2 and plan[0].get('to') == 'off the board':
+        return f'capture of a {pieces[0]} by a {pieces[1]}'
+    return 'other move'
+
+
+def chess_helped(record):
+    """Whether a person moved the jaw to line it up with a piece (the app's buttons)."""
+    for step in record.get('steps') or []:
+        for down in [step, *(step.get('again') or [])]:
+            if any(hand.get('moves') for hand in (down.get('by_hand') or {}).values()):
+                return True
+    return False
 
 
 def chess_facts(root):
@@ -4264,13 +4298,15 @@ def chess_facts(root):
     The chess player's trials, counted from its records,
     datasets/trials/chess-*.yaml (one per move it tried), when they are in
     this checkout; else CHESS_CONFIRMED. tried: the records with an
-    outcome (one without is a plan: nothing moved); done: those whose
-    outcome is 'done'; pawns: those of them that carried one pawn and
-    nothing else; median_s: the median cycle time of the moves done, in
+    outcome (one without is a plan: nothing moved); done: those of them
+    the arm made (chess_done); kinds: what those were (chess_kind), each
+    with how many, most first; pawns: how many carried one pawn and
+    nothing else; helped: in how many a person lined the jaw up
+    (chess_helped); median_s: the median cycle time of the moves done, in
     whole seconds; first and last: the days of the first and the latest
     record.
     """
-    tried, pawns, cycles, days = 0, 0, [], []
+    tried, helped, kinds, cycles, days = 0, 0, collections.Counter(), [], []
     for path in sorted((root / 'datasets' / 'trials').glob('chess-*.yaml')):
         record = yaml.safe_load(path.read_text()) or {}
         if not isinstance(record, dict) or not record.get('outcome'):
@@ -4278,9 +4314,10 @@ def chess_facts(root):
         tried += 1
         day = re.match(r'chess-(\d{4}-\d{2}-\d{2})', path.name)
         days.append(str(record.get('date') or (day.group(1) if day else '')))
-        if record['outcome'] == 'done' and record.get('cycle_s') is not None:
+        if chess_done(record) and record.get('cycle_s') is not None:
             cycles.append(float(record['cycle_s']))
-            pawns += [step.get('piece') for step in record.get('plan') or []] == ['pawn']
+            kinds[chess_kind(record)] += 1
+            helped += chess_helped(record)
     if not tried:
         return dict(CHESS_CONFIRMED)
     cycles.sort()
@@ -4288,9 +4325,21 @@ def chess_facts(root):
     median = (cycles[middle] if len(cycles) % 2 else
               (cycles[middle - 1] + cycles[middle]) / 2) if cycles else 0
     days = sorted(d for d in days if d)
-    return {'tried': tried, 'done': len(cycles), 'pawns': pawns,
+    return {'tried': tried, 'done': len(cycles), 'pawns': kinds['single pawn move'],
+            'kinds': kinds.most_common(), 'helped': helped,
             'first': days[0] if days else '', 'last': days[-1] if days else '',
             'median_s': round(median)}
+
+
+def chess_kinds(chess):
+    """The moves done, in words: '28 single pawn moves, 13 king moves and 1 capture of a ...'."""
+    said = []
+    for kind, n in chess['kinds']:
+        what, of, rest = kind.partition(' of ')
+        said.append(f'{n} {what}{"" if n == 1 else "s"}{of}{rest}')
+    if len(said) < 2:
+        return said[0] if said else 'no move'
+    return f'{", ".join(said[:-1])} and {said[-1]}'
 
 
 def course_facts(view, counts):
@@ -4452,8 +4501,8 @@ def company_html(meta, view, counts, chess, media):
             '</section>')
     rows = [(chess['last'], True,
              f'The chess player: {chess["done"]} of {chess["tried"]} moves done on the real '
-             f'arm since {chess["first"]}. The others were stopped by its own checks, or by '
-             'a person', 'apps/index.html#chess')] + ARM_STATUS
+             f'arm since {chess["first"]}. The others failed, or were stopped by its own '
+             'checks or by a person', 'apps/index.html#chess')] + ARM_STATUS
     proof = ('<section class="proof" id="proof"><h2>What runs today, dated</h2>'
              f'{chess_clip(media)}<ul class="arm-status">{status_rows(rows)}</ul>'
              '<p class="pick">Updated as it happens. The failures stay listed.</p>'
@@ -4474,11 +4523,9 @@ def apps_html(meta, chess, media, prefix):
     """
     robot = esc(meta['robot']['name'])
     state, day = OFFERS['apps'][0][:2]
-    stopped = chess['tried'] - chess['done']
-    so_far = ('So far every move it has finished is a single pawn move'
-              if chess['pawns'] == chess['done'] else
-              f'So far {chess["pawns"]} of the {chess["done"]} moves it has finished are '
-              'single pawn moves')
+    not_done = chess['tried'] - chess['done']
+    helped = (f'In {chess["helped"]} of the {chess["done"]} done, a person first used the '
+              'app&#8217;s buttons to line the jaw up with the piece. ' if chess['helped'] else '')
     return '\n'.join([
         '<section class="hero home">'
         '<div class="eyebrow">Robot apps &middot; 3VN Robotics</div>'
@@ -4490,7 +4537,8 @@ def apps_html(meta, chess, media, prefix):
         f'<section class="app" id="chess"><h2>The chess player</h2>{chip(state, day)}'
         f'<p>The {robot} makes chess moves on a real board, one at a time. It finds the board '
         'with its wrist camera, plans each move and carries the piece, and it writes down '
-        f'every try. {so_far}, and it has not played a full game.</p>'
+        f'every try. So far it has finished {esc(chess_kinds(chess))}, and it has not played '
+        'a full game.</p>'
         f'{chess_clip(media, prefix)}'
         '<div class="stats">'
         f'<div class="stat"><b>{chess["done"]} of {chess["tried"]}</b>'
@@ -4499,9 +4547,9 @@ def apps_html(meta, chess, media, prefix):
         '<span>the median time of a move done</span></div>'
         f'<div class="stat"><b class="day">{chess["first"]}</b><span>its first try; the '
         f'latest was {chess["last"]}</span></div></div>'
-        f'<p class="pick">Counted from its records, one for every move it tried. The other '
-        f'{stopped} were stopped by the arm&#8217;s own checks, such as an empty jaw or a '
-        'sagging supply, or by a person at the arm.</p>'
+        f'<p class="pick">Counted from its records, one for every move it tried. {helped}The '
+        f'other {not_done} failed, or were stopped by the arm&#8217;s own checks, such as an '
+        'empty jaw or a sagging supply, or by a person at the arm.</p>'
         '<p>It runs on a laptop beside the arm. It is not online: there is no way to play '
         'it from here yet.</p></section>',
         '<h2>How an app is made</h2>'

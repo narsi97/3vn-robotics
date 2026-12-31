@@ -75,7 +75,7 @@ help:
 	@echo "  make vision-test       Vision: cameras, the wrist camera, the mount (on the host)"
 	@echo "  make chess-skill-test  Chess: the mover, the side camera, the app (on the host, ~11 min)"
 	@echo "  make policy-test       Policy: open robot models, LeRobot in .venv-policy (on the host)"
-	@echo "  make lab-test          Lab: the build-up page, the lessons' tasks"
+	@echo "  make lab-test          Lab: the build-up page, the lessons' tasks, the fetches"
 	@echo "  make course-check      Course and site: the lessons, and the site builder's suites"
 	@echo "  make services-test     Services: the Go services"
 	@echo "  make boundary-check    No import crosses into a component outside its interface"
@@ -291,7 +291,10 @@ vision-test: camera-host-test
 
 chess-skill-test: chess-test side-test chess-app-test
 
+# test_fetch.py runs on the host, where the fetch scripts run: the
+# container has no bash and no curl.
 lab-test:
+	@python3 -I lab/test_fetch.py
 	@docker run --rm -v "$(PWD)":/src:ro -w /src python:3.12-alpine sh -lc \
 	  "pip install --quiet --no-cache-dir --root-user-action=ignore --disable-pip-version-check pyyaml==6.0.2 && \
 	   PYTHONDONTWRITEBYTECODE=1 python3 lab/test_flow.py && \

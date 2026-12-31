@@ -1,0 +1,15 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move e5f4)
+date: '2026-12-23'
+started: '2026-12-23T22:03:46'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: e5f4
+position_before: 4k3/pppp1ppp/8/4p3/4PP2/8/PPPP2PP/4K3
+outcome: stopped by the person at the arm
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+ended: '2026-12-23T22:04:48'

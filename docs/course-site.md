@@ -757,7 +757,10 @@ checksum, and moves the URDF into place only after every mesh it names,
 so a fetch cut off part-way leaves nothing that looks finished.
 `lab/fetch_lab.sh` pins three.js r170 and checks the checksum of
 each file it takes, and records the release it fetched, so a changed
-version is downloaded and checked rather than skipped. The build
+version is downloaded and checked rather than skipped. Both ask again
+when a server refuses them a file, which GitHub's and jsDelivr's do now
+and then: five tries over half a minute, and none after the first for an
+address that does not exist. The build
 rewrites the orbit controls' `from 'three'` to a relative path, because
 an import map is an inline script and the CSP refuses it. The site image
 runs both fetches in its build stage.

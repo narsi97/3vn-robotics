@@ -1,0 +1,53 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move c7c5)
+date: '2026-12-23'
+started: '2026-12-23T21:47:56'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: c7c5
+position_before: 5k2/p1p5/3p3p/1p2pP2/4P3/1PPP1K2/P7/8
+outcome: 'stopped: the board was not found from the look: the corners seen do not
+  fit one board: 1.2 mm apart over 27 corners (the picture: datasets/chess/look-move-2026-12-23_214818/not-found.png)'
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+plan:
+- piece: pawn
+  from: c7
+  to: c5
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  place_line: along the rank toward a
+  carry_turn_deg: 134.3
+  clear_mm: 26.3
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: 0.1825
+      shoulder_lift: -0.262
+      elbow_flex: 0.2512
+      wrist_flex: 1.5816
+      wrist_roll: -0.5937
+    pick:
+      shoulder_pan: 0.1822
+      shoulder_lift: -0.2456
+      elbow_flex: 0.4577
+      wrist_flex: 1.3587
+      wrist_roll: -0.5861
+    over_to:
+      shoulder_pan: 0.1342
+      shoulder_lift: -0.0674
+      elbow_flex: 0.0494
+      wrist_flex: 1.4143
+      wrist_roll: 1.75
+    place:
+      shoulder_pan: 0.134
+      shoulder_lift: -0.0513
+      elbow_flex: 0.253
+      wrist_flex: 1.1946
+      wrist_roll: 1.7183
+stopped_after_s: 24.9
+ended: '2026-12-23T21:48:28'

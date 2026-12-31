@@ -44,7 +44,7 @@ All ten were recommended and agreed the same day; 10 was changed.
 | 6 | **Contact** | **By email only:** a `mailto:` link to 3vnsystems@gmail.com, the address the business page already gives. A static site with `form-action 'self'` has no form to offer. |
 | 7 | **The look** | **One `robotics` product in `3vn-design`.** It has *Paper* (light, the default) and *Blueprint* (dark), taken from the site's own palette and checked by the contrast gate. Its accent is the 3VN mark's blue, already on every page of the site. The chess app moves from teal to it when it loads the shell. |
 | 8 | **The hero line** | **It keeps "The software that brings a robot to life"** (the user's phrase, and on the link preview). A new lede names the three ways in. |
-| 9 | **Chess facts before the chess PR** | **The counted figures, confirmed:** the counts from the 35 records on `chess/app` (below). Once those records are on main, the build counts them itself. *They reached main later that day ([PR 59](https://github.com/narsi97/3vn-robotics/pull/59)), and it does. Seven more records from the first hour came on 2026-12-23 ([Corrected](#corrected-2026-12-23)).* |
+| 9 | **Chess facts before the chess PR** | **The counted figures, confirmed:** the counts from the 35 records on `chess/app` (below). Once those records are on main, the build counts them itself. *They reached main later that day ([PR 59](https://github.com/narsi97/3vn-robotics/pull/59)), and it does. Seven more records from the first hour came on 2026-12-23 ([Corrected](#corrected-2026-12-23)), and 105 newer ones on 2026-12-29 ([Corrected](#corrected-2026-12-29)).* |
 | 10 | **Solutions' own chip** | ~~Planned~~ **Taking enquiries, 2026-12-22**: a fourth chip word, true because the email address works. No customer task has been run, and each of the four steps shows what already exists for it. |
 
 ## The sitemap
@@ -172,10 +172,12 @@ courses on open robots, starting in the browser. It also gains:
 - **The chess player (In trials, 2026-12-21).** The SO-101 makes chess
   moves on a real board, one at a time. It finds the board with its wrist
   camera, plans each move and carries the piece, and it writes down every
-  try. So far every move it has finished is a single pawn move, and it has
-  not played a full game; the page says both. Its facts are counted
-  (below). It runs on a laptop beside the arm. It is not online, and the
-  page says so. There is a slot for the clip.
+  try. The page says what the moves it has finished were (up to
+  2026-12-29: 28 single pawn moves, 13 king moves and 5 captures of a pawn
+  by a pawn), in how many of them a person lined the jaw up first (5), and
+  that it has not played a full game. Its facts are counted (below). It
+  runs on a laptop beside the arm. It is not online, and the page says so.
+  There is a slot for the clip.
 - **Planned (2026-12-22):** medical-kit packing; remote robot sessions
   (connect to a real arm from the browser); and a platform open to
   other people's robots and apps.
@@ -214,9 +216,10 @@ system"), and contact.
 | Front, Learn | The lab: *Live, since 2026-12-01* | 3vn-infra Course site run, 2026-12-01 19:43 UTC: `073f346`, the first deployed build with `build_lab.py` (merged 2026-11-29, `d4eb9f9`) |
 | Front, Learn | The lab: 166 tasks in 50 lessons | Counted at build (`build_lab.lab_lessons`) |
 | Front, apps, guide | The chess player: *In trials, since 2026-12-21* | The first record, `datasets/trials/chess-2026-12-21_124907.yaml` |
-| Front, apps, guide | 13 of 41 moves done on the real arm, 2026-12-21 to 2026-12-22, median 89 s per move done | Counted at build from `datasets/trials/chess-*.yaml` (`chess_facts`): 12:49 on 12-21 to 11:49 on 12-22. The other 28 were stopped by the arm's own checks or by a person. A record with no outcome is a plan that moved nothing, not a try. The guide quotes the figures, and `test_company.py` fails when they are not what the records say. |
-| Front, apps, guide | Every move done so far is a single pawn move | Counted at build from the `plan` in the same records |
-| Apps | It has not played a full game | The same records: 13 moves done, 11 of them the same move, b7 to b5 |
+| Front, apps, guide | 46 of 146 moves done on the real arm, 2026-12-21 to 2026-12-29, median 84 s per move done | Counted at build from `datasets/trials/chess-*.yaml` (`chess_facts`): 12:49 on 12-21 to 10:27 on 12-29. The other 100 failed, or were stopped by the arm's own checks or by a person. A record with no outcome is a plan that moved nothing, not a try. A move its log calls done and a person saw fail is a try, not a move done: the record's `note` says "Done by the log only" (one, `chess-2026-12-21_173629.yaml`). The guide quotes the figures, and `test_company.py` fails when they, or the ones here, are not what the records say. |
+| Front, apps, guide | The moves done: 28 single pawn moves, 13 king moves and 5 captures of a pawn by a pawn (the front page gives the single pawn moves only) | Counted at build from the `plan` in the same records |
+| Apps, guide | In 5 of the moves done a person first used the app's buttons to line the jaw up | Counted at build from `by_hand` in the same records, all five on 2026-12-27 and 12-28 |
+| Apps | It has not played a full game | The same records: every game in them began with kings and pawns only, and the longest, begun 2026-12-24, stands at a move the arm has not finished (f3 to f2, last tried 2026-12-29) |
 | All | Planned items and their dates | The user's decisions of 2026-12-22 (`company-three-businesses`); Season 2 from `course/seasons-plan.md` (2026-12-07) |
 | Front, proof | The real arm's dated lines | `ARM_STATUS` in `build_site.py`, as today |
 | Guide | A trained model (ACT) picked up a block in 0 of 6 runs | The dated line of 2026-12-13 in `ARM_STATUS`; the repository has no record file for it |
@@ -317,6 +320,21 @@ deploy:
   says they are for chess moves and not for a customer's part, and says
   the 20-trial pick-and-place run is still to come. It also spoke for a
   course. It speaks for the company now, under Solutions.
+
+## Corrected (2026-12-29)
+
+- **105 newer records.** No chess record after 2026-12-22 had been put in
+  git; they were only in the folder the arm is run from. With them the
+  moves done are no longer all single pawn moves: there are king moves and
+  captures, and the pages name each kind.
+- **One move too many.** The count took the log's word for
+  `chess-2026-12-21_173629.yaml`, whose note says that the user saw the
+  pawn fly out of the jaw before it was put down. It is a try now, not a
+  move done, so the first two days were 12 of 41 and not 13. With the
+  newer records the count is 46 of 146.
+- **Help from a person.** The app can let a person line the jaw up with a
+  piece before the arm goes down to it. The pages say in how many of the
+  moves done that happened.
 
 ## Done means
 

@@ -1,0 +1,360 @@
+what: a chess move by the SO-101, scripted (skills/chess/chess_mover.py move g7h6)
+date: '2026-12-23'
+started: '2026-12-23T20:34:32'
+provenance: measured
+board: chess-board-2026-12-21_213657.yaml
+move: g7h6
+position_before: 8/p1p1k1p1/3p3P/1p2pP2/4P3/2PPK3/PP6/8
+outcome: stopped by the person at the arm
+camera_by_fingers:
+  record: wrist-fingers-2026-12-21_182502.yaml
+  shift_mm:
+  - 7.6
+  - -3.4
+  - 0.0
+plan:
+- piece: pawn
+  from: h6
+  to: off the board
+  pick_tilt_deg: 20
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  place_line: diagonal toward h1
+  carry_turn_deg: 14.8
+  clear_mm: 23.3
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.4713
+      shoulder_lift: -0.2786
+      elbow_flex: 0.0772
+      wrist_flex: 1.4232
+      wrist_roll: -1.2971
+    pick:
+      shoulder_pan: -0.4719
+      shoulder_lift: -0.2737
+      elbow_flex: 0.5574
+      wrist_flex: 0.9381
+      wrist_roll: -1.241
+    over_to:
+      shoulder_pan: 0.8718
+      shoulder_lift: 0.2795
+      elbow_flex: -0.4763
+      wrist_flex: 1.593
+      wrist_roll: -1.5558
+    place:
+      shoulder_pan: 0.8717
+      shoulder_lift: 0.2888
+      elbow_flex: -0.0044
+      wrist_flex: 1.1119
+      wrist_roll: -1.4855
+- piece: pawn
+  from: g7
+  to: h6
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  place_line: diagonal toward h8
+  carry_turn_deg: 1.3
+  clear_mm: 24.7
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.4143
+      shoulder_lift: -0.132
+      elbow_flex: 0.1141
+      wrist_flex: 1.5886
+      wrist_roll: -1.1942
+    pick:
+      shoulder_pan: -0.4145
+      shoulder_lift: -0.1169
+      elbow_flex: 0.3202
+      wrist_flex: 1.3675
+      wrist_roll: -1.179
+    over_to:
+      shoulder_pan: -0.4581
+      shoulder_lift: -0.0655
+      elbow_flex: 0.0448
+      wrist_flex: 1.417
+      wrist_roll: -1.2173
+    place:
+      shoulder_pan: -0.4581
+      shoulder_lift: -0.0522
+      elbow_flex: 0.2519
+      wrist_flex: 1.1965
+      wrist_roll: -1.2184
+board_seen:
+  how: 28 corners the pieces left in view
+  first_look: false
+  corners: 28
+  rms_mm: 1.17
+  moved_mm: 0.9
+  since_measured_mm: 27.2
+  picture: datasets/chess/look-move-2026-12-23_203435/seen.png
+  state:
+    what: where the looks before each move found the board (scripts/chess_mover.py)
+    measured: chess-board-2026-12-21_213657.yaml
+    look_q:
+      shoulder_pan: 0.052
+      shoulder_lift: -1.46
+      elbow_flex: 0.55
+      wrist_flex: 1.55
+      wrist_roll: 1.57
+      gripper: 0.0966
+    reference:
+      board:
+        centre_mm:
+        - 265.49
+        - -14.97
+        - 25.0
+        file_axis:
+        - 0.10015
+        - 0.99497
+        - 0.0
+        rank_axis:
+        - -0.99497
+        - 0.10015
+        - 0.0
+        up:
+        - 0.0
+        - 0.0
+        - 1.0
+        square_mm: 25.4
+      at: '2026-12-21T21:42:35'
+      how: 26 corners the pieces left in view
+      rms_mm: 1.1
+      offsets_mm:
+      - null
+      - null
+      - null
+      - null
+      - null
+      - null
+      - null
+      - null
+      - null
+      - null
+      - null
+      - null
+      - - -1.55
+        - 0.17
+      - - -1.08
+        - 0.28
+      - null
+      - null
+      - null
+      - - -1.86
+        - 0.33
+      - - -1.5
+        - 0.07
+      - - -0.81
+        - -0.08
+      - - -0.31
+        - 0.31
+      - - -0.46
+        - 0.94
+      - - -0.44
+        - 0.42
+      - - -0.68
+        - -0.09
+      - - -0.58
+        - -0.17
+      - - -0.38
+        - -0.11
+      - - -0.14
+        - -0.07
+      - - 0.68
+        - 0.42
+      - - 1.15
+        - 0.71
+      - - 0.92
+        - 0.07
+      - - 0.69
+        - -0.42
+      - - 0.49
+        - -0.67
+      - - 0.67
+        - -0.7
+      - - 0.95
+        - -0.25
+      - - 1.22
+        - 0.48
+      - null
+      - - 1.18
+        - -0.28
+      - null
+      - null
+      - null
+      - - 0.84
+        - -0.42
+      - - 1.02
+        - -0.2
+      - - -1.5
+        - 1.07
+      - null
+      - null
+      - - 0.69
+        - -1.63
+      - null
+      - null
+      - - 0.79
+        - -0.18
+    last:
+      board:
+        centre_mm:
+        - 263.99
+        - 6.8
+        - 25.0
+        file_axis:
+        - 0.04898
+        - 0.99879
+        - 0.0
+        rank_axis:
+        - -0.99879
+        - 0.04898
+        - 0.0
+        up:
+        - 0.0
+        - 0.0
+        - 1.0
+        square_mm: 25.4
+      at: '2026-12-23T20:35:00'
+      how: 28 corners the pieces left in view
+      rms_mm: 1.17
+plan_after_look:
+- piece: pawn
+  from: h6
+  to: off the board
+  pick_tilt_deg: 20
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  place_line: diagonal toward h1
+  carry_turn_deg: 14.9
+  clear_mm: 23.3
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.4709
+      shoulder_lift: -0.2717
+      elbow_flex: 0.0703
+      wrist_flex: 1.4231
+      wrist_roll: -1.3016
+    pick:
+      shoulder_pan: -0.4715
+      shoulder_lift: -0.2667
+      elbow_flex: 0.5505
+      wrist_flex: 0.938
+      wrist_roll: -1.2455
+    over_to:
+      shoulder_pan: 0.8718
+      shoulder_lift: 0.2793
+      elbow_flex: -0.476
+      wrist_flex: 1.5928
+      wrist_roll: -1.5611
+    place:
+      shoulder_pan: 0.8717
+      shoulder_lift: 0.2886
+      elbow_flex: -0.0042
+      wrist_flex: 1.1118
+      wrist_roll: -1.4905
+- piece: pawn
+  from: g7
+  to: h6
+  pick_tilt_deg: 0
+  place_tilt_deg: 10
+  line: diagonal toward h8
+  place_line: diagonal toward h8
+  carry_turn_deg: 1.3
+  clear_mm: 24.7
+  jaw_open_deg: 16.1
+  targets:
+    over_from:
+      shoulder_pan: -0.415
+      shoulder_lift: -0.1254
+      elbow_flex: 0.1069
+      wrist_flex: 1.5892
+      wrist_roll: -1.2
+    pick:
+      shoulder_pan: -0.4153
+      shoulder_lift: -0.1105
+      elbow_flex: 0.313
+      wrist_flex: 1.3682
+      wrist_roll: -1.1846
+    over_to:
+      shoulder_pan: -0.4578
+      shoulder_lift: -0.0585
+      elbow_flex: 0.0367
+      wrist_flex: 1.418
+      wrist_roll: -1.2226
+    place:
+      shoulder_pan: -0.4578
+      shoulder_lift: -0.0454
+      elbow_flex: 0.244
+      wrist_flex: 1.1976
+      wrist_roll: -1.2231
+stopped_after_s: 60.0
+steps:
+- piece: pawn
+  from: h6
+  to: off the board
+  aim:
+    pick:
+      at_mm:
+      - 228.8
+      - 96.4
+      shift_mm:
+      - 4.7
+      - -11.5
+      looks: 5
+      expect_mm:
+      - 4.5
+      - -0.7
+      aimed_mm:
+      - 8.3
+      - -4.8
+      hover_mm:
+      - 0.3
+      - -10.8
+      pinch_mm:
+      - 1.2
+      - -14.8
+  near_pick:
+    piece:
+      found: true
+      picture: datasets/chess/look-move-2026-12-23_203435/0-pick-h6-piece-over.png
+      jaw_off_mm:
+      - 6.2
+      - -7.8
+      circle_px:
+      - 367.0
+      - 169.5
+      - 27.5
+      r_px_expected: 22.5
+      aim_off_mm: 7.5
+      moved_mm: 7.5
+  nudge_pick_mm:
+  - 10.8
+  - 2.1
+  - 1.0
+  - 1.2
+  - 1.2
+  down_pick:
+    tries:
+    - how: 7 corners the pieces left in view
+      jaw_off_mm:
+      - 3.4
+      - -3.4
+      picture: datasets/chess/look-move-2026-12-23_203435/0-pick-h6-down.png
+    piece:
+      found: false
+      picture: datasets/chess/look-move-2026-12-23_203435/0-pick-h6-piece-down-raw.png
+      not_found: no round top 10 mm across within 16 mm of the square's middle (a
+        piece there? the light?)
+  reached_pick:
+    shoulder_pan: -0.408
+    shoulder_lift: -0.2807
+    elbow_flex: 0.5645
+    wrist_flex: 0.9327
+    wrist_roll: -1.2287
+    gripper: 0.2761
+ended: '2026-12-23T20:35:41'
