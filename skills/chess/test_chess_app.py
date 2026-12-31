@@ -1017,6 +1017,8 @@ class Server(unittest.TestCase):
                         self.assertEqual(run.state()['question'], asked, 'Rest pressed again waits for its question')
                         run.answer('')
                         self.assertTrue(run.wait(10))
+                        press(second, 2)
+                        self.assertIs(self.app.runner.job, run, 'a copy that comes late lets nothing down again')
 
     def until(self, true, why, timeout=15):
         end = time.monotonic() + timeout
