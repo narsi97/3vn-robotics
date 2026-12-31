@@ -29,26 +29,47 @@ const FILES = 'abcdefgh';
 const ui = {
   view: 'setup', state: null, setup: null, step: null, records: null, picked: null,
   wasBusy: false, lastSetupFetch: 0, error: null, editingPieces: false, cameraOn: false, stopLost: false,
+  waitsSince: 0, closed: false,
 };
 
 // ------------------------------------------------------------------ talking to the app
 
-async function get(path) {
-  const r = await fetch(path, { cache: 'no-store' });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-  return r.json();
+// One request at a time for each thing asked: a newer one calls off the one before, which then gives null. The state
+// used to be asked for every 0.7 s whether or not the last answer had come: on a busy computer those requests took
+// all six of the browser's connections to the app, and Stop waited behind them (2026-12-31).
+const asking = {};
+
+// The app said no, and why. Any other error in a request means that nothing was heard from it.
+async function refusal(r) {
+  const { error } = await r.json().catch(() => ({}));
+  return Object.assign(new Error(error || r.statusText), { refused: true });
 }
 
-async function post(path, body = {}, within = null) {
+async function get(path) {
+  if (asking[path]) asking[path].abort();
+  const mine = new AbortController();
+  asking[path] = mine;
+  try {
+    const r = await fetch(path, { cache: 'no-store', signal: mine.signal });
+    if (!r.ok) throw await refusal(r);
+    return await r.json();
+  } catch (err) {
+    if (mine.signal.aborted) return null;
+    throw err;
+  } finally {
+    if (asking[path] === mine) delete asking[path];
+  }
+}
+
+async function post(path, body = {}) {
   const r = await fetch(path, {
     method: 'POST',
     // The arm this page shows: the app refuses the button if it is connected to the other one by now.
     headers: { 'Content-Type': 'application/json', 'X-Chess-App': '1', ...(ui.state ? { 'X-Chess-Arm': ui.state.mode } : {}) },
-    body: JSON.stringify(body), signal: within ? AbortSignal.timeout(within) : null,
+    body: JSON.stringify(body),
   });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || r.statusText);
-  return data;
+  if (!r.ok) throw await refusal(r);
+  return r.json().catch(() => ({}));
 }
 
 async function act(path, body, after) {
@@ -140,6 +161,19 @@ function renderBar(s) {
   const lettingDown = s.busy && s.job.name === 'rest';
   $('#btn-rest').textContent = lettingDown ? 'Letting it down…' : s.busy ? 'Rest (stops first)' : 'Rest';
   $('#btn-rest').disabled = lettingDown;
+  renderSilence();
+}
+
+const SILENT = 3000;            // ms without an answer, and the page says so
+
+// An app that does not answer for a while (a busy computer), or at all: what the page shows may be old, and a run may
+// have begun since, so Stop can be pressed.
+function renderSilence() {
+  const waits = ui.waitsSince ? Date.now() - ui.waitsSince : 0;
+  const words = ui.closed ? 'the app is not answering' : waits > SILENT ? `no answer for ${Math.floor(waits / 1000)} s` : null;
+  if (!words) return;
+  chip('#chip-run', words, 'bad', 'What this page shows may be out of date. Stop can still be pressed.');
+  $('#btn-stop').disabled = false;
 }
 
 // How the run stands, in words and a colour: the same in the header and on the run's card.
@@ -187,15 +221,30 @@ function renderNotStopped(s) {
   $('#ns-why').textContent = why;
 }
 
-// Stop, or Rest during a run: an app that does not answer must not leave the page looking normal.
+// The app by its other name on this computer: to a browser another address, with connections of its own.
+const OTHER_NAME = `http://${location.hostname === 'localhost' ? '127.0.0.1' : 'localhost'}:${location.port}`;
+
+// Stop, or Rest during a run. A browser opens at most six connections to one address, for all its tabs together, and
+// the lab loading in another tab takes them all. So each press is sent twice, once by the app's other name, where
+// nothing else goes; the app counts the two as one. Neither is called off when it is late: it still has to arrive.
+// And an app that does not answer must not leave the page looking normal.
 async function stop(path) {
+  const press = `${Date.now()} ${Math.random()}`;
+  const lost = (is) => { ui.stopLost = is; renderNotStopped(ui.state); };
+  const late = setTimeout(() => lost(true), SILENT);
+  // No header of the app's own here, or the browser would first ask the app for leave to send it.
+  const other = fetch(OTHER_NAME + path, { method: 'POST', body: JSON.stringify({ press, arm: ui.state && ui.state.mode }) })
+    .then(async (r) => { if (!r.ok) throw await refusal(r); });
+  const sent = [post(path, { press }), other];
+  // A Rest it refused: the other copy is then answered as if all were well.
+  for (const one of sent) one.catch((err) => { if (err.refused) say(err.message); });
   try {
-    await post(path, {}, 3000);
-    ui.stopLost = false;
+    await Promise.any(sent);
+    lost(false);
   } catch (err) {
-    ui.stopLost = true;
-    renderNotStopped(ui.state);
+    lost(true);
   }
+  clearTimeout(late);
   refresh();
 }
 
@@ -451,10 +500,11 @@ function drawBoard({ board, bottom = 'w', refused = [], last = null, picked = nu
 const STEP_ICON = { done: '✓', todo: '', warn: '!', fail: '✕' };
 
 async function loadSetup(force = false) {
-  if (!force && Date.now() - ui.lastSetupFetch < 4000) return;
+  if (!force && (asking['/api/setup'] || Date.now() - ui.lastSetupFetch < 4000)) return;
   ui.lastSetupFetch = Date.now();
   try {
     const data = await get('/api/setup');
+    if (!data) return;
     const s = ui.state || {};
     // Drawn again only when something it shows changed: a new <img> would restart the live picture.
     const sig = JSON.stringify([data, s.busy, s.camera && s.camera.open, s.settings && s.settings.kinds]);
@@ -675,7 +725,9 @@ function fact(term, value) {
 
 async function loadRecords() {
   try {
-    ui.records = await get('/api/records');
+    const all = await get('/api/records');
+    if (!all) return;
+    ui.records = all;
     renderRecords();
   } catch (err) { say(err.message); }
 }
@@ -1204,8 +1256,12 @@ function showView() {
 }
 
 async function refresh() {
+  ui.waitsSince = ui.waitsSince || Date.now();
   let s;
-  try { s = await get('/api/state'); } catch (err) { chip('#chip-run', 'the app is not answering', 'bad'); return; }
+  try { s = await get('/api/state'); } catch (err) { ui.closed = true; ui.waitsSince = 0; renderSilence(); return; }
+  if (!s) return;                             // asked again since: the answer to that is the one to show
+  ui.closed = false;
+  ui.waitsSince = 0;
   // The other arm, chosen here or in another window: another game, board and records.
   if (ui.state && ui.state.mode !== s.mode) { location.reload(); return; }
   const ended = ui.wasBusy && !s.busy;
@@ -1229,4 +1285,7 @@ window.addEventListener('hashchange', showView);
 $('#show-output').addEventListener('change', () => ui.state && renderRun(ui.state));
 showView();
 refresh();
-setInterval(refresh, 700);
+setInterval(() => {
+  if (!asking['/api/state']) refresh();
+  renderSilence();
+}, 700);

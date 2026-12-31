@@ -14,6 +14,7 @@ and, when a run fails, what went wrong in plain words.
 """
 
 import datetime
+import functools
 import pathlib
 import re
 import subprocess
@@ -70,16 +71,23 @@ def changed_at(path):
     checkout or a merge writes files anew, and their date then says nothing), else its date.
     """
     path = pathlib.Path(path)
-    mtime = datetime.datetime.fromtimestamp(path.stat().st_mtime)
+    now = path.stat()
     try:
-        def git(*args):
-            return subprocess.run(['git', *args], cwd=path.parent, capture_output=True, text=True, timeout=5)
-        if git('diff', '--quiet', 'HEAD', '--', path.name).returncode != 0:
-            return mtime
-        out = git('log', '-1', '--format=%ct', '--', path.name).stdout.strip()
-        return datetime.datetime.fromtimestamp(int(out)) if out else mtime
+        committed = _committed_at(path, now.st_mtime_ns, now.st_size)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return mtime
+        committed = None
+    return committed or datetime.datetime.fromtimestamp(now.st_mtime)
+
+
+@functools.lru_cache(maxsize=8)
+def _committed_at(path, mtime_ns, size):       # asked again once either is another
+    """When git last had a commit of the file, or None: it has none, or the file is not as in it."""
+    def git(*args):
+        return subprocess.run(['git', *args], cwd=path.parent, capture_output=True, text=True, timeout=5)
+    if git('diff', '--quiet', 'HEAD', '--', path.name).returncode != 0:
+        return None
+    out = git('log', '-1', '--format=%ct', '--', path.name).stdout.strip()
+    return datetime.datetime.fromtimestamp(int(out)) if out else None
 
 
 def stamp_time(name):
@@ -98,10 +106,21 @@ def latest(records, marker):
 
 
 def read_yaml(path):
+    """
+    A record, or None if it cannot be read. Kept until its file changes: the page asks how things stand more
+    than once a second, and reading the reach map alone takes 0.15 s. All who ask share it: change nothing in it.
+    """
+    path = pathlib.Path(path)
     try:
-        return yaml.safe_load(pathlib.Path(path).read_text()) or {}
+        now = path.stat()
+        return _read_yaml(path, now.st_mtime_ns, now.st_size)
     except (OSError, yaml.YAMLError):
         return None
+
+
+@functools.lru_cache(maxsize=8)
+def _read_yaml(path, mtime_ns, size):          # read again once either is another
+    return yaml.safe_load(path.read_text()) or {}
 
 
 # ------------------------------------------------------------------ the steps
