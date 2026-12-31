@@ -22,17 +22,23 @@ The chess app (skills/chess/app/), offline: no arm, no camera.
   browser, on the app's own state (left out where there is no node);
 * the lab's script (lab/board.js), in node too: a plan the mover handed out
   is played with the arm's own timing, each piece in the jaw when it is held;
+  its buttons press something in the app for the lab's own arm alone;
 * on the fakes (skills/chess/app/fake_mover.py, test_chess.py's FakeRig
   and FakeCamera, the real chess_mover run as the page runs it): the board
   measured from hand-held shots, the arm's first look, then a turn: your
   move clicked, the arm's chosen, planned, its questions answered from the
   page, the board nudged by a hand before it, and the pawn gripped where
-  the board is now.
+  the board is now;
+* the same mover for the arm drawn in the lab (server.LabApp): a capture
+  with the go as its one question, in the plan's own time, and one stopped
+  part way, which leaves everything as it was.
 
 Each run on the fakes writes a pretend datasets/ folder under datasets/
 (git leaves datasets/ out) and removes it.
 """
 
+import contextlib
+import io
 import json
 import math
 import os
@@ -78,13 +84,18 @@ def perft(position, depth):
     return sum(perft(position.play(m), depth - 1) for m in position.legal_moves())
 
 
-def scratch_world(test):
+def scratch_world(test, make='make_world'):
     """A pretend datasets/ folder inside the repository (chess_mover writes paths from its top)."""
     import fake_mover  # noqa: PLC0415
     folder = pathlib.Path(tempfile.mkdtemp(prefix='chess-app-test-', dir=ROOT / 'datasets'))
     test.addCleanup(shutil.rmtree, folder, True)
-    fake_mover.make_world(folder)
+    getattr(fake_mover, make)(folder)
     return folder
+
+
+def lab_world(test):
+    """The lab's own: its board measured, its squares mapped (fake_mover.lab_world)."""
+    return scratch_world(test, 'lab_world')
 
 
 def board_record(data, stamp, latest=False, **extra):
@@ -840,7 +851,7 @@ class Server(unittest.TestCase):
 
         def job(asks=True, **changes):
             self.app.runner.job = types.SimpleNamespace(**{
-                'name': 'move', 'started': time.time() - 5, 'running': True, 'stopped': False, 'answers': [],
+                'name': 'move', 'started': time.time() - 5, 'running': True, 'stopped': False, 'went': lambda: None,
                 'meta': {}, 'returncode': None, **changes})
             self.app.runner.job.question = {'id': 1, 'kind': 'go'} if asks else None
 
@@ -864,7 +875,7 @@ class Server(unittest.TestCase):
         self.assertEqual(is_['board']['centre'], [0.255, -0.012, 0.025])
         self.assertEqual([(p['square'], p['letter']) for p in is_['pieces']], [('d7', 'p'), ('e4', 'P'), (None, 'P')])
         self.assertEqual(is_['pieces'][2]['at'], [0.23, -0.18, 0.0])
-        job(answers=[{'question': 'Type go to switch torque on:', 'answer': 'go'}])
+        job(went=lambda: {'answer': 'go', 'at': time.time()})
         self.assertEqual(lab()[0], 'going')
         self.app.runner.job.question = None
         self.assertEqual(lab()[0], 'going', 'the go takes the question away')
@@ -1086,16 +1097,17 @@ class Server(unittest.TestCase):
             self.assertIn(f'\n  {stands}: [', words)
         self.assertIn('Switch the arm\\\'s power off now', words.split('moving: [')[1].split('],')[0])
 
-    def both_arms(self):
-        """The server on Arms: the pretend one, and a "real" one in a scratch folder. Nothing is run on it."""
+    def all_arms(self):
+        """The server on Arms: the pretend one, the lab's, and a "real" one in a scratch folder. Nothing is run."""
         lock = tempfile.NamedTemporaryFile()  # noqa: SIM115
         self.addCleanup(lock.close)
         patch = mock.patch.object(server, 'REAL_LOCK', pathlib.Path(lock.name))
         patch.start()
         self.addCleanup(patch.stop)
-        real = sf.Paths(ROOT, scratch_world(self))
+        real, lab = sf.Paths(ROOT, scratch_world(self)), sf.Paths(ROOT, lab_world(self))
         fake = self.app
         make = {'fake': lambda: server.App(fake.paths, fake_world=fake.fake_world, seed=1),
+                'lab': lambda: server.LabApp(lab, fake_world=lab.data, seed=1),
                 'real': lambda: server.App(real, seed=1)}
         arms = server.Arms(make, 'fake')
         self.addCleanup(arms.close)
@@ -1107,7 +1119,7 @@ class Server(unittest.TestCase):
         return status, json.loads(said)
 
     def test_the_page_changes_between_the_pretend_arm_and_the_real_one(self):
-        arms, make = self.both_arms()
+        arms, make = self.all_arms()
         status, state = self.press('/api/connect', {'mode': 'real'}, 'fake')
         self.assertEqual((status, state['mode']), (200, 'real'))
         self.assertEqual(state['data'], str(arms.app.paths.data))
@@ -1124,8 +1136,112 @@ class Server(unittest.TestCase):
         server.Arms(make, 'real').close()           # the real arm is free again
         self.assertEqual(self.press('/api/connect', {'mode': 'other'}, 'fake')[0], 400)
 
+    def test_each_of_the_three_arms_keeps_its_own_game(self):
+        arms, _ = self.all_arms()
+        opening = {'fake': 'e2e4', 'lab': 'd2d4', 'real': 'c2c4'}
+        for mode in ('fake', 'lab', 'real'):
+            arms.connect(mode)
+            arms.app.game.push(opening[mode], 'you')
+            arms.app.save()
+        was = 'real'
+        for mode in ('lab', 'fake', 'real', 'lab'):
+            status, state = self.press('/api/connect', {'mode': mode}, was)
+            self.assertEqual((status, state['mode']), (200, mode), state)
+            self.assertEqual([m['uci'] for m in state['game']['moves']], [opening[mode]])
+            self.assertEqual(json.loads(self.call('/api/lab/board')[1])['mode'], mode, 'the lab says whose board it is')
+            was = mode
+
+    def test_the_go_is_given_in_the_lab_to_the_arm_drawn_there_and_to_no_other(self):
+        arms, _ = self.all_arms()
+        for mode in ('fake', 'real'):
+            arms.connect(mode)
+            with mock.patch.object(arms.app, 'answer') as answer:
+                self.assertEqual(self.press('/api/lab/go', {'at': 'now'}, 'lab')[0], 409, 'as the lab page presses it')
+                status, said = self.press('/api/lab/go', {'at': 'now'}, mode)
+                self.assertEqual(status, 400)
+                self.assertIn('is given on the chess page, beside Stop', said['error'])
+                answer.assert_not_called()
+        app = arms.connect('lab')
+        app.set_settings({'times': 4})
+        question = {'id': 7, 'kind': 'go', 'text': 'Switch torque on?', 'buttons': [
+            {'label': 'Switch torque on', 'answer': 'go', 'style': 'primary'},
+            {'label': 'Not now', 'answer': 'no', 'style': 'quiet'}]}
+        job = app.runner.job = mock.Mock(started=time.time() - 5, stopped=False, meta={}, question=question)
+        self.addCleanup(setattr, app.runner, 'job', None)
+        job.name, job.went.return_value, job.state.side_effect = 'move', None, lambda **_: {'question': question}
+        hand_out(app, at='now')
+        self.assertEqual(app.job_state()['question']['text'], 'The arm has its way worked out. Make the move?')
+        self.assertEqual([b['label'] for b in app.job_state()['question']['buttons']], ['Make the move', 'Not now'])
+        self.assertEqual(self.press('/api/lab/go', {'at': 'before'}, 'lab')[0], 400, 'a plan not drawn any more')
+        job.answer.assert_not_called()
+        self.assertEqual(self.press('/api/lab/go', {'at': 'now'}, 'lab')[0], 200)
+        job.answer.assert_called_once_with('go 4', 7)
+        job.question, job.went.return_value = None, {'answer': 'go 4', 'at': 12.5}
+        plan = json.loads(self.call('/api/lab/board')[1])['plan']
+        self.assertEqual((plan['state'], plan['went'], plan['times']), ('going', 12.5, 4))
+        self.assertEqual(self.press('/api/lab/go', {'at': 'now'}, 'lab')[0], 400, 'given already')
+
+    def test_the_arm_in_the_lab_makes_moves_and_nothing_else(self):
+        app = self.all_arms()[0].connect('lab')
+        for run in ('first_look', 'board', 'reach', 'rest'):
+            status, said = self.press('/api/run', {'kind': run}, 'lab')
+            self.assertEqual(status, 400, run)
+            self.assertIn('it needs no setup, no measuring and no rest', said['error'])
+        self.assertIsNone(app.runner.job)
+        app.set_settings({'step': True, 'look': True, 'correct': True, 'plan_only': True, 'wait': 'upright'})
+        self.assertEqual(app._move_options(),
+                         ['--wait', 'upright', '--no-step', '--no-look', '--no-aim', '--no-side-camera'])
+        self.assertEqual(self.press('/api/settings', {'times': 3}, 'lab')[0], 400)
+
+    def test_the_lab_is_chosen_only_with_a_lab_page_here_that_can_draw_its_arm(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, 'SITE', pathlib.Path(folder)):
+            world = scratch_world(self)
+            with self.assertRaisesRegex(RuntimeError, 'not built in this folder yet: run "make site"'):
+                server.lab_app(world)
+            built = pathlib.Path(folder) / 'robotics-software-engineering/lab/board.js'
+            built.parent.mkdir(parents=True)
+            built.write_text('// from before it had an arm of its own')
+            with self.assertRaisesRegex(RuntimeError, 'not this app\'s: run "make site"'):
+                server.lab_app(world)
+            shutil.copy(ROOT / 'lab/board.js', built)
+            app = server.lab_app(world)
+            self.addCleanup(app.close)
+            self.assertEqual((app.mode, app.fake), ('lab', True))
+
+    def test_in_the_lab_a_game_can_start_at_once(self):
+        import chess_mover as cm  # noqa: PLC0415
+        import fake_mover  # noqa: PLC0415
+        world = lab_world(self)
+        app = server.LabApp(sf.Paths(ROOT, world), fake_world=world, seed=1)
+        self.addCleanup(app.close)
+        self.assertIsNone(app.needs(), 'its board is measured, its squares are mapped')
+        is_ = app.lab_board()
+        self.assertEqual((is_['turn'], is_['plan'], len(is_['pieces'])), ('you', None, 18))
+        self.assertAlmostEqual(is_['arm_q']['shoulder_pan'], 1.2, delta=0.05, msg='folded, turned aside')
+        # The map it brings holds for the mover as it is now.
+        arm, pieces = cm.Planner(), cm.load_pieces(app.paths.pieces)
+        refused = app.game_state()['refused']
+        with contextlib.redirect_stdout(io.StringIO()):
+            board = cm.load_board(app.board_path(), pieces)[0]
+            for square in ('a8', 'e4', 'h2'):
+                found = cm.reach_square(arm, board, pieces, square)
+                self.assertEqual(any('refused' in v for v in found.values()), square in refused, square)
+        # Opened again, the folder keeps its game and where the arm stands, and has those records afresh.
+        app.game.push('e2e4', 'you')
+        app.save()
+        state = yaml.safe_load((world / 'world.yaml').read_text())
+        state['drawn']['shoulder_pan'] = 0.5
+        (world / 'world.yaml').write_text(yaml.safe_dump(state))
+        app.paths.pieces.write_text('changed')
+        fake_mover.lab_world(world)
+        again = server.LabApp(sf.Paths(ROOT, world), fake_world=world)
+        self.addCleanup(again.close)
+        self.assertEqual([m['uci'] for m in again.game.moves], ['e2e4'])
+        self.assertEqual(again.lab_board()['arm_q']['shoulder_pan'], 0.5)
+        self.assertIsNone(again.needs())
+
     def test_a_page_that_shows_the_pretend_arm_cannot_press_the_real_ones_buttons(self):
-        arms, _ = self.both_arms()
+        arms, _ = self.all_arms()
         old = arms.app
         arms.connect('real')
         with mock.patch.object(arms.app, 'start') as start:
@@ -1140,7 +1256,7 @@ class Server(unittest.TestCase):
         self.assertIsNone(old.runner.job)
 
     def test_the_arm_does_not_change_while_a_run_is_going(self):
-        arms, _ = self.both_arms()
+        arms, _ = self.all_arms()
         arms.app.runner.job = mock.Mock(running=True, title='A move')
         try:
             status, said = self.press('/api/connect', {'mode': 'real'}, 'fake')
@@ -1545,12 +1661,10 @@ class Server(unittest.TestCase):
 
 # ------------------------------------------------------------------ the page's own script
 
-#: Just enough of a browser for app.js: index.html read into elements, the app's answers given to it, and
-#: at the end the value of `look` written out. No layout and no style: what is on the page, and what a
-#: click or the Tab key gets to.
-BROWSER = r'''
+#: Just enough of a browser for a page's script: elements read from HTML, and the script's own time. No layout
+#: and no style: what is on the page, and what a click or the Tab key gets to.
+ELEMENTS = r'''
 const fs = require('fs'), vm = require('vm');
-const { folder, view, gives, look } = JSON.parse(fs.readFileSync(0, 'utf8'));
 class Element {
   constructor(tag, text = null) { Object.assign(this, { tag, text, kids: [], attrs: {}, on: {}, dataset: {}, style: {}, parent: null }); }
   get className() { return this.attrs.class || ''; }
@@ -1560,13 +1674,25 @@ class Element {
   get disabled() { return 'disabled' in this.attrs; }
   set disabled(v) { if (v) this.attrs.disabled = ''; else delete this.attrs.disabled; }
   get textContent() { return this.text ?? this.kids.map((k) => k.textContent).join(''); }
-  set textContent(v) { this.replaceChildren(new Element('#text', String(v))); }
+  set textContent(v) { this.replaceChildren(String(v)); }
+  set innerHTML(html) { this.kids = []; read(html, this); }
+  get classList() {
+    const others = (name) => this.className.split(' ').filter((c) => c && c !== name);
+    return { toggle: (name, on) => { this.className = [...others(name), ...(on ? [name] : [])].join(' '); } };
+  }
   setAttribute(k, v) {
     this.attrs[k] = String(v);
     if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-(.)/g, (_, c) => c.toUpperCase())] = String(v);
   }
   removeAttribute(k) { delete this.attrs[k]; }
-  append(...kids) { for (const k of kids) { k.parent = this; this.kids.push(k); } }
+  append(...kids) {
+    for (const kid of kids) {
+      const k = kid instanceof Element ? kid : new Element('#text', String(kid));
+      k.parent = this;
+      this.kids.push(k);
+    }
+  }
+  prepend(...kids) { this.kids.unshift(...kids); for (const k of kids) k.parent = this; }
   replaceChildren(...kids) {
     if (this !== document.activeElement && this.contains(document.activeElement)) document.activeElement = document.body;
     this.kids = [];
@@ -1575,12 +1701,13 @@ class Element {
   contains(node) { return !!node && (node === this || this.contains(node.parent)); }
   addEventListener(name, fn) { this.on[name] = fn; }
   focus() { document.activeElement = this; }
-  click() { for (let n = this; n; n = n.parent) if (n.on.click) n.on.click({ target: this }); }
+  click() { for (let n = this.disabled ? null : this; n; n = n.parent) if (n.on.click) n.on.click({ target: this }); }
   is(sel) {
     return sel.match(/\[[^\]]+\]|[#.]?[\w-]+/g).every((p) => (p[0] === '#' ? this.attrs.id === p.slice(1)
       : p[0] === '.' ? this.className.split(' ').includes(p.slice(1))
-      : p[0] === '[' ? this.attrs[p.slice(1).split('=')[0]] === p.slice(1, -1).split('=')[1].replace(/"/g, '') : this.tag === p));
+      : p[0] === '[' ? this.has(...p.slice(1, -1).split('=')) : this.tag === p));
   }
+  has(attr, value = null) { return attr in this.attrs && (value === null || this.attrs[attr] === value.replace(/"/g, '')); }
   querySelectorAll(sel) {
     const [first, ...rest] = sel.split(' ');
     const found = this.kids.flatMap((k) => [...(k.is(first) ? [k] : []), ...k.querySelectorAll(first)]);
@@ -1591,24 +1718,34 @@ class Element {
 const document = new Element('#document');
 document.createElement = (tag) => new Element(tag);
 document.createTextNode = (text) => new Element('#text', text);
-let at = document;
-for (const [, close, tag, attrs, ends, text] of fs.readFileSync(`${folder}/index.html`, 'utf8').replace(/<!.*?>/gs, '')
-  .matchAll(/<(\/?)([a-z0-9]+)((?:\s+[\w:-]+(?:="[^"]*")?)*)\s*(\/?)>|([^<]+)/gi)) {
-  if (text !== undefined) at.append(new Element('#text', text));
-  else if (close) at = at.parent;
-  else {
-    const node = new Element(tag);
-    for (const [, k, v] of attrs.matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) node.setAttribute(k, v ?? '');
-    at.append(node);
-    if (!ends && !/^(meta|link|input|img|br)$/.test(tag)) at = node;
+function read(html, at) {
+  for (const [, close, tag, attrs, ends, text] of html.replace(/<!.*?>/gs, '')
+    .matchAll(/<(\/?)([a-z0-9]+)((?:\s+[\w:-]+(?:="[^"]*")?)*)\s*(\/?)>|([^<]+)/gi)) {
+    if (text !== undefined) at.append(text);
+    else if (close) at = at.parent;
+    else {
+      const node = new Element(tag);
+      for (const [, k, v] of attrs.matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) node.setAttribute(k, v ?? '');
+      at.append(node);
+      if (!ends && !/^(meta|link|input|img|br)$/.test(tag)) at = node;
+    }
   }
 }
+const posted = [];
+const later = setImmediate;
+const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((r) => later(r)); };
+const wrong = (err) => { console.error(err); process.exit(1); };
+'''
+
+#: app.js on it: index.html read into elements, the app's answers given to it, and at the end the value of
+#: `look` written out.
+BROWSER = ELEMENTS + r'''
+const { folder, view, gives, look } = JSON.parse(fs.readFileSync(0, 'utf8'));
+read(fs.readFileSync(`${folder}/index.html`, 'utf8'), document);
 document.body = document.querySelector('body');
 document.activeElement = document.body;
-const posted = [];
 const tabStops = (root) => root.querySelectorAll('button').concat(root.querySelectorAll('a'))
   .filter((n) => !('disabled' in n.attrs));
-const later = setImmediate;
 Object.assign(globalThis, { document, posted, tabStops, Node: Element, location: { hash: `#${view}` },
   window: { addEventListener() {}, confirm: () => true },
   fetch: async (path, how) => {
@@ -1635,10 +1772,9 @@ Object.assign(globalThis, { setInterval: (fn, ms) => timer(fn, ms, ms), setTimeo
     clock = until;
   } });
 vm.runInThisContext(fs.readFileSync(`${folder}/app.js`, 'utf8'), { filename: 'app.js' });
-const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((r) => later(r)); };
 globalThis.settle = settle;
 settle().then(() => vm.runInThisContext(`(async () => { ${look} })()`)).then((v) => console.log(JSON.stringify(v)))
-  .catch((err) => { console.error(err); process.exit(1); });
+  .catch(wrong);
 '''
 
 
@@ -1662,23 +1798,75 @@ class Page(unittest.TestCase):
         return json.loads(ran.stdout)
 
     def test_the_page_says_which_arm_it_has_and_changes_it(self):
-        look = '''const [strip, words] = [$('#connection'), $('#connection-words')];
-                  const pressed = ['fake', 'real'].map((m) => $(`#connect-${m}`).attrs['aria-pressed']);
-                  const off = ['fake', 'real'].map((m) => Boolean($(`#connect-${m}`).disabled));
+        look = '''const [strip, words, arms] = [$('#connection'), $('#connection-words'), ['fake', 'lab', 'real']];
+                  const pressed = arms.map((m) => $(`#connect-${m}`).attrs['aria-pressed']);
+                  const off = arms.map((m) => Boolean($(`#connect-${m}`).disabled));
                   %s
-                  return [strip.dataset.mode, words.textContent, pressed, off, posted];'''
-        press = "$('#connect-real').click(); await settle();"
-        mode, words, pressed, off, posted = self.page('play', look % press)
-        self.assertEqual((mode, pressed, off), ('fake', ['true', 'false'], [False, False]))
-        self.assertIn('Nothing real moves', words)
-        self.assertEqual(posted, [['/api/connect', {'mode': 'real', 'anyway': False}]])
+                  return [strip.dataset.mode, words.textContent, pressed, off, posted, document.title];'''
+        for other in ('lab', 'real'):
+            press = f"$('#connect-{other}').click(); await settle();"
+            mode, words, pressed, off, posted, title = self.page('play', look % press)
+            self.assertEqual((mode, pressed, off), ('fake', ['true', 'false', 'false'], [False] * 3))
+            self.assertIn('Nothing real moves', words)
+            self.assertTrue(title.startswith('Test · '), title)
+            self.assertEqual(posted, [['/api/connect', {'mode': other, 'anyway': False}]])
         real = {'mode': 'real', 'arm': {'state': 'limp', 'port': '/dev/cu.usbmodem1', 'ports': ['/dev/cu.usbmodem1']}}
-        mode, words, pressed, _, _ = self.page('play', look % '', **real)
-        self.assertEqual((mode, pressed), ('real', ['false', 'true']))
+        mode, words, pressed, _, _, title = self.page('play', look % '', **real)
+        self.assertEqual((mode, pressed), ('real', ['false', 'false', 'true']))
         self.assertIn('/dev/cu.usbmodem1: what you start here moves it', words)
+        self.assertTrue(title.startswith('Real arm · '), title)
         job = {'name': 'reach', 'title': 'Working out the reach map', 'meta': {}, 'question': None, 'stopping': None,
                'stopped': False, 'started': 1.0, 'log': [], 'output': []}
-        self.assertEqual(self.page('play', look % '', busy=True, job=job)[3], [False, True], 'not during a run')
+        self.assertEqual(self.page('play', look % '', busy=True, job=job)[3], [False, True, True], 'not during a run')
+
+    def test_in_the_lab_the_page_asks_for_no_setup_and_no_hand_at_the_arm(self):
+        world = lab_world(self)
+        self.app = server.LabApp(sf.Paths(ROOT, world), fake_world=world, seed=1)
+        self.addCleanup(self.app.close)
+        look = '''const others = ['nav [data-view="setup"]', '#btn-rest', '#chip-arm', '#chip-camera'];
+                  return [$('#connection').dataset.mode, $('#connection-words').textContent,
+                          others.map((sel) => $(sel).hidden), location.hash,
+                          $('#turn-card').textContent, $('#settings').textContent];'''
+        mode, words, hidden, view, turn, settings = self.page('setup', look)
+        self.assertEqual((mode, hidden, view), ('lab', [True] * 4, '#play'))
+        self.assertIn('the arm drawn in the 3D lab makes the moves. Nothing real moves', words)
+        self.assertIn('Your move', turn)
+        self.assertNotIn('on the real board', turn)
+        self.assertIn('2 times as fast as the real arm', settings)
+        for asks_for_a_hand in ('Ask before each phase', 'correct the arm', 'Look for the board', 'Plan only'):
+            self.assertNotIn(asks_for_a_hand, settings)
+        # A capture that was stopped: back where it was, so nothing to finish, only the same three ways on.
+        for move, by in (('e2e4', 'you'), ('d7d5', 'arm'), ('a2a3', 'you')):
+            self.app.game.push(move, by)
+        self.app.pending = {'uci': 'd5e4', 'san': 'dxe4', 'how': 'chosen by you', 'at': 'now', 'tried': 'chess-x.yaml'}
+        last = {'name': 'move', 'ok': False, 'stopped': True, 'problem': jobs.BACK, 'meta': {'move': 'd5e4'},
+                'at': 'now', 'arm_move': {'move': 'd5e4', 'ok': False, 'words': jobs.BACK, 'trial': None, 'look': None}}
+        look = '''const card = $('#turn-card');
+                  return [card.textContent, card.querySelectorAll('button').map((b) => b.textContent)];'''
+        words, ways = self.page('play', look, last=last)
+        self.assertIn('dxe4', words)
+        self.assertIn('back where they were', words)
+        self.assertNotIn('off the board', words)
+        self.assertEqual(ways, ['Try again', 'Make it without the arm', 'Choose another'])
+        words, _ = self.page('play', look, last=dict(last, stopped=False, arm_move=dict(
+            last['arm_move'], words='No safe way was found: the gripper would come -4 mm from the king on e1.')))
+        self.assertIn('choose another, or make it without the arm', words)
+        self.assertNotIn('by hand', words)
+        # At the go: the way to the lab, where it can be given too.
+        question = dict(id=1, kind='lab_go', text='Make the move?', buttons=[
+            {'label': 'Make the move', 'answer': 'go', 'style': 'primary'},
+            {'label': 'Not now', 'answer': 'no', 'style': 'quiet'}])
+        job = {'name': 'move', 'title': 'The arm\'s move dxe4', 'meta': {'move': 'd5e4'}, 'question': question,
+               'stopping': None, 'stopped': False, 'started': 1.0, 'log': [], 'output': []}
+        look = '''const [buttons, links] = ['button', 'a'].map((tag) => $('#q-buttons').querySelectorAll(tag));
+                  return [buttons.map((b) => b.textContent), links.map((a) => a.attrs.href)];'''
+        self.assertEqual(self.page('play', look, busy=True, job=job), [['Make the move', 'Not now'], ['/lab']])
+        late = dict(job, question=None, stopped=True, stopping='moving')
+        look = "return [$('#not-stopped').hidden, $('#not-stopped').textContent];"
+        hidden, words = self.page('play', look, busy=True, job=late)
+        self.assertFalse(hidden)
+        self.assertIn('Nothing real moves', words)
+        self.assertNotIn('power', words)
 
     def test_the_run_card_and_the_header_say_the_same_in_the_same_colour(self):
         question = {'id': 1, 'kind': 'go', 'text': 'Switch torque on?', 'buttons': []}
@@ -2162,8 +2350,163 @@ console.log(JSON.stringify([planSeconds(plan), times.map((s) => {
 '''
 
 
+#: lab/board.js as lab.js calls it, on ELEMENTS and nothing drawn: the panel, each time and pose the drawn arm
+#: is put at (`driven`), what its buttons send (`posted`). `ask(is)` has it ask the app, which says `is`;
+#: `pass(s)` lets time go by, a picture every 1/30 s.
+LAB_PAGE = ELEMENTS + r'''
+const { board, gives, look } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const thing = (own = {}) => new Proxy(function () {}, {          // any part of three.js: it takes everything
+  get: (_, k) => (k in own ? own[k] : k === Symbol.toPrimitive ? () => 0 : thing()),
+  set: (_, k, v) => { own[k] = v; return true; },
+  apply: () => thing(),
+  construct() {
+    const children = [];
+    return thing({ children, add: (kid) => children.push(kid), remove: (kid) => children.splice(children.indexOf(kid), 1) });
+  },
+});
+const clock = { now: 1.8e9, frame: null, poll: null, is: null };
+const driven = [], column = new Element('div');
+const make = document.createElement;
+document.createElement = (tag) => (tag === 'canvas' ? thing() : make(tag));
+Date.now = () => 1000 * clock.now;
+Object.defineProperty(globalThis, 'performance', { value: { now: () => 1000 * clock.now } });
+Object.assign(globalThis, { document, matchMedia: () => ({ matches: false }),
+  requestAnimationFrame(draw) { clock.frame = draw; }, cancelAnimationFrame() { clock.frame = null; },
+  setTimeout(fn) { clock.poll = fn; }, clearTimeout() { clock.poll = null; },
+  fetch: async (path, how = {}) => {
+    if (how.method === 'POST') posted.push([path, JSON.parse(how.body), how.headers['X-Chess-Arm']]);
+    return { ok: true, text: async () => JSON.stringify(clock.is), json: async () => ({}) };
+  } });
+const $ = (sel) => column.querySelector(sel);
+const pass = (s) => { for (const end = clock.now + s; clock.now < end - 1e-6;) {
+  clock.now += 1 / 30;
+  const draw = clock.frame;
+  clock.frame = null;
+  if (draw) draw(1000 * clock.now);
+} };
+const ask = async (is) => { clock.is = is; if (clock.poll) clock.poll(); await settle(); };
+import(board).then(async ({ realBoard, planAt }) => {
+  clock.is = gives[0];
+  realBoard({ THREE: thing(), base: thing(), tool: thing(), column, close() {}, changed() {}, seen() {}, pose() {},
+              drive: (q, take) => { driven.push([clock.now, q, take]); return true; } });
+  await settle();
+  const has = { $, clock, driven, posted, pass, ask, settle, gives, planAt };
+  const run = new Function(...Object.keys(has), `return (async () => { ${look} })()`);
+  console.log(JSON.stringify(await run(...Object.values(has))));
+}).catch(wrong);
+'''
+
+
+def hand_out(app, **changes):
+    """A small plan in the app's folder, as chess_mover.hand_out writes one before the go: d7 to d5, five legs."""
+    start = {'shoulder_pan': 1.2, 'gripper': 0.0}
+    legs = [{'say': say, 's': 2.0, 'to': dict(start, shoulder_pan=pan, gripper=jaw), **does}
+            for say, pan, jaw, does in (
+                ('over d7', 0.4, 0.0, {}), ('gripping it', 0.4, -0.2, {'grip': 0}), ('to d5', 0.1, -0.2, {}),
+                ('letting go', 0.1, 0.0, {'let_go': 0}), ('back up', 1.0, 0.0, {}))]
+    plan = {'at': '2026-12-31T10:00:00.000', 'move': 'd7d5', 'after_look': False, 'start': start, 'legs': legs,
+            'settle_s': 0.5, 'position': {'d7': 'p', 'd2': 'P'}, 'off': [],
+            'steps': [{'piece': 'p', 'from': 'd7', 'to': 'd5', 'stands': [0.2, 0.0, 0.025], 'held': [0.01, 0.0, 0.0],
+                       'gap': 0.004, 'foot': 0.02}],
+            'board': yaml.safe_load(app.board_path().read_text())['board'], **changes}
+    app.paths.out.mkdir(exist_ok=True)
+    (app.paths.out / 'plan.json').write_text(json.dumps(plan))
+    return plan
+
+
 @unittest.skipUnless(NODE, 'no node here to run the lab\'s script')
 class PlayedInTheLab(unittest.TestCase):
+
+    def lab(self, look, gives):
+        """What `look` (the body of an async function) returns on the lab page, the app first saying gives[0]."""
+        with tempfile.TemporaryDirectory() as folder:
+            script = pathlib.Path(folder) / 'board.mjs'
+            shutil.copy(ROOT / 'lab/board.js', script)
+            ran = subprocess.run([NODE, '-e', LAB_PAGE], capture_output=True, text=True, timeout=60,
+                                 input=json.dumps({'board': script.as_uri(), 'gives': gives, 'look': look}))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return json.loads(ran.stdout)
+
+    def at_a_move(self):
+        """The lab's app and what it tells the lab: its move waiting for the go, going, and made."""
+        world = lab_world(self)
+        app = server.LabApp(sf.Paths(ROOT, world), fake_world=world, seed=1)
+        self.addCleanup(app.close)
+        self.addCleanup(setattr, app.runner, 'job', None)
+        plan, told = hand_out(app), []
+        for went, running in ((None, True), ({'answer': 'go 2', 'at': 0}, True), (None, False)):
+            app.runner.job = mock.Mock(started=time.time() - 5, stopped=False, meta={}, returncode=None,
+                                       running=running)
+            app.runner.job.name, app.runner.job.went.return_value = 'move', went
+            told.append(app.lab_board())
+        self.assertEqual([is_['plan'] and is_['plan']['state'] for is_ in told], ['asked', 'going', None])
+        return plan, told
+
+    def test_the_drawn_arm_makes_its_move_by_the_clock_from_the_go_and_ends_where_the_app_says(self):
+        plan, told = self.at_a_move()
+        look = '''const [asked, going, over] = gives;
+                  const [button, halt, says] = [$('[data-plan-play]'), $('[data-plan-stop]'), $('[data-plan-says]')];
+                  const out = { asked: [button.textContent, button.disabled, halt.hidden, says.textContent] };
+                  pass(3);
+                  out.still = driven.every(([, q]) => q.shoulder_pan === asked.plan.start.shoulder_pan);
+                  button.click(); button.click(); await settle();
+                  out.go = posted.splice(0);
+                  going.plan.went = clock.now;
+                  pass(0.4);                                           // told so a little later: it catches up
+                  await ask(going);
+                  out.going = [button.textContent, button.disabled, halt.hidden, says.textContent];
+                  out.behind = [];
+                  while (clock.now < going.plan.went + 6) {
+                    pass(0.5);
+                    const goal = planAt(going.plan, 2 * (clock.now - going.plan.went)).q, is = driven.at(-1)[1];
+                    out.behind.push(Math.max(...Object.keys(goal).map((n) => Math.abs(goal[n] - is[n]))));
+                    if (out.behind.length === 6) await ask({ ...going, busy: false });      // asked again on its way
+                  }
+                  halt.click(); await settle();
+                  out.stop = posted.splice(0);
+                  out.end = driven.at(-1)[1];
+                  await ask(over);
+                  out.over = [driven.at(-1)[1], $('[data-plan]').hidden, $('[data-board-says]').textContent];
+                  return out;'''
+        out = self.lab(look, told)
+        self.assertEqual(out['asked'], ['Make the move', False, True,
+                                        'Pawn d7 to d5. The arm waits for your go. It takes 6 s.'])
+        self.assertTrue(out['still'], 'it waits for the go')
+        self.assertEqual(out['go'], [['/api/lab/go', {'at': plan['at']}, 'lab']], 'one go, for this plan, to this arm')
+        self.assertEqual(out['going'], ['Making it…', True, False, 'Pawn d7 to d5. The arm is making it now.'])
+        self.assertLess(max(out['behind'][3:]), 1e-6, 'level with the clock, twice as fast as the plan')
+        self.assertEqual(out['stop'], [['/api/stop', {}, 'lab']])
+        self.assertEqual(out['end'], plan['legs'][-1]['to'])
+        self.assertEqual(out['over'], [told[2]['arm_q'], True, 'Your move, on the chess page.'])
+
+    def test_a_lab_opened_half_way_through_a_move_goes_on_from_there(self):
+        _, (_, going, _) = self.at_a_move()
+        look = '''const going = gives[0];
+                  going.plan.went = clock.now - 4;                     // 8 s into it
+                  driven.length = 0;
+                  await ask({ ...going, busy: false });
+                  pass(1 / 30);
+                  const goal = planAt(going.plan, 2 * (clock.now - going.plan.went)).q;
+                  return Math.abs(goal.shoulder_pan - driven.at(-1)[1].shoulder_pan);'''
+        self.assertLess(self.lab(look, [going]), 1e-6)
+
+    def test_for_an_arm_that_is_not_the_labs_own_no_button_there_sends_anything(self):
+        _, (asked, going, over) = self.at_a_move()
+        look = '''const out = [], there = (n) => !n || (!n.hidden && there(n.parent));
+                  for (const is of gives) {
+                    await ask(is);
+                    const pressed = $('section').querySelectorAll('button').filter(there);
+                    for (const b of pressed) { b.click(); await settle(); pass(1); }
+                    out.push([pressed.map((b) => b.textContent), posted.length]);
+                  }
+                  return out;'''
+        for mode in ('real', 'fake'):
+            asks, goes, ended = self.lab(look, [dict(is_, mode=mode) for is_ in (asked, going, over)])
+            for buttons, sent in (asks, goes):
+                self.assertEqual((buttons[2:5], sent), (['1×', '2×', '4×'], 0), mode)
+                self.assertFalse({'Make the move', 'Stop'} & set(buttons), mode)
+            self.assertEqual(ended[1], 0, mode)
+        self.assertGreater(self.lab(look, [asked])[0][1], 0, 'and for its own they do')
 
     def test_a_plan_is_played_as_the_arm_would_make_it_each_piece_in_the_jaw_from_its_grip_on(self):
         import chess_board as cb  # noqa: PLC0415
@@ -2379,6 +2722,69 @@ class OnTheFakes(unittest.TestCase):
         self.assertAlmostEqual(landed['offset_mm']['files'], 2.0, delta=1.0)
         self.assertAlmostEqual(landed['offset_mm']['ranks'], -1.5, delta=1.0)
         self.assertTrue(landed['url'].endswith('marked.png'))
+
+    def test_in_the_lab_a_capture_waits_for_the_go_alone_and_is_made_in_its_time_or_not_at_all(self):
+        world = lab_world(self)
+        app = server.LabApp(sf.Paths(ROOT, world), fake_world=world, seed=3)
+        self.addCleanup(app.close)
+        for move, by in (('e2e4', 'you'), ('d7d5', 'arm'), ('a2a3', 'you')):
+            app.game.push(move, by)
+        app.set_arm_move('d5e4')
+        app.settings['times'] = 8
+
+        def go(stop=lambda plan: math.inf):
+            """The arm at its move, the go given in the lab, stopped so many seconds into its plan: that plan."""
+            app.arm_go()
+            plan, end = None, time.monotonic() + 120
+            while not app.runner.job.done.is_set():
+                self.assertLess(time.monotonic(), end, '\n'.join(app.runner.job.output()[-20:]))
+                is_ = app.lab_board()['plan'] or {}
+                if is_.get('state') == 'asked':
+                    app.lab_go(is_['at'])
+                elif is_:
+                    plan = is_
+                    if time.time() > plan['went'] + stop(plan) / plan['times']:
+                        app.stop()
+                time.sleep(0.02)
+            took = time.time() - plan['went']
+            self.assertEqual([a['answer'] for a in app.runner.job.answers], ['go 8'], 'nothing else was asked')
+            return plan, took
+
+        def record():
+            return yaml.safe_load(max(app.paths.trials.glob('chess-*.yaml')).read_text())
+
+        def gripped(plan):
+            """With the pawn it takes in the jaw, on its way."""
+            n = next(n for n, leg in enumerate(plan['legs']) if 'grip' in leg)
+            return sum(leg['s'] + plan['settle_s'] for leg in plan['legs'][:n + 1]) + plan['legs'][n + 1]['s'] / 2
+
+        # Stopped part way: the arm, the pieces and the game as they were, and nothing to go on from.
+        stood, was = app.lab_board(), (world / 'world.yaml').read_text()
+        self.assertEqual((stood['turn'], stood['plan']), ('arm', None))
+        go(gripped)
+        self.assertEqual(app.lab_board(), stood)
+        self.assertEqual((world / 'world.yaml').read_text(), was)
+        self.assertEqual((app.last['stopped'], app.last['problem'], app.held), (True, jobs.BACK, None))
+        self.assertEqual((len(app.game.moves), app.pending['uci']), (3, 'd5e4'))
+        self.assertFalse(any(step['done'] for step in app.steps()))
+        self.assertEqual((record()['outcome'], record().get('steps')), (jobs.BACK, None))
+
+        # Made: as long as the plan is, and it ends where the plan does, the pawn it took beside the board.
+        plan, took = go()
+        self.assertTrue(app.last['arm_move']['ok'], app.last)
+        length = sum(leg['s'] + plan['settle_s'] for leg in plan['legs']) / plan['times']
+        self.assertGreater(took, length - 0.05, 'over before the drawn arm is there')
+        self.assertLess(took, length + 10, 'a slow computer is let off, one that forgot the speed is not')
+        self.assertEqual((app.game.moves[-1]['uci'], app.game.moves[-1]['by']), ('d5e4', 'arm'))
+        self.assertEqual((record()['outcome'], len(record()['steps'])), ('done', 2))
+        is_ = app.lab_board()
+        self.assertEqual((is_['turn'], is_['plan']), ('you', None))
+        for joint, angle in plan['legs'][-1]['to'].items():
+            self.assertAlmostEqual(is_['arm_q'][joint], angle, delta=0.03, msg=joint)
+        taken, = [piece for piece in is_['pieces'] if piece['square'] is None]
+        self.assertEqual(taken['letter'], 'P')
+        self.assertLess(math.dist(taken['at'][:2], plan['steps'][0]['stands'][:2]), 0.002)
+        self.assertEqual({p['square']: p['letter'] for p in is_['pieces']}['e4'], 'p')
 
 
 if __name__ == '__main__':

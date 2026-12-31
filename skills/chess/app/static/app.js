@@ -64,7 +64,7 @@ async function get(path) {
 async function post(path, body = {}) {
   const r = await fetch(path, {
     method: 'POST',
-    // The arm this page shows: the app refuses the button if it is connected to the other one by now.
+    // The arm this page shows: the app refuses the button if it is connected to another one by now.
     headers: { 'Content-Type': 'application/json', 'X-Chess-App': '1', ...(ui.state ? { 'X-Chess-Arm': ui.state.mode } : {}) },
     body: JSON.stringify(body),
   });
@@ -98,20 +98,30 @@ function say(text) {
 
 // ------------------------------------------------------------------ the bar: arm, camera, run, Stop, Rest
 
-// Which arm the page is connected to, on every view, and the change to the other.
+// The arms the page can be connected to, by the app's name for each: how the page's title calls them.
+const ARMS = { fake: 'Test', lab: 'Lab', real: 'Real arm' };
+
+// The arm drawn in the 3D lab: nothing is real there, and no hand is needed (server.py, LabApp).
+const inLab = (s) => Boolean(s) && s.mode === 'lab';
+
+// Which arm the page is connected to, on every view, and the change to another.
 function renderConnection(s) {
-  const real = s.mode === 'real';
   const port = s.arm.port;
   const box = $('#connection');
   box.hidden = false;
   box.dataset.mode = s.mode;
   box.title = `Its game and records: ${s.data}`;
-  $('#connection-words').textContent = !real
-    ? 'Test: a pretend arm and camera. Nothing real moves, and it has its own board, game and records.'
-    : port ? `Real arm on ${port}: what you start here moves it.`
-      : 'Real arm chosen, but its servo board was not found: plug in its USB cable and switch its power on.';
-  document.title = `${real ? 'Real arm' : 'Test'} · Chess with the arm · 3VN Robotics`;
-  for (const mode of ['fake', 'real']) {
+  $('#connection-words').textContent = {
+    fake: 'Test: a pretend arm and camera. Nothing real moves, and it has its own board, game and records.',
+    lab: 'Lab: the arm drawn in the 3D lab makes the moves. Nothing real moves, and it has its own game and records.',
+    real: port ? `Real arm on ${port}: what you start here moves it.`
+      : 'Real arm chosen, but its servo board was not found: plug in its USB cable and switch its power on.',
+  }[s.mode];
+  document.title = `${ARMS[s.mode]} · Chess with the arm · 3VN Robotics`;
+  // The lab's arm has no setup, no camera and no need to be let down.
+  for (const sel of ['nav [data-view="setup"]', '#btn-rest', '#chip-arm', '#chip-camera']) $(sel).hidden = inLab(s);
+  if (inLab(s) && ui.view === 'setup') { location.hash = '#play'; showView(); }
+  for (const mode of Object.keys(ARMS)) {
     const b = $(`#connect-${mode}`);
     const on = mode === s.mode;
     b.setAttribute('aria-pressed', String(on));
@@ -125,7 +135,7 @@ function connect(mode) {
   if (!s || s.mode === mode) return;
   const ask = mode === 'real'
     ? 'Connect to the real arm? Nothing moves by connecting. After that, the moves and setup steps you start move the real arm: keep clear of it, with its power switch in reach.'
-    : s.leaving && `${s.leaving}\n\nChange to the pretend arm anyway?`;
+    : s.leaving && `${s.leaving}\n\nChange to another arm anyway?`;
   if (ask && !window.confirm(ask)) return;
   act('/api/connect', { mode, anyway: Boolean(s.leaving) });     // refresh() then loads the page afresh
 }
@@ -204,6 +214,8 @@ const NOT_STOPPED = {
     'Leave the arm\'s power as it is. If the run does not end soon, close the app (Ctrl-C in its Terminal window) and start it again.'],
   lost: ['If the arm is moving, switch its power off now.',
     'The app did not answer, so Stop may not have reached it: press it again. Without power the arm goes limp and drops, so keep your hands out from under it.'],
+  lab: ['The arm in the lab did not stop.',
+    'Nothing real moves. Press Stop again, or wait for the move to end.'],
 };
 
 // Where a run stands that has not taken its Stop in time, or null.
@@ -213,7 +225,8 @@ function lateStop(s) {
 }
 
 function renderNotStopped(s) {
-  const late = lateStop(s) || (ui.stopLost ? 'lost' : null);
+  const missed = lateStop(s) || (ui.stopLost ? 'lost' : null);
+  const late = missed && inLab(s) ? 'lab' : missed;
   $('#not-stopped').hidden = !late;
   const [what, why] = late ? NOT_STOPPED[late] || NOT_STOPPED.moving : ['', ''];
   if ($('#ns-what').textContent === what) return;
@@ -254,6 +267,7 @@ const NOTES = {
   by_hand: 'Look at the real jaw and piece. Each press moves the arm by the step chosen, at most 15 mm in all, and '
     + 'the arm aims its next moves near here by what you change. If the jaw would still hit something, press Stop here.',
   go: 'Hand on the power switch. The arm moves at most 0.5 rad/s; keep the space around it clear.',
+  lab_go: 'The drawn arm makes it in the lab, in its own tab. You can give the go there too, and watch it from the start.',
   release: 'Hold the arm up with one hand first: limp, it falls, and the jaw lets go of anything in it.',
   step: 'The next phase of the move. Stop here leaves the arm holding where it is.',
   confirm: '',
@@ -280,6 +294,7 @@ function comingUp(s) {
   if (job.question) return [`Sending your answer: ${ui.answer}`, 'Nothing more to press. It can take a few seconds when this computer is busy.'];
   const said = (words) => (job.output || []).some((l) => l.includes(words));
   if (said('release torque')) return null;
+  if (job.stopped && inLab(s)) return ['Stopping', 'The arm and the pieces go back to where they were.'];
   if (job.stopped) return ['Stopping', 'If the arm\'s motors are on, the button that lets it go comes here in a few seconds. Until then the arm holds where it is.'];
   if (job.name !== 'rest') return null;
   return said('Type go') ? ['The arm goes up off the board first', 'The button that lets it go comes here once the arm has stopped.']
@@ -326,6 +341,7 @@ function renderQuestion(s) {
     if (job.name === 'move' && (q.kind === 'go' || q.text.includes('is that spot clear'))) {
       buttons.append(labLink('See the move in the lab first'));
     }
+    if (q.kind === 'lab_go') buttons.append(labLink('Go to the lab'));
   } else {
     $('#q-input').value = '';
     setTimeout(() => $('#q-input').focus(), 0);
@@ -435,6 +451,7 @@ function renderRun(s) {
     if (outcome.problem) res.append(el('p', { class: outcome.stopped ? 'state-line' : 'problem' }, outcome.problem));
     else res.append(el('p', { class: 'fine' }, 'Finished.'));
   }
+  if (inLab(s)) res.append(el('p', { class: 'muted' }, 'The same program moves a real arm, so some of its words are for whoever stands at one.'));
   const showAll = $('#show-output').checked;
   const lines = showAll || !(job.log && job.log.length) ? job.output : job.log;
   const pre = $('#run-log');
@@ -900,6 +917,7 @@ function renderTurn(s) {
       el('p', {}, openQuestion(s) ? 'It is waiting for you: answer its question at the top of the page.'
         : job.question ? 'Your answer is on its way to it.'
         : lateStop(s) ? 'Stop did not work: what to do is at the top of the page.'
+        : inLab(s) ? labMoves(job)
         : 'Keep your hands clear of the board until it has stopped and it is your turn. Stop (top right) holds it where it is.'));
   } else if (s.busy) {
     parts.push(el('p', { class: 'eyebrow' }, 'Wait'),
@@ -912,6 +930,7 @@ function renderTurn(s) {
       el('p', { class: 'big' }, g.in_check ? 'Your move: you are in check' : 'Your move'),
       el('p', {}, ui.picked
         ? `The ${NAME[g.board[ui.picked].toLowerCase()]} on ${ui.picked}: click where it goes (the dots), or click it again to put it back.`
+        : inLab(s) ? 'Click it here: the piece, then its square. The arm then works out its answer and makes it in the lab.'
         : 'Make your move on the real board, then click it here: the piece, then its square. The arm then works out its answer and makes it.'));
     if (s.last && s.last.name === 'move' && !s.last.arm_move && s.last.problem) {
       parts.push(el('p', { class: 'problem' }, s.last.problem));
@@ -921,6 +940,13 @@ function renderTurn(s) {
   }
   if (!s.busy && !g.status && !g.held && s.arm.state === 'holding') parts.push(...leftHolding(s));
   card.replaceChildren(...parts);
+}
+
+// The lab's arm at its move: first it works the way out, then it goes, over there.
+function labMoves(job) {
+  if (!(job.output || []).some((l) => l.includes('torque on, holding'))) return 'It works out its way. That takes a few seconds, then it asks for your go.';
+  return ['It moves in the lab. Stop (top right) calls the move off: the arm and the pieces go back to where they were. ',
+    labLink('Watch it in the lab')];
 }
 
 // Stopped and not let go: the arm holds itself where it stopped, often low over the board. Its next move can
@@ -960,7 +986,7 @@ function armTurn(s) {
   if (ui.choosing) {
     out.push(el('p', { class: 'big' }, 'Choose the arm\'s move'),
       el('p', {}, `Click one of the arm's (${SIDE[g.arm_side]}) pieces, then where it goes. Hatched squares are out of the arm's reach: `
-        + 'a move there is yours to make by hand.'),
+        + `a move there is ${inLab(s) ? 'made without the arm' : 'yours to make by hand'}.`),
       el('div', { class: 'row' }, el('button', { class: 'quiet', onclick: () => { ui.choosing = false; ui.picked = null; renderPlay(true); } }, 'Cancel')));
     return out;
   }
@@ -975,31 +1001,37 @@ function armTurn(s) {
   const piece = g.board[p.uci.slice(0, 2)];
   out.push(el('p', { class: 'big' }, `${p.san}`),
     el('p', {}, `${cap(NAME[piece.toLowerCase()])} ${p.uci.slice(0, 2)} → ${p.uci.slice(2, 4)}`, el('span', { class: 'muted' }, ` · ${p.how}`)));
-  if (p.cannot) out.push(el('p', { class: 'warn-line' }, `The arm cannot make it: ${p.cannot}. Make it on the real board, then press "I made it by hand".`));
+  if (p.cannot) {
+    out.push(el('p', { class: 'warn-line' }, `The arm cannot make it: ${p.cannot}. ${inLab(s) ? 'Make it without the arm, or choose another.'
+      : 'Make it on the real board, then press "I made it by hand".'}`));
+  }
   if (p.note) out.push(el('p', { class: 'warn-line' }, p.note));
   const refusedPlan = tried && /No safe way|cannot (put|pick) the|cannot reach that grip|out of the arm's reach/.test(tried.words || '');
   const steps = g.steps || [];
   const made = steps.filter((st) => st.done);
   const next = steps.find((st) => !st.done);
-  if (tried) out.push(el('p', { class: 'problem' }, `Its last try did not finish: ${tried.words}`));
+  if (tried && inLab(s) && s.last.stopped) out.push(el('p', { class: 'state-line' }, tried.words));
+  else if (tried) out.push(el('p', { class: 'problem' }, `Its last try did not finish: ${tried.words}`));
   else if (notStarted) out.push(el('p', { class: 'problem' }, s.last.problem));
-  if (steps.length > 1 && (tried || p.note || made.length)) out.push(stepList(steps, p));
+  // In the lab a move not finished has moved nothing: no piece to put back, or to go on from.
+  if (steps.length > 1 && !inLab(s) && (tried || p.note || made.length)) out.push(stepList(steps, p));
   if (tried && refusedPlan) {
     out.push(el('p', { class: 'muted' }, 'The mover\'s own checks refused this move from here: '
-      + (made.length ? 'finish it by hand.' : 'choose another, or make it by hand.')));
+      + (made.length ? 'finish it by hand.' : `choose another, or make it ${inLab(s) ? 'without the arm' : 'by hand'}.`)));
   } else if (tried && tried.unseen) {
     out.push(el('p', { class: 'muted' }, made.length && next
       ? `This time it stopped at the look, before it touched a piece: leave the pieces as they are. Try again goes on with the ${next.piece} on ${next.from}.`
       : 'It stopped at the look, before it touched a piece: there is nothing to put back. The moves made before it stand.'));
-  } else if ((tried || made.length) && next) {
+  } else if ((tried || made.length) && next && !inLab(s)) {
     out.push(el('p', { class: 'muted' }, `${steps.length === 1 && p.stopped_at ? `It stopped while ${p.stopped_at.stage}. ` : ''}`
       + `Try again ${made.length ? 'goes on with' : 'starts with'} the ${next.piece} on ${next.from}: see that it stands in the middle of ${next.from} first.`));
   }
   out.push(el('div', { class: 'row' },
     p.cannot ? null : el('button', { class: refusedPlan ? 'quiet' : 'primary', onclick: () => act('/api/game/arm/go') },
       tried || notStarted || p.note ? 'Try again' : 'Make it'),
-    el('button', { class: 'quiet', onclick: () => act('/api/game/arm/by-hand', { move: p.uci }, () => say(`${p.san} recorded as made by hand. Your move.`)) },
-      'I made it by hand'),
+    el('button', { class: 'quiet', onclick: () => act('/api/game/arm/by-hand', { move: p.uci },
+      () => say(inLab(s) ? `${p.san} is made, without the arm. Your move.` : `${p.san} recorded as made by hand. Your move.`)) },
+    inLab(s) ? 'Make it without the arm' : 'I made it by hand'),
     el('button', { class: (refusedPlan || p.cannot) && !made.length ? 'primary' : 'quiet', disabled: made.length > 0,
       title: made.length ? `Half made: finish it, or put the ${made[0].piece} back on ${made[0].from} first` : null,
       onclick: () => { ui.choosing = true; ui.picked = null; renderPlay(true); } }, 'Choose another')));
@@ -1063,7 +1095,7 @@ function renderArmCard(s) {
   const running = s.busy && job && ['move', 'look'].includes(job.name);
   if (running && job.name === 'move') {
     parts.push(el('h3', {}, 'Live'), el('pre', { class: 'tail' }, logTail(job).join('\n')));
-    parts.push(s.job_look ? el('figure', { class: 'look' }, picture(s.job_look, 'what the look saw'),
+    if (!inLab(s)) parts.push(s.job_look ? el('figure', { class: 'look' }, picture(s.job_look, 'what the look saw'),
       el('figcaption', {}, 'The look before the grip: the board as the wrist camera found it (the dots: the corners it found).'))
       : el('p', { class: 'muted' }, s.settings.look ? 'The look\'s picture shows here once the arm has looked at the board.'
         : 'Look before each move is off (Game settings).'));
@@ -1110,8 +1142,9 @@ function renderArmCard(s) {
   }
   const t = last.trial;
   if (t) {
-    parts.push(el('dl', { class: 'facts' }, fact('Took', t.cycle_s ? `${t.cycle_s} s, from its start to waiting again` : '–'),
-      fact('The look', t.look ? (t.look.first ? `${t.look.how} (the first look: the reference)`
+    parts.push(el('dl', { class: 'facts' }, fact('Took', !t.cycle_s ? '–' : inLab(s) ? `${t.cycle_s} s at the real arm's own speed`
+      : `${t.cycle_s} s, from its start to waiting again`),
+      inLab(s) ? null : fact('The look', t.look ? (t.look.first ? `${t.look.how} (the first look: the reference)`
         : `${t.look.how}; the board ${t.look.moved_mm} mm from the last look`) : 'none'),
       fact('Record', t.path)));
     if (t.look && t.look.url) parts.push(lookFigure(t.look));
@@ -1125,7 +1158,7 @@ function renderArmCard(s) {
   }
   const to = last.uci.slice(2, 4);
   const stands = g.board[to] && (g.board[to] === g.board[to].toUpperCase()) === (g.arm_side === 'w');    // not taken since
-  if (stands && g.moves.length - last.ply <= 2) {
+  if (stands && !inLab(s) && g.moves.length - last.ply <= 2) {
     const missed = s.last && s.last.name === 'look' && !s.last.ok && s.last.meta.square === to && s.last;
     if (missed) parts.push(el('p', { class: missed.stopped ? 'state-line' : 'problem' }, missed.problem));
     parts.push(el('div', { class: 'row' },
@@ -1174,7 +1207,10 @@ function renderMoves(g) {
 function newGame() {
   if (ui.state.game.moves.length && !window.confirm('Start a new game? The moves so far are dropped.')) return;
   const form = ui.newGame || {};
-  act('/api/game/new', form, () => { ui.picked = null; ui.choosing = false; say('New game: set the pieces up as shown.'); });
+  act('/api/game/new', form, () => {
+    ui.picked = null; ui.choosing = false;
+    say(inLab(ui.state) ? 'New game.' : 'New game: set the pieces up as shown.');
+  });
 }
 
 function renderPlaySettings(s, force = false) {
@@ -1206,14 +1242,18 @@ function renderPlaySettings(s, force = false) {
         st.opponent === 'stockfish' ? el('label', {}, 'level ', el('input', { type: 'number', min: 0, max: 20, value: st.level, class: 'num',
           onchange: (e) => set({ level: Number(e.target.value) }) })) : null),
       el('p', { class: g.stockfish || st.opponent !== 'stockfish' ? 'muted' : 'warn-line' },
-        g.stockfish ? `${g.opponent_note}. Level 0 is the weakest, 20 the strongest; only the moves the arm can make are looked at.` : g.opponent_note)),
-    check('step', 'Ask before each phase of a move', 'to the grip, the lift, the put-down: each waits for Go on'),
-    check('correct', 'Let me correct the arm', 'over each piece it always asks; with this on, also down at it, before it grips and lets go'),
-    check('look', 'Look for the board before each move', 'in case it was nudged since the last look'),
+        g.stockfish ? `${g.opponent_note}. Level 0 is the weakest, 20 the strongest; only the moves the arm can make are looked at.` : g.opponent_note),
+      ...(inLab(s) ? [el('span', { class: 'field' }, 'It moves'),
+        el('div', { class: 'row tight' }, el('select', { 'aria-label': 'How fast the arm moves', onchange: (e) => set({ times: Number(e.target.value) }) },
+          [1, 2, 4].map((n) => el('option', { value: n, selected: st.times === n }, `${n === 1 ? '' : `${n} times `}as fast as the real arm`))))] : [])),
+    ...(inLab(s) ? [] : [
+      check('step', 'Ask before each phase of a move', 'to the grip, the lift, the put-down: each waits for Go on'),
+      check('correct', 'Let me correct the arm', 'over each piece it always asks; with this on, also down at it, before it grips and lets go'),
+      check('look', 'Look for the board before each move', 'in case it was nudged since the last look')]),
     el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: st.wait === 'board',
       onchange: (e) => set({ wait: e.target.checked ? 'board' : 'upright' }) }),
     el('span', {}, 'Wait over the board between moves', el('small', {}, 'quicker; off: it folds itself upright, clear of the board'))),
-    check('plan_only', 'Plan only', 'the arm plans and checks each move, and moves nothing'),
+    ...(inLab(s) ? [] : [check('plan_only', 'Plan only', 'the arm plans and checks each move, and moves nothing')]),
     el('h4', {}, 'The next new game'),
     el('div', { class: 'settings-grid' },
       el('span', { class: 'field' }, 'The arm plays'),
@@ -1233,10 +1273,10 @@ function renderPlaySettings(s, force = false) {
 
 $('#btn-undo').addEventListener('click', () => act('/api/game/undo', {}, (out) => {
   ui.picked = null; ui.choosing = false;
-  say(`Taken back: ${out.taken_back.join(', ')}. Put the pieces back on the real board too.`);
+  say(`Taken back: ${out.taken_back.join(', ')}.${inLab(ui.state) ? '' : ' Put the pieces back on the real board too.'}`);
 }));
 $('#btn-new').addEventListener('click', newGame);
-for (const mode of ['fake', 'real']) $(`#connect-${mode}`).addEventListener('click', () => connect(mode));
+for (const mode of Object.keys(ARMS)) $(`#connect-${mode}`).addEventListener('click', () => connect(mode));
 $('#copy-fen').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(ui.state.game.fen); say('FEN copied.'); } catch (err) { say('Could not copy: select it by hand.'); }
 });

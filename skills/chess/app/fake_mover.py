@@ -10,6 +10,7 @@ real lens model, wherever the fake arm's joints put the camera).
 
     fake_mover.py --world DIR [--pace S] -- board --white far ...
     fake_mover.py --world DIR -- first-look ...
+    fake_mover.py --world DIR --lab -- move d7d5 ...
 
 DIR is a pretend datasets/ folder (calibration/, trials/, chess/) inside
 the repository, with world.yaml: where the board truly stands, and where
@@ -18,11 +19,19 @@ run starts where the last ended. The hand-held step (board) finds the
 arm held over the board, as a hand would hold it; measuring a landing
 (look) finds the pieces of its --fen drawn there, each a little off its
 square's middle (Standing).
+
+--lab: a move for the arm drawn in the 3D lab, in step with it (LabRig), in
+a folder whose board is measured already (lab_world). One that is stopped,
+or cannot be finished, is not made at all: the arm stays where it was, and
+the record has no piece moved.
 """
 
 import argparse
 import atexit
 import builtins
+import itertools
+import json
+import math
 import pathlib
 import shutil
 import sys
@@ -38,6 +47,7 @@ import chess_board as cb  # noqa: E402
 import chess_mover as cm  # noqa: E402
 import cv2  # noqa: E402
 import fake_arm as fa  # noqa: E402
+import jobs  # noqa: E402
 import pick_place as pp  # noqa: E402
 import so101_bus as sb  # noqa: E402
 import test_chess as tc  # noqa: E402
@@ -48,6 +58,9 @@ PORT = '/dev/cu.usbmodemFAKE'
 #: top 25 mm up; the user's piece sizes (datasets/calibration/chess-pieces.yaml).
 WORLD = {'board_at': '250,-12,177,25', 'white': 'far'}
 REAL_PIECES = cm.ROOT / 'datasets/calibration/chess-pieces.yaml'
+#: The lab's board, and the reach map made for it: the user's own, measured on 2026-12-21. 56 of its squares are
+#: in reach, both rows of black's pieces among them.
+LAB_BOARD, LAB_REACH = 'chess-board-2026-12-21_213657.yaml', 'chess-reach-2026-12-21_213843.yaml'
 
 
 class Cleanups:
@@ -89,6 +102,78 @@ class PipedRig(tc.FakeRig):
         return builtins.input(prompt)
 
 
+class LabRig(PipedRig):
+    """
+    PipedRig for the arm drawn in the lab (--lab). No one stands at it, so its questions are answered here, all
+    but the go. The go also says how many times as fast as the real arm ('go 2'), and from then on this arm keeps
+    in step with the drawn one, which plays the plan by the clock (lab/board.js): a motion to where the plan's
+    next leg goes ends when that leg does, and the small pushes in between, which no leg has, take no time.
+    """
+    ANSWERS = {'confirm': '', 'release': 'keep'}
+    LEFT_OUT = 'power switch', 'power plug'         # words for a hand there is none of
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.legs = []                  # still to come: each leg, the pose before it, when it ends (s into the plan)
+        self.times = self.began = self.now = None
+        self.at = 0.0
+        sleep = self.clock.sleep
+
+        def in_step(seconds):
+            sleep(seconds)
+            if self.now:
+                self.until(self.now())
+        self.clock.sleep = in_step
+
+    def reply(self, prompt=''):
+        kind = jobs.classify(prompt)[0]
+        if kind in self.ANSWERS:
+            print(f'{prompt.strip()} (answered for you in the lab)')
+            return self.ANSWERS[kind]
+        answer = super().reply(prompt)
+        if kind == 'go' and answer.startswith('go '):
+            answer, times = answer.split()
+            plan = json.loads((cm.OUT / 'plan.json').read_text())
+            ends = itertools.accumulate(leg['s'] + plan['settle_s'] for leg in plan['legs'])
+            self.legs = list(zip(plan['legs'], [plan['start'], *(leg['to'] for leg in plan['legs'])], ends))
+            self.times, self.began = float(times), time.monotonic()
+        return answer
+
+    def words(self, say):
+        return lambda text='': None if any(w in text for w in self.LEFT_OUT) else say(text)
+
+    def until(self, s):
+        time.sleep(max(0.0, self.began + s / self.times - time.monotonic()))
+
+    def is_next(self, arm, target):
+        """Whether a motion to `target` is the plan's next leg."""
+        if not self.legs:
+            return False
+        leg, before, _ = self.legs[0]
+        goal, to = {**arm.goal, **target}, leg['to']
+        if to[arm.gripper] != before[arm.gripper]:      # onto a piece it is sent to close all the way
+            jaw = arm.closed_rad if 'grip' in leg else to[arm.gripper] - arm.jaws.zero
+            if abs(goal[arm.gripper] - jaw) > 0.01:
+                return False
+        return all(abs(goal[n] - to[n]) < 0.07 for n in arm.arm_joints)     # what a joint lacks is sent on with it
+
+    def moving(self, move):
+        """ChessArm.move, in step."""
+        def moved(arm, target, *args, **kwargs):
+            if not self.is_next(arm, target):
+                return move(arm, target, *args, **kwargs)
+            start, began, end = self.at, self.clock.t, self.legs.pop(0)[2]
+            self.now = lambda: min(end, start + self.clock.t - began)
+            try:
+                reached = move(arm, target, *args, **kwargs)
+            finally:
+                self.now = None
+            self.at = end
+            self.until(end)
+            return reached
+        return moved
+
+
 def make_world(world, pieces=None):
     """A fresh pretend datasets/ folder: the user's piece sizes, the arm folded at its rest."""
     world = pathlib.Path(world)
@@ -99,6 +184,51 @@ def make_world(world, pieces=None):
                                 for sid, c in tc.REST_COUNTS.items()})
     (world / 'world.yaml').write_text(yaml.safe_dump(state, sort_keys=False))
     return world
+
+
+def lab_world(world):
+    """
+    The lab's own pretend datasets/ folder: its board is measured and mapped already (LAB_BOARD, LAB_REACH), so a
+    game can start at once. Those records are written afresh each time; the games, and the arm where its last move
+    left it, stay.
+    """
+    world, records = pathlib.Path(world), REAL_PIECES.parent
+    new = not (world / 'world.yaml').exists()
+    if new:
+        make_world(world)
+    mine = world / 'calibration'
+    shutil.copyfile(REAL_PIECES, mine / REAL_PIECES.name)
+    shutil.copyfile(records / LAB_BOARD, mine / LAB_BOARD)
+    reach = yaml.safe_load((records / LAB_REACH).read_text())
+    (mine / LAB_REACH).write_text(yaml.safe_dump(dict(reach, board=cm.plain_path(mine / LAB_BOARD)), sort_keys=False))
+    (mine / 'chess-board-latest.txt').write_text(LAB_BOARD + '\n')
+    (mine / 'chess-reach-latest.txt').write_text(LAB_REACH + '\n')
+    if new:
+        arm = cm.Planner()
+        state = yaml.safe_load((world / 'world.yaml').read_text())
+        thick = cb.load_pieces(REAL_PIECES)['board_thickness_mm'] / 1000
+        board = cb.Board.from_record(yaml.safe_load((records / LAB_BOARD).read_text())).laid_flat(thick)
+        x, y = 1000 * (board.centre[:2] - cm.pan_axis()[:2])
+        turn = math.degrees(math.atan2(board.rank_axis[1], board.rank_axis[0]))
+        state.update(board_at=f'{x:.2f},{y:.2f},{turn:.3f},{1000 * board.centre[2]:.1f}',
+                     drawn=drawn(arm, {int(sid): s['pos'] for sid, s in state['servos'].items()}))
+        (world / 'world.yaml').write_text(yaml.safe_dump(state, sort_keys=False))
+    return world
+
+
+def drawn(arm, counts):
+    """The pose of servos at `counts` ({id: count}), as the lab draws it (chess_mover.drawn)."""
+    return cm.drawn(arm, {n: sb.rad_of(cal, counts[cal['id']]) for n, cal in arm.cal.items()})
+
+
+def not_made(trials):
+    """In the lab, a move that was not finished: its record has no piece moved, or the next one would count with it."""
+    for path in trials:
+        trial = yaml.safe_load(path.read_text())
+        trial.pop('steps', None)
+        if trial.get('outcome') == 'stopped by the person at the arm':
+            trial['outcome'] = jobs.BACK
+        path.write_text(yaml.safe_dump(trial, sort_keys=False))
 
 
 def use_world(world):
@@ -120,16 +250,16 @@ def set_joints(rig, q):
             rig.fake.servos[rig.arm.cal[n]['id']].pos = float(sb.count_of(rig.arm.cal[n], v))
 
 
-def run(world, argv, pace=0.0):
+def run(world, argv, pace=0.0, lab=False):
     world = pathlib.Path(world).resolve()
     state = yaml.safe_load((world / 'world.yaml').read_text())
     use_world(world)
     cleanups = Cleanups()
     say = {m: m.say for m in (cm, pp, sb)}
     positions = {int(sid): s['pos'] for sid, s in state['servos'].items()}
-    rig = PipedRig(cleanups, positions=positions)
+    rig = (LabRig if lab else PipedRig)(cleanups, positions=positions)
     for module, real in say.items():          # FakeRig keeps quiet; the page wants every word
-        module.say = real
+        module.say = rig.words(real) if lab else real
     for sid, s in state['servos'].items():
         servo = rig.fake.servos[int(sid)]
         servo.word(fa.REG_GOAL, int(s.get('goal', s['pos'])))
@@ -157,6 +287,10 @@ def run(world, argv, pace=0.0):
             time.sleep(pace)                          # real time, so the page can follow it
             return move(self, *a, **k)
         cm.ChessArm.move = paced
+    if lab:
+        cm.ChessArm.move = rig.moving(cm.ChessArm.move)
+    trials = set(cm.TRIALS.glob('*.yaml'))
+    code = None
     command = argv[0] if argv else ''
     if command == 'board':
         torque_on = any(s.table[fa.REG_TORQUE] for s in rig.fake.servos.values())
@@ -177,7 +311,14 @@ def run(world, argv, pace=0.0):
         state['servos'] = {sid: {'pos': round(s.pos, 2), 'torque': int(s.table[fa.REG_TORQUE]),
                                  'goal': int(s.word(fa.REG_GOAL))}
                            for sid, s in rig.fake.servos.items()}
-        (world / 'world.yaml').write_text(yaml.safe_dump(state, sort_keys=False))
+        if lab and code != 0:
+            not_made(set(cm.TRIALS.glob('*.yaml')) - trials)
+        else:
+            if lab:
+                state['drawn'] = drawn(rig.arm, {sid: s.pos for sid, s in rig.fake.servos.items()})
+            (world / 'world.yaml').write_text(yaml.safe_dump(state, sort_keys=False))
+    if lab and code == 0 and rig.legs:      # a leg no motion was found for: the run still ends with the drawn arm
+        rig.until(rig.legs[-1][2])
     return code
 
 
@@ -191,15 +332,17 @@ def main(argv=None):
     p.add_argument('--world', required=True)
     p.add_argument('--pace', type=float, default=0.0, help='real seconds before each move of the arm')
     p.add_argument('--new', action='store_true', help='make the world afresh first')
+    p.add_argument('--lab', action='store_true', help='for the arm drawn in the lab: in step with it, and only the '
+                                                      'go is asked')
     args = p.parse_args(argv)
     world = pathlib.Path(args.world)
     if args.new and world.exists():
         shutil.rmtree(world)
     if not (world / 'world.yaml').exists():
-        make_world(world)
+        (lab_world if args.lab else make_world)(world)
     if not rest:
         return 0
-    return run(world, rest, args.pace)
+    return run(world, rest, args.pace, args.lab)
 
 
 if __name__ == '__main__':

@@ -24,7 +24,7 @@ lab itself and refuses a lab it cannot build.
 | `build_flow.py` | The build-up page (`flow.html`), from `course/flow.yaml` |
 | `lab.js` | The page's program: the arm, its scenes, and the keep-clear rule, the same one as `arm/keep_clear.py` |
 | `serial.js` | The real arm over Web Serial, loaded only when it is opened |
-| `board.js` | The real chess board and its pieces where the wrist camera last found them, and the arm's next move played as the mover planned it, before the arm makes it. Only in the page the chess app opens (`lab.html?board=real`, from that app's `/lab`). It reads that app and never moves the real arm |
+| `board.js` | The real chess board and its pieces where the wrist camera last found them, and the arm's next move played as the mover planned it, before the arm makes it. Only in the page the chess app opens (`lab.html?board=real`, from that app's `/lab`). It reads that app and never moves the real arm. With **Lab** chosen in that app no other arm is behind the drawn one: it makes the game's moves itself, in step with the mover's plan, and the panel has its go, its Stop and its speed ([a game in the lab](../skills/chess/README.md#a-game-in-the-lab-with-no-arm)) |
 | `capture.js` | The recorder's picture encoder, a worker |
 | `flow.js` | The build-up panel |
 | `fetch_lab.sh` | three.js, pinned and checksummed (`make lab-fetch`; `make site` runs it) |

@@ -8,10 +8,11 @@ Terminal would, its questions turned into buttons.
 
     make chess-app                  opens the page (the server runs in Terminal, for the camera)
     make chess-app FAKE=1           the same page on the fakes: no arm, no camera
+    make chess-app LAB=1            the same page, the arm drawn in the 3D lab makes the moves
 
-    .venv-host/bin/python -I skills/chess/app/server.py [--port 8754] [--fake WORLD]
+    .venv-host/bin/python -I skills/chess/app/server.py [--port 8754] [--fake WORLD] [--lab WORLD]
 
-Either way the page says which arm it is connected to, and changes it (Arms).
+Each way the page says which arm it is connected to, and changes it (Arms).
 
 Setup, Play and Records: see setup_flow.py, game.py and records.py. Only
 this computer can reach it (127.0.0.1), and a page from anywhere else
@@ -54,6 +55,8 @@ STATIC = HERE / 'static'
 #: The course site as `make site` leaves it: its Lab page draws this board (lab/board.js), at /lab.
 SITE = ROOT / 'site'
 LAB_PAGE = '/course/robotics-software-engineering/lab.html'
+#: The lab's part in this app, as the checkout has it and as the built site does.
+LAB_BOARD_JS = 'lab/board.js', 'robotics-software-engineering/lab/board.js'
 #: As the site's own server sends (docker/nginx/headers.conf), but no serial port and no camera: the
 #: mover has the real arm and the wrist camera, and the lab's own panels for them must not take them too.
 SITE_HEADERS = {
@@ -66,10 +69,11 @@ DEFAULT_PORT = 8754
 #: What the page sends by both of the app's names, so that nothing can hold it up (app.js, stop).
 SENT_TWICE = '/api/stop', '/api/rest'
 HEADER = 'X-Chess-App'
-#: Which arm the page showed when its button was pressed: 'fake' or 'real' (Handler._same_arm).
+#: Which arm the page showed when its button was pressed: 'fake', 'lab' or 'real' (Handler._same_arm).
 ARM_HEADER = 'X-Chess-Arm'
-#: The pretend datasets/ folder, unless --fake names another.
+#: The pretend datasets/ folder, unless --fake names another, and the lab's, unless --lab does.
 DEMO = ROOT / 'datasets/chess-app-demo'
+LAB = ROOT / 'datasets/chess-app-lab'
 #: Held by the one chess app connected to the real arm, whichever checkout it runs from.
 REAL_LOCK = pathlib.Path(f'/tmp/3vn-chess-app-real-arm-{os.getuid()}.lock')
 #: The arm holds itself up with its motors on.
@@ -88,6 +92,7 @@ DEFAULTS = {
     'look': True,               # it looks for the board before each move
     'wait': 'board',            # between moves the arm waits over the board | upright, clear of it
     'plan_only': False,         # plan and check the arm's moves, move nothing
+    'times': 2,                 # the lab's arm moves so many times as fast as the real one
 }
 
 
@@ -209,7 +214,7 @@ class App:
 
     def set_settings(self, changes):
         allowed = {'camera', 'white_sits', 'shots', 'arm_side', 'opponent', 'level', 'kinds', 'step',
-                   'correct', 'look', 'wait', 'plan_only'}
+                   'correct', 'look', 'wait', 'plan_only', 'times'}
         bad = set(changes) - allowed
         if bad:
             raise ValueError(f'unknown settings: {", ".join(sorted(bad))}')
@@ -222,6 +227,8 @@ class App:
             raise ValueError('the arm waits over the board or upright')
         if 'arm_side' in changes and changes['arm_side'] not in ('w', 'b'):
             raise ValueError('the arm plays w or b')
+        if 'times' in changes and changes['times'] not in (1, 2, 4):
+            raise ValueError('the lab\'s arm moves 1, 2 or 4 times as fast as the real one')
         if 'camera' in changes and changes['camera'] is not None:
             changes['camera'] = str(changes['camera']).strip()
             if not changes['camera'].isdigit():
@@ -280,26 +287,26 @@ class App:
             return str(self.settings['camera'])
         return str((self.board_record() or {}).get('camera', '0'))
 
-    # -- leaving this arm for the other
+    # -- leaving this arm for another
     def _not_retired(self, job):
         if self.retired:
-            raise RuntimeError('The page was connected to the other arm meanwhile: nothing was started.')
+            raise RuntimeError('The page was connected to another arm meanwhile: nothing was started.')
 
     def retire(self):
         """Nothing starts here from now on. Refused while a run is going."""
         with self.runner.lock:                     # as Runner.start takes it: no run slips in between
             if self.runner.busy():
                 raise RuntimeError(f'{self.runner.job.title} is still running: wait for it, or press Stop, '
-                                   'before you connect to the other arm.')
+                                   'before you connect to another arm.')
             self.retired = True
 
     def leaving(self):
-        """What to know before leaving the real arm for the pretend one, or None."""
+        """What to know before leaving the real arm for another, or None."""
         if self.fake or not (self.held or self.arm.get('state') in HOLDING):
             return None
         piece = f', the {self.held["piece"]} in its jaw' if self.held else ''
         return (f'The real arm was last left holding itself up{piece}. It stays so, and Rest will not let it '
-                'down while the page is on the pretend arm. Press Rest first, unless its power is off.')
+                'down while the page is on another arm. Press Rest first, unless its power is off.')
 
     # -- the camera check
     def _camera_off(self, job):
@@ -698,26 +705,24 @@ class App:
             if self.pending.get('how') != 'chosen by you' and not moved:
                 # Yours is yours, and one half made is finished: no other in its place.
                 instead = self.opponent.next_best(fen, self.arm_moves()[0], move)
-        args = ['move', move, '--fen', fen, '--pieces', str(self.paths.pieces), *self._camera_arg(),
-                '--wait', self.settings['wait']]
+        args = ['move', move, '--fen', fen, '--pieces', str(self.paths.pieces), *self._move_options()]
         if instead:
             args += ['--instead', ','.join(instead)]
         if moved:
             args += ['--done', ','.join(moved)]
-        if not self.settings['step']:
-            args.append('--no-step')
-        if self.settings['correct']:
-            args.append('--correct')
-        if not self.settings['look']:
-            args.append('--no-look')
-        if self.settings['plan_only']:
-            args.append('--plan-only')
         started = time.time()
 
         def done(job):
             self._arm_move_ended(job, move, fen, started)
         return self.start('move', args, f'The arm\'s move {self.pending["san"]}',
-                          meta={'move': move, 'plan_only': bool(self.settings['plan_only'])}, on_end=done)
+                          meta={'move': move, 'plan_only': '--plan-only' in args}, on_end=done)
+
+    def _move_options(self):
+        """What the settings add to a move's command."""
+        s = self.settings
+        return [*self._camera_arg(), '--wait', s['wait'], *([] if s['step'] else ['--no-step']),
+                *(['--correct'] if s['correct'] else []), *([] if s['look'] else ['--no-look']),
+                *(['--plan-only'] if s['plan_only'] else [])]
 
     def _follow_instead(self, job):
         """The mover found no way to make the move chosen and makes another: the page's move is that one."""
@@ -980,7 +985,7 @@ class App:
         if job.meta.get('plan_only') and job.returncode in (None, 0):
             state = 'only'
         elif job.running:
-            state = 'going' if any(a['answer'] == 'go' for a in job.answers) else 'asked'
+            state = 'going' if job.went() else 'asked'
         else:
             return None
         plan = lab_board.handed_out(self.paths, job.started)
@@ -996,7 +1001,11 @@ class App:
             took = [m['trial'] for m in self.game.moves if m['by'] == 'arm' and 'x' in m['san'] and m.get('trial')]
         beside = [piece for trial in took for piece in lab_board.put_off(self.paths.root / trial)]
         return dict(lab_board.scene(self.paths, self.board_path(), position, plan, beside), held=held,
-                    mode='fake' if self.fake else 'real', busy=self.runner.busy())
+                    mode=self.mode, busy=self.runner.busy())
+
+    def lab_go(self, at):
+        """The go, given in the lab for the plan drawn there: not for this arm."""
+        raise ValueError(f'The go for the {self.mode_words} is given on the chess page, beside Stop.')
 
     def close(self):
         self.runner.shutdown()
@@ -1004,17 +1013,125 @@ class App:
         self.opponent.close()
 
 
+class LabApp(App):
+    """
+    The arm drawn in the 3D lab makes the moves (lab/board.js). The same mover plans each one and makes it on a
+    pretend arm, and the drawn arm goes in step with that (fake_mover.LabRig). Nothing is real and no one stands
+    at it, so its board is measured already (fake_mover.lab_world), it needs no setup and no rest, and the go is
+    the one question asked. A move that is not finished is not made at all: the arm and the pieces are back
+    where they were.
+    """
+
+    mode, mode_words = 'lab', 'arm in the lab'
+    thinks = False              # you made your move, and the arm's is being chosen
+
+    def ports(self):
+        return ['the 3D lab']
+
+    def mover_argv(self, args, first_look=False):
+        return [self.python, '-I', str(HERE / 'fake_mover.py'), '--world', str(self.fake_world), '--lab', '--', *args]
+
+    def _move_options(self):
+        return ['--wait', self.settings['wait'], '--no-step', '--no-look', '--no-aim', '--no-side-camera']
+
+    def start(self, name, *args, **kwargs):
+        if name != 'move':
+            raise ValueError('The arm in the lab only makes its moves: it needs no setup, no measuring and no rest.')
+        return super().start(name, *args, **kwargs)
+
+    def human_move(self, move):
+        self.thinks = True
+        try:
+            return super().human_move(move)
+        finally:
+            self.thinks = False
+
+    def _made_from_trials(self):
+        """The lab's pieces stand where the game has them, whatever a run that the app did not see end did."""
+
+    def _ended(self, job):
+        stood = self.arm
+        super()._ended(job)
+        if job.returncode:
+            with self.lock:
+                self.arm = stood
+                if self.last['stopped']:
+                    self.last['problem'] = jobs.BACK
+                self.save()
+
+    def _arm_move_ended(self, job, move, fen, started):
+        super()._arm_move_ended(job, move, fen, started)
+        with self.lock:
+            result = self.last['arm_move']
+            if result.get('promotion'):                 # drawn as what it became: no hand has to swap it
+                result['promotion'] = result['promotion'].split(':')[0] + '.'
+            self.save()
+
+    def answer(self, text, question_id=None):
+        """The go also says how fast (fake_mover.LabRig)."""
+        return super().answer(f'go {self.settings["times"]}' if text == 'go' else text, question_id)
+
+    def job_state(self):
+        """The go in the lab's own words: it switches no motor on."""
+        state = super().job_state()
+        question = state and state['question']
+        if question and question['kind'] == 'go':
+            words = {'go': 'Make the move', 'no': 'Not now'}
+            state['question'] = dict(question, kind='lab_go', text='The arm has its way worked out. Make the move?',
+                                     buttons=[dict(b, label=words.get(b['answer'], b['label']))
+                                              for b in question['buttons']])
+        return state
+
+    def lab_plan(self):
+        """Once it goes, also since when ('went', time.time()), and how many times as fast as the real arm."""
+        plan, job = super().lab_plan(), self.runner.job
+        went = plan and job.went()
+        if not went:
+            return plan
+        return dict(plan, state='going', went=went['at'], times=int(went['answer'].split()[1]))
+
+    def lab_board(self):
+        """Also whose turn it is, how fast the next move goes, and where the arm stands while it makes none."""
+        with self.lock:
+            over = self.game.status()
+            works = self.thinks or (self.runner.busy() and not self.runner.job.stopped)
+            turn = 'works' if works else 'over' if over else 'arm' if self.arm_turn() else 'you'
+        stands = (sf.read_yaml(self.fake_world / 'world.yaml') or {}).get('drawn')
+        return dict(super().lab_board(), turn=turn, over=over and f'Game over, {over[0]}: {over[1]}.',
+                    times=self.settings['times'], arm_q=stands)
+
+    def lab_go(self, at):
+        """The go, given in the lab for the plan drawn there (its 'at')."""
+        plan = self.lab_plan()
+        question = self.runner.job.question if plan else None
+        if not question or question['kind'] != 'go' or plan['at'] != at:
+            raise ValueError('That move does not wait for a go any more.')
+        return self.answer('go', question['id'])
+
+
+def lab_app(world):
+    """The lab's App on its folder `world`. RuntimeError: the site built here has no lab page that can draw its arm."""
+    source, built = ROOT / LAB_BOARD_JS[0], SITE / LAB_BOARD_JS[1]
+    if not built.is_file():
+        raise RuntimeError('The lab is not built in this folder yet: run "make site" here first.')
+    if built.read_bytes() != source.read_bytes():
+        raise RuntimeError('The lab built in this folder is not this app\'s: run "make site" here again first.')
+    import fake_mover  # noqa: PLC0415
+    fake_mover.lab_world(world)
+    return LabApp(sf.Paths(ROOT, world), fake_world=world)
+
+
 # ------------------------------------------------------------------ which arm
 
 class Arms:
     """
-    The arm the page is connected to, pretend or real, and the change from one to the other. Each has
-    its own App on its own datasets/ folder (game, board, trials), so nothing pretend gets into the
-    real records. One chess app at a time has the real arm (REAL_LOCK).
+    The arm the page is connected to, the pretend one, the lab's or the real one, and the change from one
+    to another. Each has its own App on its own datasets/ folder (game, board, trials), so nothing pretend
+    gets into the real records. One chess app at a time has the real arm (REAL_LOCK).
     """
 
     def __init__(self, make, mode):
-        self.make = make                           # {'fake': a function giving that App, 'real': ...}
+        self.make = make                           # {'fake': a function giving that App, 'lab': ..., 'real': ...}
         self.changing = threading.Lock()
         self.real = None                           # the open REAL_LOCK, while connected to the real arm
         self.app = self._open(mode)
@@ -1038,7 +1155,7 @@ class Arms:
             who = lock.read().strip()
             lock.close()
             raise RuntimeError('Another chess app on this computer is connected to the real arm'
-                               f'{f" ({who})" if who else ""}: close it, or set it to the pretend arm, '
+                               f'{f" ({who})" if who else ""}: close it, or set it to another arm, '
                                'first.') from None
         lock.truncate(0)
         lock.write(f'process {os.getpid()}, in {ROOT}')
@@ -1052,7 +1169,7 @@ class Arms:
 
     def connect(self, mode, anyway=False):
         if mode not in self.make:
-            raise ValueError('the arm is fake or real')
+            raise ValueError('the arm is fake, lab or real')
         with self.changing:
             old = self.app
             if old.mode == mode:
@@ -1245,6 +1362,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             '/api/game/held/clear': app.held_clear,
             '/api/game/arm/step': lambda: app.mark_step(str(body.get('square', '')), bool(body.get('done'))),
             '/api/game/landing': lambda: (app.measure_landing(body.get('square')), app.state())[1],
+            '/api/lab/go': lambda: app.lab_go(body.get('at')),
         }
         route = routes.get(url.path)
         if route is None:
@@ -1287,17 +1405,20 @@ def main(argv=None):
     p.add_argument('--port', type=int, default=int(os.environ.get('CHESS_APP_PORT', DEFAULT_PORT)))
     p.add_argument('--fake', metavar='WORLD', help='start on the fakes, in this pretend datasets/ folder '
                                                     '(inside the repository; made if missing)')
-    p.add_argument('--new', action='store_true', help='with --fake: start the pretend world afresh')
+    p.add_argument('--lab', metavar='WORLD', help='start with the arm drawn in the 3D lab, its games in this '
+                                                  'datasets/ folder (as for --fake)')
+    p.add_argument('--new', action='store_true', help='with --fake or --lab: start that folder afresh')
     p.add_argument('--pace', type=float, default=0.4, help='with --fake: real seconds per arm motion')
     p.add_argument('--no-browser', action='store_true')
     args = p.parse_args(argv)
     world = ROOT / args.fake if args.fake else DEMO        # an absolute one stays as it is
-    if args.fake:
-        if not world.resolve().is_relative_to(ROOT):
+    lab = ROOT / args.lab if args.lab else LAB
+    for given in [w for w, arg in ((world, args.fake), (lab, args.lab)) if arg]:
+        if not given.resolve().is_relative_to(ROOT):
             p.error('the pretend world has to be inside the repository (chess_mover writes paths from its top)')
-        if args.new and world.exists():
+        if args.new and (given / 'world.yaml').exists():
             import shutil  # noqa: PLC0415
-            shutil.rmtree(world)
+            shutil.rmtree(given)
 
     def pretend():
         if not (world / 'world.yaml').exists():
@@ -1305,7 +1426,8 @@ def main(argv=None):
             fake_mover.make_world(world)
         return App(sf.Paths(ROOT, world), fake_world=world, pace=args.pace)
     try:
-        arms = Arms({'fake': pretend, 'real': lambda: App(sf.Paths(ROOT))}, 'fake' if args.fake else 'real')
+        arms = Arms({'fake': pretend, 'lab': lambda: lab_app(lab), 'real': lambda: App(sf.Paths(ROOT))},
+                    'lab' if args.lab else 'fake' if args.fake else 'real')
     except RuntimeError as exc:
         print(f'  {exc}', file=sys.stderr)
         return 1

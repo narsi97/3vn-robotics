@@ -1846,8 +1846,12 @@ span.jname { cursor: default; }
 /* The planned move on the real board: its buttons, and the step it is at beside them where there is room. */
 #p-board .poses { align-items: center; }
 #p-board .poses .poses { margin: 0; }
+#p-board .poses [hidden] { display: none; }
 #p-board [data-plan-leg] { flex: 1 1 200px; }
 #p-board .labnote { margin: 8px 0 0; }
+/* The go of the lab's own arm, and the speed it has: still readable under the pointer. */
+#p-board .chip.go:not(:disabled), #p-board .chip[aria-pressed="true"] {
+  background: var(--accent); border-color: var(--accent); color: var(--bg); }
 .ds-row { font-size: 11.5px; margin: 6px 0 0; white-space: pre; overflow-x: auto; }
 .pad-live { display: grid; grid-template-columns: 72px 72px 1fr; gap: 10px; align-items: center; margin: 6px 0; }
 .pad-live[hidden] { display: none; }

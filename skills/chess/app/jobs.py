@@ -91,6 +91,9 @@ STOP_ANSWERS = ('no', 'stop', 'q', 'keep')
 #: One that comes to move it has to leave this list.
 NEVER_MOVE = ('board', 'reach')
 
+#: What a move of the lab's arm comes to that you stop, or do not let it make.
+BACK = 'Stopped: the arm and the pieces are back where they were.'
+
 
 def classify(text):
     """(kind, the question without its keyboard hint, buttons or None for a typed answer)."""
@@ -234,7 +237,7 @@ class Job:
                 raise RuntimeError('nothing is waiting for an answer')
             if question_id is not None and int(question_id) != self.question['id']:
                 raise RuntimeError('that question has been answered already')
-            self.answers.append({'question': self.question['raw'], 'answer': text})
+            self.answers.append({'question': self.question['raw'], 'answer': text, 'at': time.time()})
             self.question = None
             if self.stop_at is not None:        # an answer that stops it: it has as long again to do so
                 self.stop_at = time.monotonic()
@@ -245,6 +248,10 @@ class Job:
                 self.proc.stdin.flush()
             except (OSError, ValueError) as exc:
                 raise RuntimeError('the run ended before the answer reached it') from exc
+
+    def went(self):
+        """The answer that gave the go ({'question', 'answer', 'at'}), or None: not given yet."""
+        return next((a for a in self.answers if a['answer'].split()[:1] == ['go']), None)
 
     def stop(self):
         """Ctrl-C, as at the Terminal: the mover holds the arm where it is and asks before letting go."""
