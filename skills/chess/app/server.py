@@ -19,6 +19,7 @@ cannot press its buttons.
 """
 
 import argparse
+import collections
 import datetime
 import fcntl
 import http.server
@@ -121,6 +122,8 @@ class App:
         self.retired = False                       # another arm was chosen: nothing starts on this one
         self.runner.before_start += [self._not_retired, self._camera_off]
         self.lock = threading.RLock()
+        self.presses = collections.deque(maxlen=100)       # the presses of Stop taken (_first_of)
+        self.pressing = threading.Lock()                   # its own: Stop waits for nothing that `lock` is held for
         self.paths.out.mkdir(parents=True, exist_ok=True)
         self.state_path = self.paths.out / 'app-state.json'
         saved = {}
@@ -408,15 +411,29 @@ class App:
                     self.choose_arm_move()
                     self.save()
 
-    def stop(self):
-        return {'stopped': self.runner.stop()}
+    def _first_of(self, press):
+        """
+        A press of Stop is sent twice, so that nothing can hold it up (app.js, stop). True for the first to
+        come: a second Ctrl-C would call off what the first brought, the question before letting go.
+        """
+        if press is None:
+            return True
+        with self.pressing:
+            if press in self.presses:
+                return False
+            self.presses.append(press)
+            return True
 
-    def rest(self):
+    def stop(self, press=None):
+        return {'stopped': self.runner.stop() if self._first_of(press) else True}
+
+    def rest(self, press=None):
         """
         Rest: the arm let down. A run going is stopped first; it then asks before letting go, and one that
         ended without asking is followed by the letting down. Pressed again it changes nothing: a second
         Ctrl-C would call off the very question it is pressed for, and leave the arm holding.
         """
+        first = self._first_of(press)              # else its other half, a Stop, has stopped the run
         job = self.runner.job
         if not self.runner.busy():
             self.run('rest')
@@ -425,7 +442,7 @@ class App:
             return {'started': 'rest'}
         if self._rest_next not in job.on_end:
             job.on_end.append(self._rest_next)
-        if not job.stopped or job.stop_late():
+        if first and (not job.stopped or job.stop_late()):
             job.stop()
         return {'stopped': True}
 
@@ -1069,13 +1086,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         host = (self.headers.get('Host') or '').split(':')[0]
         return host in ('127.0.0.1', 'localhost')
 
-    def _same_page(self):
-        origin = self.headers.get('Origin')
-        if origin:
+    def _same_page(self, path):
+        """
+        The app's own page, by the header only it sends. Stop is taken without it too: it also comes by the
+        app's other name (app.js, stop), and there a browser would first ask for leave to send the header.
+        """
+        page = self._page()
+        if self.headers.get('Origin') and not page:
+            return False
+        return self.headers.get(HEADER) == '1' or (path == '/api/stop' and page is not None)
+
+    def _page(self):
+        """The address of the page that asks, as its browser gives it, if it is this app's, else None."""
+        origin = self.headers.get('Origin') or ''
+        try:
             parsed = urllib.parse.urlparse(origin)
-            if parsed.hostname not in ('127.0.0.1', 'localhost') or parsed.port != self.port:
-                return False
-        return self.headers.get(HEADER) == '1'
+            return origin if parsed.hostname in ('127.0.0.1', 'localhost') and parsed.port == self.port else None
+        except ValueError:
+            return None
 
     def _same_arm(self, app):
         """
@@ -1178,9 +1206,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):  # noqa: N802
-        if not self._local() or not self._same_page():
-            return self._send(403, {'error': 'only the chess app\'s own page may do that'})
         url = urllib.parse.urlparse(self.path)
+        if not self._local() or not self._same_page(url.path):
+            return self._send(403, {'error': 'only the chess app\'s own page may do that'})
         length = int(self.headers.get('Content-Length') or 0)
         try:
             body = json.loads(self.rfile.read(length) or b'{}') if length else {}
@@ -1197,8 +1225,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             '/api/camera/close': lambda: (app.preview.close(), {'ok': True})[1],
             '/api/run': lambda: (app.run(body.get('kind'), body), app.state())[1],
             '/api/answer': lambda: app.answer(str(body.get('text', '')), body.get('id')),
-            '/api/stop': app.stop,
-            '/api/rest': app.rest,
+            '/api/stop': lambda: app.stop(body.get('press')),
+            '/api/rest': lambda: app.rest(body.get('press')),
             '/api/pieces': lambda: app.save_pieces(str(body.get('text', ''))),
             '/api/game/new': lambda: app.new_game(body),
             '/api/game/move': lambda: app.human_move(body.get('move')),
@@ -1213,8 +1241,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         route = routes.get(url.path)
         if route is None:
             return self._send(404, {'error': 'no such action'})
+        # So that the page can read the answer to a Stop it sent by the app's other name.
+        page = self._page() if url.path == '/api/stop' else None
         try:
-            return self._send(200, route())
+            return self._send(200, route(), extra={'Access-Control-Allow-Origin': page} if page else None)
         except (ValueError, RuntimeError) as exc:
             return self._send(400, {'error': str(exc)})
 
@@ -1237,6 +1267,7 @@ def made_steps(trial):
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64         # socketserver's 5 are soon full on a busy computer, and a Stop turned away
 
 
 def serve(arms, port=DEFAULT_PORT, host='127.0.0.1'):
