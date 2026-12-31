@@ -42,6 +42,46 @@ on with the first piece that is not where it goes yet. When a run has not
 stopped after 3 seconds the page says so, and what to do: switch the arm's
 power off, or answer the question the run still waits at.
 
+## The board in the lab
+
+**Lab**, at the top of the app's page, opens the course's browser lab with the
+real board and pieces in it (`make site` in this folder first; it needs
+`make so101-fetch` and `make lab-fetch` once). The board is where the last look
+found it, moved as the mover moves it before planning (`app/lab_board.py`); it
+follows the game while the page is open. **Pose the arm as in the last look**
+puts the drawn arm where the real one took that look, so the lab's wrist view
+can be held against the look's picture.
+
+Which piece stands where is the game's word, not the camera's: a piece put on
+another square than the game says, or knocked over, does not show. Each is drawn
+at the middle of its square, and nothing there has weight or stops the drawn
+arm. The pieces the arm took stand beside the board where it put them; the ones
+you took are not drawn. That page cannot open the arm's port or a camera: the
+mover has them.
+
+### The planned move, before the go
+
+While the arm waits for your go, the lab plays the move it has planned: the
+drawn arm picks each piece up, carries it and puts it down. **See the move in
+the lab first**, beside the go button, opens it; it plays by itself, twice as
+fast as the arm, and the slider goes to any moment of it. The go stays on the
+chess page, beside Stop: nothing in the lab moves the real arm. With **Plan
+only** on (Game settings) the lab plays a move that is not to be made.
+
+It is the mover's own plan, not one made for the lab: before it asks anything,
+`chess_mover.hand_out` writes it to `datasets/chess/plan.json`, every leg with
+its joint angles and its time. What only the way there tells is not in it:
+
+- the look at the board. A board found moved is planned on again, and the lab
+  then has that plan;
+- the few mm by which the camera close by and what it learned before put a grip
+  right, and what you correct by hand;
+- a grip that misses, and the next try.
+
+The real arm ends a few mm lower than it is told, so the plans aim 6 mm higher
+(`ARM_LOW`). The drawn arm goes where it is told: its jaws close 6 mm further up
+the piece than the real ones are meant to.
+
 ## Where the jaws come down
 
 The open jaws come down with the piece midway between them, 5.5 mm of room on
@@ -143,6 +183,7 @@ the wood for the board's corners, and had e7 4 to 7 mm off in four looks of five
 ## Interface
 
 Nothing here is imported by another component. What it offers is the make
-targets above. It uses the arm (`so101_bus`, `pick_place`, `keep_clear`,
+targets above, and `/api/lab/board` of the app, which the lab's `board.js`
+draws and plays. It uses the arm (`so101_bus`, `pick_place`, `keep_clear`,
 `servo_ids`, `fake_arm`), vision (`camera_host`, `wrist_camera`) and the
 ROS stack (`threevn_perception`'s camera model).

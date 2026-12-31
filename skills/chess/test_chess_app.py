@@ -20,6 +20,8 @@ The chess app (skills/chess/app/), offline: no arm, no camera.
   play waits for the board and its reach map;
 * the page: its own script (app.js), run in node on just enough of a
   browser, on the app's own state (left out where there is no node);
+* the lab's script (lab/board.js), in node too: a plan the mover handed out
+  is played with the arm's own timing, each piece in the jaw when it is held;
 * on the fakes (skills/chess/app/fake_mover.py, test_chess.py's FakeRig
   and FakeCamera, the real chess_mover run as the page runs it): the board
   measured from hand-held shots, the arm's first look, then a turn: your
@@ -45,6 +47,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -784,6 +787,141 @@ class Server(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b'Chess with the arm', body)
 
+    def measured(self, seen_on=None):
+        """A board measured 3 mm high, then looked for: found 10 mm further off and turned 2 deg."""
+        import chess_board as cb  # noqa: PLC0415
+        import chess_mover as cm  # noqa: PLC0415
+        board = cm.board_at('250,-12,177,25')
+        high = cb.Board(board.centre + [0, 0, 0.003], board.file_axis, board.rank_axis, board.up)
+        name = 'chess-board-2026-12-29_100000.yaml'
+        records, seen = self.app.paths.records, self.app.paths.seen
+        (records / name).write_text(yaml.safe_dump({'date': '2026-12-29', 'board': high.as_record()}))
+        (records / 'chess-board-latest.txt').write_text(name + '\n')
+        last = cm.board_at('260,-12,179,25')
+        seen.parent.mkdir(exist_ok=True)
+        seen.write_text(yaml.safe_dump({
+            'measured': seen_on or name, 'look_q': {'shoulder_pan': 0.052},
+            'reference': {'board': board.as_record(), 'at': '2026-12-29T10:01:00'},
+            'last': {'board': last.as_record(), 'at': '2026-12-29T10:27:35', 'rms_mm': 0.96, 'how': '29 corners'}}))
+        return board, last
+
+    def test_the_lab_is_given_the_board_where_the_last_look_found_it(self):
+        _, last = self.measured()
+        status, body = self.call('/api/lab/board')
+        self.assertEqual(status, 200)
+        is_ = json.loads(body)
+        self.assertEqual(is_['seen']['at'], '2026-12-29T10:27:35')
+        self.assertEqual(is_['look_q'], {'shoulder_pan': 0.052})
+        for got, want in zip(is_['board']['centre'], last.centre):
+            self.assertAlmostEqual(got, want, places=4)
+        placed = {p['square']: p for p in is_['pieces']}
+        self.assertEqual({s: p['letter'] for s, p in placed.items()}, self.app.game.position.pieces())
+        for square, p in placed.items():
+            for got, want in zip(p['at'], last.centre_of(square)):
+                self.assertAlmostEqual(got, want, places=4, msg=square)
+
+    def test_looks_at_a_board_measured_before_do_not_move_the_one_in_the_lab(self):
+        board, _ = self.measured(seen_on='chess-board-2026-12-21_213657.yaml')
+        is_ = json.loads(self.call('/api/lab/board')[1])
+        self.assertFalse(is_['seen']['by_look'])
+        self.assertEqual(is_['look_q'], {})
+        for got, want in zip(is_['board']['centre'], board.centre):
+            self.assertAlmostEqual(got, want, places=4)     # 25 mm up: laid flat on the table
+
+    def test_with_no_board_measured_the_lab_is_told_so(self):
+        self.assertIn('not been measured', json.loads(self.call('/api/lab/board')[1])['problem'])
+
+    def test_the_lab_is_given_the_arms_move_from_its_plan_until_it_is_over(self):
+        _, last = self.measured()
+        plan = {'at': '2026-12-30T14:00:00.000', 'move': 'd7d5', 'after_look': False, 'legs': [], 'steps': [],
+                'board': dict(last.as_record(), centre_mm=[255.0, -12.0, 25.0]),
+                'position': {'d7': 'p', 'e4': 'P'}, 'off': [{'piece': 'P', 'stands': [0.23, -0.18, 0.0]}]}
+        path = self.app.paths.out / 'plan.json'
+
+        def job(**changes):
+            self.app.runner.job = types.SimpleNamespace(**{
+                'name': 'move', 'started': time.time() - 5, 'running': True, 'stopped': False, 'answers': [],
+                'meta': {}, 'returncode': None, **changes})
+
+        def lab():
+            is_ = json.loads(self.call('/api/lab/board')[1])
+            return is_['plan'] and is_['plan']['state'], is_
+        self.addCleanup(setattr, self.app.runner, 'job', None)
+        game = {square: letter for square, letter in self.app.game.position.pieces().items()}
+        self.assertIsNone(lab()[0], 'no move')
+        job()
+        self.assertIsNone(lab()[0], 'not planned yet')
+        path.write_text(json.dumps(plan))
+        # As the plan has it: its board, its pieces, the one taken before beside the board.
+        state, is_ = lab()
+        self.assertEqual(state, 'asked')
+        self.assertEqual({k: is_['plan'][k] for k in ('at', 'move', 'after_look', 'legs', 'steps')},
+                         {k: plan[k] for k in ('at', 'move', 'after_look', 'legs', 'steps')})
+        self.assertEqual(is_['board']['centre'], [0.255, -0.012, 0.025])
+        self.assertEqual([(p['square'], p['letter']) for p in is_['pieces']], [('d7', 'p'), ('e4', 'P'), (None, 'P')])
+        self.assertEqual(is_['pieces'][2]['at'], [0.23, -0.18, 0.0])
+        job(answers=[{'question': 'Type go to switch torque on:', 'answer': 'go'}])
+        self.assertEqual(lab()[0], 'going')
+        # Over, called off, another run, an earlier move's: the board as the game and the last look have it.
+        for why, changes in (('done', {'running': False, 'returncode': 0}), ('stopped', {'stopped': True}),
+                             ('not a move', {'name': 'first_look'}), ('an earlier plan', {'started': time.time() + 5})):
+            job(**changes)
+            state, is_ = lab()
+            self.assertIsNone(state, why)
+            self.assertEqual({p['square']: p['letter'] for p in is_['pieces']}, game, why)
+            self.assertAlmostEqual(is_['board']['centre'][0], last.centre[0], places=4, msg=why)
+        # Planned only: from its questions on, and there until the arm is given another move.
+        self.app.pending = {'uci': 'd7d5'}
+        for changes in ({}, {'running': False, 'returncode': 0}):
+            job(meta={'plan_only': True}, **changes)
+            self.assertEqual(lab()[0], 'only')
+        job(meta={'plan_only': True}, running=False, returncode=1)
+        self.assertIsNone(lab()[0], 'it could not be planned')
+        job(meta={'plan_only': True}, running=False, returncode=0)
+        self.app.pending = {'uci': 'e7e5'}
+        self.assertIsNone(lab()[0])
+        job()
+        path.write_text('{"at": "2026-12-30T14:0')
+        self.assertIsNone(lab()[0], 'cut off')
+
+    def test_the_lab_draws_what_the_arm_took_beside_the_board_until_the_move_is_undone(self):
+        self.measured()
+        trial = self.app.paths.trials / 'chess-2026-12-30_150000.yaml'
+        trial.write_text(yaml.safe_dump({
+            'position_before': '4k3/ppp2ppp/4p3/3P4/8/P7/1PPP1PPP/4K3', 'outcome': 'done', 'steps': [
+                {'piece': 'pawn', 'from': 'd5', 'to': 'off the board', 'put_off_mm': [229.0, -185.6, 6.0], 'placed': True},
+                {'piece': 'pawn', 'from': 'e6', 'to': 'd5', 'placed': True}]}))
+
+        def beside():
+            return [p for p in json.loads(self.call('/api/lab/board')[1])['pieces'] if p['square'] is None]
+        for move, by, extra in (('e2e4', 'you', {}), ('d7d5', 'arm', {}), ('e4d5', 'you', {}), ('e7e6', 'arm', {}),
+                                ('a2a3', 'you', {}), ('e6d5', 'arm', {'trial': self.app.paths.plain(trial)})):
+            self.assertEqual(beside(), [], 'your own capture: where you put it, nobody knows')
+            self.app.game.push(move, by, **extra)
+        taken, = beside()
+        self.assertEqual((taken['letter'], taken['at']), ('P', [0.229, -0.1856, 0.0]), 'white, standing on the table')
+        self.app.game.undo()
+        self.assertEqual(beside(), [])
+
+    def test_the_lab_page_comes_from_the_built_site_and_cannot_take_the_arm_or_a_camera(self):
+        with tempfile.TemporaryDirectory() as folder:
+            site = pathlib.Path(folder).resolve() / 'site'
+            self.addCleanup(setattr, server, 'SITE', server.SITE)
+            server.SITE = site
+            status, body = self.call('/lab')
+            self.assertEqual(status, 404)
+            self.assertIn(b'make site', body)
+            page = site / 'robotics-software-engineering/lab.html'
+            page.parent.mkdir(parents=True)
+            page.write_text('the lab')
+            (site.parent / 'secret.html').write_text('no')
+            with urllib.request.urlopen(self.base + '/lab', timeout=10) as r:
+                self.assertTrue(r.url.endswith('/lab.html?board=real'), r.url)
+                self.assertEqual(r.read(), b'the lab')
+                self.assertIn('serial=(), camera=()', r.headers['Permissions-Policy'])
+                self.assertIn("script-src 'self'", r.headers['Content-Security-Policy'])
+            self.assertEqual(self.call('/course/%2e%2e/secret.html')[0], 404)
+
     def test_the_page_brings_its_look_with_it(self):
         """The shared tokens and shell, served from here: it is used with no network."""
         page = self.call('/')[1].decode()
@@ -1458,6 +1596,19 @@ class Page(unittest.TestCase):
                 self.assertIn(words, said)
             self.assertEqual(rest, run['name'] == 'rest')
 
+    def test_before_the_go_a_planned_move_can_be_seen_in_the_lab(self):
+        question = {'id': 1, 'kind': 'go', 'text': 'Switch torque on?',
+                    'buttons': [{'label': 'Switch torque on', 'answer': 'go', 'style': 'primary'}]}
+        job = {'name': 'move', 'title': 'The arm\'s move d5', 'meta': {'move': 'd7d5'}, 'question': question,
+               'stopping': None, 'stopped': False, 'started': 1.0, 'log': [], 'output': []}
+        look = '''const links = $('#q-buttons').querySelectorAll('a');
+                  return [links.map((a) => [a.attrs.href, a.attrs.target]), $('#q-buttons').querySelectorAll('button').length];'''
+        spot = dict(question, kind='confirm', text='A piece will be put down off the board: is that spot clear?')
+        for asked in (question, spot):
+            self.assertEqual(self.page('play', look, busy=True, job=dict(job, question=asked)), [[['/lab', 'chess-lab']], 1])
+        for other in (dict(job, name='first_look'), dict(job, question=dict(question, kind='step'))):
+            self.assertEqual(self.page('play', look, busy=True, job=other), [[], 1], 'nothing planned to show')
+
     def test_an_arm_left_holding_is_offered_to_be_let_down(self):
         look = '''const card = $('#turn-card');
                   const b = card.querySelectorAll('button').find((n) => n.textContent === 'Let the arm down');
@@ -1630,6 +1781,71 @@ class Page(unittest.TestCase):
 
 # ------------------------------------------------------------------ on the fakes, the real mover
 
+#: lab/board.js on a plan, at the times asked for: every joint, the leg it is on, and where each piece is.
+PLAYED = '''
+import fs from 'node:fs';
+const { planAt, pieceAt, planSeconds } = await import(process.argv[1]);
+const { plan, times } = JSON.parse(fs.readFileSync(0, 'utf8'));
+console.log(JSON.stringify([planSeconds(plan), times.map((s) => {
+  const at = planAt(plan, s);
+  return [at.q, at.n, plan.steps.map((_, k) => pieceAt(plan, k, at))];
+})]));
+'''
+
+
+@unittest.skipUnless(NODE, 'no node here to run the lab\'s script')
+class PlayedInTheLab(unittest.TestCase):
+
+    def test_a_plan_is_played_as_the_arm_would_make_it_each_piece_in_the_jaw_from_its_grip_on(self):
+        import chess_board as cb  # noqa: PLC0415
+        import chess_mover as cm  # noqa: PLC0415
+        import fake_mover  # noqa: PLC0415
+        arm, board = cm.Planner(), cm.planning(cm.board_at(fake_mover.WORLD['board_at']))
+        look = cm.look_pose(board, dict(cm.REST, shoulder_pan=1.2))
+        pieces = cm.load_pieces(fake_mover.REAL_PIECES)
+        pieces['put_off'] = [(np.array([0.1, -0.25, cm.ARM_LOW]), board.up, 'p')]
+        with mock.patch.object(cm, 'say'):
+            plan = cm.plan_for_lab(arm, cm.plan_move(
+                arm, board, pieces, cb.parse_fen('8/8/8/3p4/4P3/8/8/8 b - - 0 1'), 'd5e4', look, look=look, wait=look))
+        self.assertEqual(plan['off'], [{'piece': 'P', 'stands': [0.1, -0.25, 0.0]}], 'taken before, white as it is')
+        legs, still = plan['legs'], plan['settle_s']
+        begins = np.cumsum([0.0] + [leg['s'] + still for leg in legs])
+        with tempfile.TemporaryDirectory() as folder:
+            script = pathlib.Path(folder) / 'board.mjs'
+            shutil.copy(ROOT / 'lab/board.js', script)
+
+            def play(times):
+                ran = subprocess.run([NODE, '--input-type=module', '-e', PLAYED, script.as_uri()], capture_output=True,
+                                     text=True, timeout=60, input=json.dumps({'plan': plan, 'times': list(times)}))
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                return json.loads(ran.stdout)
+            total, starts = play(begins + 1e-6)          # just after, not on the line between two legs
+            quarters = play([b + leg['s'] / 4 for b, leg in zip(begins, legs)])[1]
+            halves = play([b + leg['s'] / 2 for b, leg in zip(begins, legs)])[1]
+            before, after = play([-1.0, begins[-1] + 60])[1]
+        self.assertAlmostEqual(total, begins[-1])
+        poses = [plan['start']] + [leg['to'] for leg in legs]
+        for at, pose, when in ((before, poses[0], 'before it'), (after, poses[-1], 'after it')):
+            self.assertEqual(set(at[0]), set(pose))
+            for joint in pose:
+                self.assertAlmostEqual(at[0][joint], pose[joint], msg=f'{when}, still: {joint}')
+        for n, (a, b) in enumerate(zip(poses, poses[1:])):
+            self.assertEqual((starts[n][1], quarters[n][1]), (n, n))
+            for joint in a:                 # a quarter of the way there in time: s*s*(3 - 2*s), as Bus.move
+                self.assertAlmostEqual(starts[n][0][joint], a[joint], msg=(n, joint))
+                self.assertAlmostEqual(quarters[n][0][joint], a[joint] + 0.15625 * (b[joint] - a[joint]), msg=(n, joint))
+        # The pawn it takes goes off the board first, then its own goes there. The moving jaw meets each halfway
+        # through closing, and pushes it onto the fixed one.
+        self.assertEqual([(s['from'], s['to']) for s in plan['steps']], [('e4', None), ('d5', 'e4')])
+        for k, step in enumerate(plan['steps']):
+            grip, free = (next(n for n, leg in enumerate(legs) if leg.get(does) == k) for does in ('grip', 'let_go'))
+            is_ = [at[2][k]['is'] for at in quarters]
+            self.assertEqual(is_, ['before'] * grip + ['held'] * (free - grip) + ['after'] * (len(legs) - free))
+            for at in (starts, halves):
+                self.assertAlmostEqual(at[grip][2][k]['gap'], step['gap'])
+            self.assertEqual({at[2][k]['gap'] for at in quarters[grip + 1:free]}, {0})
+
+
 def wait_for(test, app, answers, timeout=240):
     """Answer the run's questions as the page would, until it ends: {kind: answer, or what gives one}."""
     end = time.monotonic() + timeout
@@ -1725,8 +1941,24 @@ class OnTheFakes(unittest.TestCase):
         app.human_move('e2e4')
         self.assertEqual(app.runner.job.name, 'move')
         move = app.pending['uci']
-        asked = wait_for(self, app, {'go': 'go', 'step': '', 'confirm': '', 'by_hand': ''})
+        in_lab = {}
+
+        def seen(answer):
+            def give(q):
+                is_ = app.lab_board()
+                in_lab.setdefault(q['kind'], (is_['plan'] and (is_['plan']['state'], is_['plan']['move'], is_['plan']['after_look']),
+                                              is_['board']['centre']))
+                return answer
+            return give
+        asked = wait_for(self, app, {'go': seen('go'), 'step': '', 'confirm': '', 'by_hand': seen('')})
         self.assertEqual(asked[0], 'go')
+        # The lab has the move before the go, and, once the look found the board moved, as planned again there.
+        self.assertEqual(in_lab['go'][0], ('asked', move, False))
+        self.assertEqual(in_lab['by_hand'][0], ('going', move, True))
+        off = [1000 * math.dist(centre[:2], truth.centre[:2]) for _, centre in (in_lab['go'], in_lab['by_hand'])]
+        self.assertGreater(off[0], 3.0)
+        self.assertLess(off[1], 1.5)
+        self.assertIsNone(app.lab_board()['plan'], 'made')
         self.assertIn('by_hand', asked, 'over the piece it asks whether the jaw is lined up')
         self.assertIn('step', asked, 'asked before each phase')
         out = app.last['arm_move']

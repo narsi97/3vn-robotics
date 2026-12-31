@@ -58,6 +58,8 @@ LAB_JS = 'lab/lab.js'
 LAB_SERIAL = 'lab/serial.js'
 # The recorder's picture encoder, a worker: off the real arm's thread.
 LAB_CAPTURE = 'lab/capture.js'
+#: The real chess board, in the page the chess app opens (lab.html?board=real).
+LAB_BOARD = 'lab/board.js'
 THREE_FILES = ('three.module.min.js', 'OrbitControls.js')
 #: three.js's MIT licence, fetched and pinned with it. MIT's one condition
 #: is that the permission notice travels with every copy, and neither
@@ -1840,7 +1842,12 @@ span.jname { cursor: default; }
 .ds-ep span { color: var(--dim); }
 .ds-ep:hover:not(:disabled), .ds-ep[aria-current="true"] { border-color: var(--accent); }
 .ds-ep:disabled { opacity: .45; cursor: not-allowed; }
-.ds-view input[type="range"] { width: 100%; margin: 6px 0; }
+.ds-view input[type="range"], #p-board input[type="range"] { width: 100%; margin: 6px 0; }
+/* The planned move on the real board: its buttons, and the step it is at beside them where there is room. */
+#p-board .poses { align-items: center; }
+#p-board .poses .poses { margin: 0; }
+#p-board [data-plan-leg] { flex: 1 1 200px; }
+#p-board .labnote { margin: 8px 0 0; }
 .ds-row { font-size: 11.5px; margin: 6px 0 0; white-space: pre; overflow-x: auto; }
 .pad-live { display: grid; grid-template-columns: 72px 72px 1fr; gap: 10px; align-items: center; margin: 6px 0; }
 .pad-live[hidden] { display: none; }
@@ -2165,10 +2172,11 @@ html:not(.js) .stage-card { cursor: default; }
 .span-head a { font: 12px/1.5 var(--mono); }
 .span-head code { font-size: 12px; }
 .span-note { margin: 2px 0 4px; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
-.spans details, .tests details { margin: 4px 0 0; padding: 0 10px; border-radius: 8px; }
-.spans details > summary, .tests details > summary { padding: 6px 0 6px 24px; font: 500 12px/1.4 var(--mono);
+.spans details, .tests details, #p-board details { margin: 4px 0 0; padding: 0 10px; border-radius: 8px; }
+.spans details > summary, .tests details > summary, #p-board details > summary {
+                                                       padding: 6px 0 6px 24px; font: 500 12px/1.4 var(--mono);
                                                        color: var(--dim); }
-.spans details > summary::before, .tests details > summary::before { top: 6px; }
+.spans details > summary::before, .tests details > summary::before, #p-board details > summary::before { top: 6px; }
 pre.code { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: var(--term); color: var(--term-ink);
            font: 11.5px/1.5 var(--mono); overflow-x: auto; border-left: 0; white-space: pre; }
 pre.code .ln { color: #6b7690; display: inline-block; min-width: 3.2em; user-select: none; }
@@ -2261,6 +2269,9 @@ INLINE_NOSCRIPT_STYLE = ('<noscript><style>#lab.inline .lab-stage { display: non
 #: The dock's icons: 24-unit line drawings, coloured by the stylesheet.
 ICONS = {
     'tasks': '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>',
+    # The real chess board: a corner of its squares.
+    'board': '<path d="M4 4h16v16H4z"/><g fill="currentColor" stroke="none"><path d="M4 4h5.3v5.3H4z'
+             'M14.7 4H20v5.3h-5.3zM9.3 9.3h5.4v5.4H9.3zM4 14.7h5.3V20H4zM14.7 14.7H20V20h-5.3z"/></g>',
     'joints': '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
     'inspect': '<path d="M4 5h16v14H4z"/><path d="M7 9l3 3-3 3M12 15h5"/>',
     'rec': '<circle cx="12" cy="12" r="6"/>',
@@ -2437,6 +2448,9 @@ def lab_body(meta, model, tasks, esc, inline, built, why='', mode='page',
         else:
             buttons.append(f'<button data-toggle="p-tasks" aria-pressed="true" aria-label="About this scene">'
                            f'{icon("tasks")}<span>About</span></button>')
+        if not inline_mode:     # shown for lab.html?board=real alone, in the tasks' place (lab.js, board.js)
+            buttons.append(f'<button data-toggle="p-board" aria-pressed="true" aria-label="Board" hidden>'
+                           f'{icon("board")}<span>Board</span></button>')
         if joints_panel:
             buttons.append(f'<button data-toggle="p-joints" aria-pressed="{str(not inline_mode).lower()}" '
                            f'aria-label="Joints">{icon("joints")}<span>Joints</span></button>')
@@ -2980,6 +2994,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
     digest.update(json.dumps(hashed, separators=(',', ':')).encode())
     digest.update((root / LAB_JS).read_bytes())
     digest.update((root / LAB_SERIAL).read_bytes())
+    digest.update((root / LAB_BOARD).read_bytes())
     for name in THREE_FILES:
         digest.update((root / THREE / name).read_bytes())
     version = digest.hexdigest()[:10]
@@ -3020,6 +3035,7 @@ def build_lab(root, folder, view, meta, page, esc, inline, render, flow_href='')
     shutil.copy(root / LAB_JS, lab / 'lab.js')
     shutil.copy(root / LAB_SERIAL, lab / 'serial.js')
     shutil.copy(root / LAB_CAPTURE, lab / 'capture.js')
+    shutil.copy(root / LAB_BOARD, lab / 'board.js')
 
     write(lab_body(meta, model, tasks, esc, inline, built=True, flow_href=flow_href), True)
     return (f'lab: {len(packed)} meshes, {triangles:,} triangles, '

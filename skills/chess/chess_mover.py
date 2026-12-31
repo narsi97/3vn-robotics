@@ -76,7 +76,9 @@ one piece that stopped part way goes on with --done, the squares whose
 pieces are moved already (the trial's own `steps` say which).
 Every leg is checked before torque goes on, the fingers against the
 pieces standing beside the square, and a square the reach map refused
-is refused. Each move goes to datasets/trials/chess-<time>.yaml.
+is refused. The plan is then in datasets/chess/plan.json, before anything
+is asked, for the lab to play it (hand_out). Each move goes to
+datasets/trials/chess-<time>.yaml.
 
 Where the jaw is in the camera's pictures comes from the profile's camera
 record, moved by the newest datasets/calibration/wrist-fingers-<time>.yaml
@@ -108,6 +110,7 @@ diagonal where they can: two neighbours along a file or a rank are
 import argparse
 import datetime
 import functools
+import json
 import math
 import pathlib
 import sys
@@ -5016,6 +5019,105 @@ def plan_record(plan):
             for p in plan['steps']]
 
 
+def plan_legs(arm, plan):
+    """
+    The legs run_move drives for `plan`, in its order, for the lab to play (hand_out): each one's words
+    ('say'), the pose it goes to ('to': every joint, rad, the jaw as its mesh has it), how long Bus.move
+    takes over it ('s'; closing on a piece and letting go of it, a fraction of a second more) and, where a
+    piece is gripped or let go, its step's number ('grip', 'let_go').
+    What only the way there tells is not in it: the aim and the looks close by put a grip right by a few
+    mm, and one that misses comes again. The order is run_move's, pick_up's and put_down's: a change there
+    is one here too (test_chess.HandedOut drives a move and holds the two against each other).
+    """
+    legs, at = [], {n: float(plan['start'][n]) for n in arm.names}
+
+    def go(words, to, speed=bus.SPEED, **does):
+        nonlocal at
+        new = {n: float(to.get(n, at[n])) for n in arm.names}
+        span = max(abs(new[n] - at[n]) for n in arm.names)
+        legs.append(dict(does, say=words, to=drawn(arm, new), s=round(max(1.5 * span / speed, 0.4), 2)))
+        at = new
+
+    if plan.get('turned'):
+        go('Turns aside, still folded', plan['turned'], bus.SPEED / 2)
+    for q in plan.get('up') or []:
+        go('Straight up, off the board', {n: q[n] for n in arm.arm_joints}, bus.SPEED / 2)
+    if not plan['parked']:
+        go('Up and back, out of its fold', plan['tuck'])
+    if plan.get('look') is not None:
+        go('Up to look at the board', plan['look'])
+        if plan.get('look_jaw') is not None:
+            go('Opens the jaw wide, out of the camera\'s way', {arm.gripper: plan['look_jaw']})
+    for k, p in enumerate(plan['steps']):
+        name, pick, place = cb.NAMES[p['piece'].lower()], p['pick'], p['place']
+        to = 'the spot off the board' if p['to'] == cb.CAPTURED else p['to']
+        go(f'The jaw as wide as the {name} needs', {arm.gripper: pick['jaw']})
+        go(f'Over the {name} on {p["from"]}', pick['hover'])
+        go(f'Down round the {name}', pick['pinch'], bus.SPEED / 2)
+        go(f'Closes on the {name}', {arm.gripper: p['held_jaw']}, grip=k)
+        go(f'Lifts the {name}', pick['hover'], bus.SPEED / 2)
+        if p['carry'] != 'straight':
+            go(f'Up and back, the {name} in the jaw', plan['tuck'])
+        go(f'Carries the {name} over {to}', place['hover'])
+        go(f'Puts the {name} down', place['pinch'], bus.SPEED / 2)
+        go('Lets go', {arm.gripper: place['jaw']}, let_go=k)
+        go('Up again', place['hover'], bus.SPEED / 2)
+    go(f'To {place_name(plan["park"])}', plan['park'])
+    return legs
+
+
+def drawn(arm, q):
+    """A pose as a drawing of the arm takes it: its jaw's mesh stands open at zero, where this arm's jaws touch."""
+    return {n: round(float(v), 5) for n, v in arm.with_jaw(q, q[arm.gripper]).items()}
+
+
+def plan_for_lab(arm, plan, after_look=False):
+    """
+    `plan` as the lab draws and plays it (lab/board.js), in metres and radians, in the base frame: the board
+    and the pieces it was planned on, where the arm starts, its legs (plan_legs), and for each piece it
+    moves how it sits in the jaws and where it ends. The board is where it is: the plans have it ARM_LOW
+    higher, for a real arm that reaches that much low. A drawn one does not, so it holds each piece as much
+    higher up ('foot': from the grip point down to the piece's foot).
+    """
+    up = plan['board'].up
+    ours = next(p['piece'] for p in plan['steps'] if p['to'] != cb.CAPTURED)
+    theirs = str.lower if ours.isupper() else str.upper         # (put_off_before says only what a piece is)
+
+    def spot(point):
+        return [round(float(v), 5) for v in np.asarray(point, float) - ARM_LOW * up]
+    return {
+        'at': datetime.datetime.now().isoformat(timespec='milliseconds'),       # tells one plan from the next
+        'move': plan['move'], 'after_look': after_look, 'board': lowered(plan['board']).as_record(),
+        'position': dict(plan['position']),
+        'off': [{'piece': theirs(letter), 'stands': spot(point)}
+                for point, _, letter in plan['pieces'].get('put_off', [])],
+        'start': drawn(arm, plan['start']), 'legs': plan_legs(arm, plan), 'settle_s': 0.3,
+        'steps': [{'piece': p['piece'], 'from': p['from'], 'to': None if p['to'] == cb.CAPTURED else p['to'],
+                   'held': [round(float(v), 5) for v in grip_offset(p['sizes'], True)],
+                   'gap': round(float(p['pick'].get('gap', GAP_FIXED)), 5),       # from the fixed jaw, before it closes
+                   'foot': round(p['sizes']['grip_height_mm'] / 1000 + ARM_LOW, 5), 'stands': spot(p['plane'][0])}
+                  for p in plan['steps']]}
+
+
+def hand_out(arm, plan, after_look=False):
+    """
+    The plan in OUT/plan.json, for the lab to play before the arm moves (the chess app gives it out); with
+    no plan, an earlier move's is taken away. Only a picture hangs on it: what goes wrong here is said and
+    stops no move.
+    """
+    path = OUT / 'plan.json'
+    try:
+        if plan is None:
+            path.unlink(missing_ok=True)
+            return
+        OUT.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix('.part')
+        part.write_text(json.dumps(plan_for_lab(arm, plan, after_look)))
+        part.replace(path)              # the app may be reading: a whole plan, or the one before
+    except Exception as exc:  # noqa: BLE001
+        say(f'  (no plan for the lab: {exc})')
+
+
 def read_position(args):
     if args.fen:
         return cb.parse_fen(args.fen), 'given'
@@ -5102,6 +5204,7 @@ def cmd_move(args):
         record['done_before'] = list(done)      # the squares whose pieces an earlier try moved already
     path = TRIALS / f'chess-{stamp()}.yaml'
     seen, eye, side = {}, None, None
+    hand_out(arm, None)
     try:
         q0 = check_start(arm)
         look_q = None if args.no_look else look_pose(measured, q0)
@@ -5118,6 +5221,7 @@ def cmd_move(args):
         except PlanError as exc:
             raise PlanError(f'{exc}.{fold_advice(arm, q0)}') from exc
         move = plan['move']
+        hand_out(arm, plan)
         folder = OUT / f'look-move-{stamp()}'
         eye = None if args.no_look else WristCamera(camera)
         # Each extra has its own switch, and the move goes on without it (no second camera,
@@ -5169,6 +5273,7 @@ def cmd_move(args):
             again = on_a_spot(spots, lambda spot: plan_from_look(
                 arm_, planning(now), pieces, plan_, spot))
             record['plan_after_look'] = plan_record(again)
+            hand_out(arm_, again, after_look=True)
             return again
         if plan['turned']:
             record['turned_aside_deg'] = [round(math.degrees(q0['shoulder_pan']), 1),

@@ -82,6 +82,17 @@ if (!INLINE && !('serial' in navigator) && window.matchMedia('(max-width: 899px)
     if (b) b.hidden = true;
   }
 }
+// The real board (board.js), in the page the chess app opens: that app has
+// the real arm and its cameras, so the panels that would take them go. Its
+// own panel takes the tasks' place, whose cube would stand in the board.
+const REAL_BOARD = !INLINE && new URLSearchParams(location.search).get('board') === 'real';
+if (REAL_BOARD) {
+  for (const id of ['p-tasks', 'p-arm', 'p-leader', 'p-webcam', 'p-record']) {
+    for (const b of document.querySelectorAll(`[data-toggle="${id}"]`)) b.hidden = true;
+  }
+  for (const b of document.querySelectorAll('[data-toggle="p-board"]')) b.hidden = false;
+  for (const id of ['p-tasks', 'p-joints']) document.getElementById(id)?.setAttribute('hidden', '');
+}
 // A menu in the tool bar with nothing left in it goes too.
 for (const pop of document.querySelectorAll('.lab-dock .dock-pop')) {
   if (![...pop.querySelectorAll('button')].some((b) => !b.hidden)) {
@@ -247,7 +258,9 @@ async function main() {
     camera.aspect = w / h;
     // On a phone the panels are a sheet over the bottom half, so the
     // picture is shifted up to keep the arm in the half that shows.
+    // The real board's one panel is at the left: the picture is centred beside it.
     if (phone() && !INLINE) camera.setViewOffset(w, h, 0, Math.round(h * 0.2), w, h);
+    else if (REAL_BOARD) camera.setViewOffset(w, h, -Math.round(Math.min(170, w * 0.14)), 0, w, h);
     else camera.clearViewOffset();
     camera.updateProjectionMatrix();
     if (framed) framed();
@@ -420,7 +433,9 @@ async function main() {
   function resetView() {
     const vfov = THREE.MathUtils.degToRad(camera.fov);
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
-    const distance = (sphere.radius * 1.1) / Math.sin(Math.min(vfov, hfov) / 2);
+    // The real board has to show whole above a phone's sheet: in the upper three fifths (resize).
+    const above = REAL_BOARD && phone() ? 2 * Math.atan(Math.tan(vfov / 2) * 0.6) : vfov;
+    const distance = (sphere.radius * 1.1) / Math.sin(Math.min(above, hfov) / 2);
     controls.target.set(sphere.center.x, sphere.center.y, sphere.center.z * 0.9);
     camera.position.copy(controls.target).addScaledVector(from, distance);
     controls.update();
@@ -3667,7 +3682,7 @@ async function main() {
     // In a lesson, top right: the bench and what is on it are low in the
     // view, the status line is top left. (three.js counts y from the bottom.)
     return INLINE ? { x: w - iw - 10, y: h - ih - 10, w: iw, h: ih }
-                  : { x: Math.round((w - iw) / 2), y: h - ih - 64, w: iw, h: ih };
+                  : { x: REAL_BOARD ? w - iw - 14 : Math.round((w - iw) / 2), y: h - ih - 64, w: iw, h: ih };
   }
 
   // The wrist camera's picture: an inset like the overhead camera's, which
@@ -6070,7 +6085,7 @@ async function main() {
   // Free play on the Lab page starts in game mode; a lesson's tasks are
   // about the keys of make drive, so with tasks it starts there.
   if (!INLINE && !lesson && has('teleop') && !phone() &&
-      window.matchMedia('(hover: hover) and (pointer: fine)').matches) setGame(true);
+      window.matchMedia('(hover: hover) and (pointer: fine)').matches && !REAL_BOARD) setGame(true);
 
   function holds(check) {
     if (check.joint) {
@@ -6162,6 +6177,7 @@ async function main() {
   let last = performance.now();
   let slow = 0;
   let movedSinceTick = false;  // so the tick after a move ends still sees it
+  let moveTaken = () => {};    // the real board's planned move (board.js): the arm was moved by something else
   const before = {};
   function frame(now) {
     // Its block was swapped out for another stage's (the front page): stop,
@@ -6220,6 +6236,7 @@ async function main() {
       pose();
       if (game) placeGizmo();
       dirty = true;
+      moveTaken();
       if (recording) {
         recording.push({ t: Math.max(0, (now - recording.t0) / 1000), q: ALL.map((n) => J[n].q) });
       }
@@ -6328,6 +6345,49 @@ async function main() {
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
+
+  if (REAL_BOARD) {
+    if (cube) { scene.remove(cube); cube = null; }
+    for (const id of ['p-tasks', 'p-joints']) toggle(id, false);
+    const { realBoard } = await import(`./board.js${V}`);
+    const alone = sphere.clone();
+    from.set(0.8, -1.05, 0.9).normalize();            // from higher up than the arm alone: the squares
+    moveTaken = realBoard({
+      THREE, base: links[model.arm.base_frame], tool: links[model.arm.tool_frame], column: $('.lab-col.left'),
+      close: () => toggle('p-board', false),
+      changed: () => { dirty = true; },
+      seen: (points) => {
+        sphere.copy(alone);
+        for (const point of points) sphere.expandByPoint(point);
+        framed();
+      },
+      // As mirror() does for an arm in the hand: past the controllers, which must not be at work.
+      drive: (q, take) => {
+        if (!take && (ctl.arm || ctl.gripper || player || cue)) return false;
+        dbgDrop();
+        if (policy) takeBack();
+        ctl.arm = ctl.gripper = null;
+        player = null;
+        cue = null;
+        for (const n of ALL) {
+          J[n].q = clamp(q[n], J[n].lower, J[n].upper);
+          if (n === GRIP) gripTarget = J[n].q; else target[n] = J[n].q;
+        }
+        pose();
+        dirty = true;
+        movedSinceTick = true;
+        return true;
+      },
+      pose: (q) => {
+        const arm = Object.fromEntries(ARM.filter((n) => n in q).map((n) => [n, q[n]]));
+        command('arm', { ...target, ...arm }, 1.5);
+        if (GRIP in q) {
+          gripTarget = clamp(q[GRIP], J[GRIP].lower, J[GRIP].upper);
+          command('gripper', { [GRIP]: gripTarget }, 1.5);
+        }
+      },
+    });
+  }
 }
 
 // Read one packed mesh (see pack_stl in build_lab.py). Positions are

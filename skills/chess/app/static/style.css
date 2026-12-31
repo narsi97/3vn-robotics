@@ -86,7 +86,7 @@ main { max-width: 1380px; margin: 0 auto; padding: 20px 20px 40px; display: grid
     grid-template: "pad head" auto "pad text" auto "pad note" auto "pad buttons" 1fr / auto minmax(0, 1fr); }
   .click-on { width: min(600px, 55vw, max(260px, 100vh - 186px)); }
 }
-.q-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
+.q-buttons { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .q-buttons button, .q-form button { font-size: 16px; padding: 10px 20px; }
 .q-form { display: flex; flex-wrap: wrap; gap: 8px; }
 .q-form input { flex: 1 1 200px; max-width: 340px; min-width: 0; }

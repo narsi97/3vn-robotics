@@ -239,10 +239,19 @@ function renderQuestion(s) {
     for (const b of q.buttons) {
       buttons.append(el('button', { class: b.style, onclick: () => answer(b.answer, q.id, b.label) }, b.label));
     }
+    // Planned, and nothing has moved yet: the go, and before it whether a taken piece's spot is clear.
+    if (job.name === 'move' && (q.kind === 'go' || q.text.includes('is that spot clear'))) {
+      buttons.append(labLink('See the move in the lab first'));
+    }
   } else {
     $('#q-input').value = '';
     setTimeout(() => $('#q-input').focus(), 0);
   }
+}
+
+// The 3D lab, always in the same tab: there it plays the move the arm has planned (lab/board.js).
+function labLink(words) {
+  return el('a', { href: '/lab', target: 'chess-lab', title: 'The planned move in the 3D lab, in its own tab. Nothing real moves' }, words);
 }
 
 // The ways to move the arm by hand, laid out as the page's board is: its bottom is your side.
@@ -908,7 +917,10 @@ function armTurn(s) {
     el('button', { class: (refusedPlan || p.cannot) && !made.length ? 'primary' : 'quiet', disabled: made.length > 0,
       title: made.length ? `Half made: finish it, or put the ${made[0].piece} back on ${made[0].from} first` : null,
       onclick: () => { ui.choosing = true; ui.picked = null; renderPlay(true); } }, 'Choose another')));
-  if (s.settings.plan_only) out.push(el('p', { class: 'muted' }, 'Plan only is on (Game settings): the arm plans and checks the move, and moves nothing.'));
+  if (s.settings.plan_only) {
+    out.push(el('p', { class: 'muted' }, 'Plan only is on (Game settings): the arm plans and checks the move, and moves nothing. ',
+      labLink('The lab plays it')));
+  }
   return out;
 }
 
@@ -1175,6 +1187,7 @@ async function refresh() {
   if (ui.view === 'records' && ended) loadRecords();
 }
 
+window.name = 'chess-app';      // the lab's way back to this tab (lab/board.js)
 window.addEventListener('hashchange', showView);
 $('#show-output').addEventListener('change', () => ui.state && renderRun(ui.state));
 showView();

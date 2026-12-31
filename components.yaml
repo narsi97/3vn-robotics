@@ -222,6 +222,7 @@ components:
         - build_flow   # the build-up page (flow.html)
       files:
         - lab/lab.js   # the browser's model of the arm, and lab.flowApi
+        - lab/board.js   # draws and plays what the chess app's /api/lab/board gives (skills/chess/app/lab_board.py)
 
   course:
     name: Course and site
