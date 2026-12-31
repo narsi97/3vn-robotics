@@ -26,6 +26,7 @@ arm, no camera, nothing written to datasets/.
 
 import contextlib
 import io
+import json
 import math
 import os
 import pathlib
@@ -2707,8 +2708,8 @@ class OnTheBoard(unittest.TestCase):
 
     def move(self, move, fen, code=0, **switches):
         args = types.SimpleNamespace(pieces=str(self.pieces_path), board=str(self.board_path), fen=fen,
-                                     move=move, port='/dev/cu.usbmodemTEST', camera=None, plan_only=False,
-                                     no_look=False, **{'wait': self.WAIT, 'step': False, **switches})
+                                     move=move, port='/dev/cu.usbmodemTEST', camera=None, no_look=False,
+                                     **{'wait': self.WAIT, 'step': False, 'plan_only': False, **switches})
         self.assertEqual(cm.cmd_move(args), code, '\n'.join(self.rig.said[-8:]))
         return yaml.safe_load(sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].read_text())
 
@@ -3450,6 +3451,99 @@ class LookFirst(OnTheBoard):
             self.assertEqual(cm.cmd_move(args), 1)
         self.assertEqual(tried, ['e2e4'])
 
+
+class HandedOut(OnTheBoard):
+    """The plan in plan.json, which the lab plays before the arm moves (chess_mover.hand_out)."""
+    WAIT = 'board'
+    AS_PLANNED = {'close_looks': False, 'aim': False}      # nothing on the way moves a grip
+
+    def plan(self):
+        return json.loads((cm.OUT / 'plan.json').read_text())
+
+    @staticmethod
+    def off_the_way(q, a, b):
+        """How far pose q is from the straight way a -> b: rad, in the arm joint furthest off."""
+        a, b, q = (np.array([p[n] for n in cm.LOOK] + [p['shoulder_pan']]) for p in (a, b, q))
+        s = np.clip((q - a) @ (b - a) / max((b - a) @ (b - a), 1e-12), 0.0, 1.0)
+        return np.abs(q - a - s * (b - a)).max()
+
+    def test_before_the_go_it_has_every_leg_the_arm_is_then_sent_along(self):
+        at_go, sent = [], []
+        self.rig.answers = [('Type go', lambda _prompt: at_go.append(self.plan()) or 'go')]
+        move, clock = cm.ChessArm.move, self.rig.clock.monotonic
+
+        def watch(arm, target, *a, **kw):
+            began = clock()
+            reached = move(arm, target, *a, **kw)
+            sent.append((dict(arm.goal), clock() - began))
+            return reached
+        with mock.patch.object(cm.ChessArm, 'move', watch):
+            trial = self.move('e4d5', '8/8/8/3p4/4P1p1/7P/8/8 w - - 0 1', **self.AS_PLANNED)
+        plan, = at_go
+        self.assertEqual((plan['move'], plan['after_look']), ('e4d5', False))
+        self.assertEqual(plan['position'], {'d5': 'p', 'e4': 'P', 'g4': 'p', 'h3': 'P'})
+        # Each leg in its turn, as fast as planned; the small pushes between them are the arm's own. 0.07 rad:
+        # what a joint lacked of its goal is sent on with it, LACK_MOST at most.
+        arm, n, before = self.rig.arm, 0, plan['start']
+        for leg in plan['legs']:
+            jaw = None                                   # as it was, or on the piece it holds
+            if leg['to']['gripper'] != before['gripper']:
+                jaw = arm.closed_rad if 'grip' in leg else leg['to']['gripper'] - arm.jaws.zero
+            i = next((i for i, (goal, _) in enumerate(sent) if i >= n
+                      and self.off_the_way(goal, leg['to'], leg['to']) < 0.07
+                      and (jaw is None or abs(goal['gripper'] - jaw) < 0.01)), None)
+            self.assertIsNotNone(i, f'never sent: {leg}')
+            if i == n and not {'grip', 'let_go'} & set(leg):   # (it is sent to close all the way, and comes back from there)
+                self.assertAlmostEqual(sent[i][1], leg['s'] + plan['settle_s'], delta=0.15, msg=leg['say'])
+            n, before = i + 1, leg['to']
+        self.assertEqual(n, len(sent), 'the last leg is the last move')
+        ways = list(zip([plan['start']] + [leg['to'] for leg in plan['legs']], [leg['to'] for leg in plan['legs']]))
+        for goal, _ in sent:
+            self.assertLess(min(self.off_the_way(goal, a, b) for a, b in ways), 0.07, 'a move that is not in the plan')
+        self.assertEqual([(s['piece'], s['from'], s['to']) for s in plan['steps']],
+                         [('p', 'd5', None), ('P', 'e4', 'd5')])
+        # Drawn so, each piece is gripped where it stands and let go where it goes, on the real board's
+        # height, though the plan has the board ARM_LOW up; and the one taken stands on the table.
+        board = cb.Board.from_record(plan)
+        self.assertAlmostEqual(board.centre[2], 0.012, places=5)
+        for k, step in enumerate(plan['steps']):
+            for does, gap, stands in (('grip', step['gap'], board.centre_of(step['from'])),
+                                      ('let_go', 0.0, np.array(step['stands']) + [0, 0, cm.DROP])):
+                leg = next(leg for leg in plan['legs'] if leg.get(does) == k)
+                pose = arm.pose(leg['to'])
+                grip = pose[:3, 3] + pose[:3, :3] @ (np.array(step['held']) - [gap, 0, 0])
+                self.assertLess(np.linalg.norm(grip - [0, 0, step['foot']] - stands), 0.0015, (step['from'], does))
+        self.assertAlmostEqual(plan['steps'][0]['stands'][2], 0.0, places=4)
+        np.testing.assert_allclose(plan['steps'][1]['stands'], board.centre_of('d5'), atol=1e-5)
+        # The next one has the piece this one took beside the board.
+        put = np.array(trial['steps'][0]['put_off_mm']) / 1000 - [0, 0, cm.ARM_LOW]
+        self.move('h3g4', '8/8/8/3P4/6p1/7P/8/8 w - - 0 1', plan_only=True, **self.AS_PLANNED)
+        off, = self.plan()['off']
+        self.assertEqual(off['piece'], 'p')
+        np.testing.assert_allclose(off['stands'], put, atol=2e-4)
+
+    def test_it_is_made_again_where_the_look_finds_the_board_moved(self):
+        self.move('e2e4', '8/8/8/8/8/8/4P3/8 w - - 0 1', **self.AS_PLANNED)
+        self.assertFalse(self.plan()['after_look'], 'the board where it was')
+        self.truth = bf.slid(self.measured, 0.005, -0.004, math.radians(1.0))
+        self.move('e4e5', '8/8/8/8/4P3/8/8/8 w - - 0 1', **self.AS_PLANNED)
+        plan = self.plan()
+        self.assertTrue(plan['after_look'])
+        self.assertLess(cm.furthest_mm(cb.Board.from_record(plan), self.truth), 1.0)
+
+    def test_a_move_that_is_not_made_leaves_none_and_one_that_cannot_be_written_stops_no_move(self):
+        fen = '8/8/8/8/8/8/4P3/8 w - - 0 1'
+        self.move('e2e4', fen, plan_only=True)
+        self.assertEqual(self.plan()['move'], 'e2e4')
+
+        def refused(*_a, **_kw):
+            raise cm.MoveRefused('no room')
+        with mock.patch.object(cm, 'plan_move', refused):
+            self.move('e2e3', fen, code=1)
+        self.assertFalse((cm.OUT / 'plan.json').exists(), 'the plan of the move before')
+        (cm.OUT / 'plan.json/in the way').mkdir(parents=True)
+        self.move('e2e4', fen, plan_only=True)
+        self.assertTrue(any('no plan for the lab' in s for s in self.rig.said))
 
 
 class OntoTheKing(OnTheBoard):

@@ -45,10 +45,22 @@ import chess_board as cb  # noqa: E402
 import engine  # noqa: E402
 import game as chess  # noqa: E402
 import jobs  # noqa: E402
+import lab_board  # noqa: E402
 import records  # noqa: E402
 import setup_flow as sf  # noqa: E402
 
 STATIC = HERE / 'static'
+#: The course site as `make site` leaves it: its Lab page draws this board (lab/board.js), at /lab.
+SITE = ROOT / 'site'
+LAB_PAGE = '/course/robotics-software-engineering/lab.html'
+#: As the site's own server sends (docker/nginx/headers.conf), but no serial port and no camera: the
+#: mover has the real arm and the wrist camera, and the lab's own panels for them must not take them too.
+SITE_HEADERS = {
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                               "img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; "
+                               "base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    'Permissions-Policy': 'serial=(), camera=(), microphone=(), usb=(), bluetooth=()',
+}
 DEFAULT_PORT = 8754
 HEADER = 'X-Chess-App'
 #: Which arm the page showed when its button was pressed: 'fake' or 'real' (Handler._same_arm).
@@ -684,8 +696,8 @@ class App:
 
         def done(job):
             self._arm_move_ended(job, move, fen, started)
-        return self.start('move', args, f'The arm\'s move {self.pending["san"]}', meta={'move': move},
-                          on_end=done)
+        return self.start('move', args, f'The arm\'s move {self.pending["san"]}',
+                          meta={'move': move, 'plan_only': bool(self.settings['plan_only'])}, on_end=done)
 
     def _follow_instead(self, job):
         """The mover found no way to make the move chosen and makes another: the page's move is that one."""
@@ -933,6 +945,37 @@ class App:
             'game': self.game_state(),
         }
 
+    def lab_plan(self):
+        """
+        The arm's move as its mover planned it, for the lab to play (lab_board.handed_out), with where it stands
+        ('state'): 'asked', the arm waits for your go; 'going'; or 'only', planned and not to be made (plan
+        only). None before it is planned, and once it is over: the arm then stands elsewhere.
+        """
+        with self.lock:
+            job, pending = self.runner.job, (self.pending or {}).get('uci')
+        if job is None or job.name != 'move' or not job.started or job.stopped:
+            return None
+        if job.meta.get('plan_only') and job.returncode in (None, 0):
+            state = 'only'
+        elif job.running:
+            state = 'going' if any(a['answer'] == 'go' for a in job.answers) else 'asked'
+        else:
+            return None
+        plan = lab_board.handed_out(self.paths, job.started)
+        if plan is None or (state == 'only' and plan['move'] != pending):
+            return None
+        return dict(plan, state=state)
+
+    def lab_board(self):
+        """The board, the pieces and the planned move as the lab draws them (lab_board.scene), and whose they are."""
+        plan = self.lab_plan()
+        with self.lock:
+            position, held = dict(self.game.position.pieces()), self.held
+            took = [m['trial'] for m in self.game.moves if m['by'] == 'arm' and 'x' in m['san'] and m.get('trial')]
+        beside = [piece for trial in took for piece in lab_board.put_off(self.paths.root / trial)]
+        return dict(lab_board.scene(self.paths, self.board_path(), position, plan, beside), held=held,
+                    mode='fake' if self.fake else 'real', busy=self.runner.busy())
+
     def close(self):
         self.runner.shutdown()
         self.preview.close()
@@ -1067,6 +1110,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path.startswith('/files/'):
                 return self._file(ROOT / urllib.parse.unquote(path.removeprefix('/files/')),
                                   within=app.paths.data, images=True)
+            if path in ('/lab', '/lab/'):
+                return self._lab()
+            if path.startswith('/course/'):
+                return self._file(SITE / urllib.parse.unquote(path.removeprefix('/course/')), within=SITE,
+                                  extra=SITE_HEADERS)
+            if path == '/api/lab/board':
+                return self._send(200, app.lab_board())
             if path == '/api/state':
                 return self._send(200, app.state())
             if path == '/api/setup':
@@ -1084,17 +1134,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return None
 
-    def _file(self, path, within=None, images=False):
+    def _lab(self):
+        if not (SITE / LAB_PAGE.removeprefix('/course/')).is_file():
+            return self._send(404, 'The lab is not built in this folder yet. Run "make site" here, then load '
+                                   'this page again.'.encode(), 'text/plain; charset=utf-8')
+        self.send_response(302)
+        self.send_header('Location', LAB_PAGE + '?board=real')
+        self.send_header('Content-Length', '0')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        return None
+
+    def _file(self, path, within=None, images=False, extra=None):
         path = pathlib.Path(path).resolve()
         if within is not None and not path.is_relative_to(pathlib.Path(within).resolve()):
             return self._send(404, {'error': 'not here'})
         kinds = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
                  '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg',
-                 '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml'}
+                 '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.json': 'application/json',
+                 '.bin': 'application/octet-stream', '.webp': 'image/webp', '.woff2': 'font/woff2'}
         kind = kinds.get(path.suffix.lower())
         if kind is None or (images and not kind.startswith('image/')) or not path.is_file():
             return self._send(404, {'error': 'not here'})
-        return self._send(200, path.read_bytes(), kind)
+        return self._send(200, path.read_bytes(), kind, extra)
 
     def _stream(self):
         boundary = 'frame'

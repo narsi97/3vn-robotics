@@ -30,7 +30,7 @@ COPY VERSION ./
 # with them).
 COPY course ./course
 # The lab and the build-up page: their builders and their scripts.
-COPY lab/build_lab.py lab/build_flow.py lab/lab.js lab/serial.js lab/capture.js lab/flow.js ./lab/
+COPY lab/build_lab.py lab/build_flow.py lab/lab.js lab/serial.js lab/capture.js lab/board.js lab/flow.js ./lab/
 # The robot apps' trial records (datasets/trials/), which the front page
 # and Robot apps count. Only those pass the .dockerignore; datasets/
 # itself is always there (.gitkeep), so this holds before any record is.
