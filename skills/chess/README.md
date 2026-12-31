@@ -26,7 +26,7 @@ and on pictures the tests make, so no arm and no camera.
 | `side_camera.py` | A laptop camera beside the board (`make side-place`, `side-check`, `side-look`) |
 | `wrist_fingers.py` | Where the wrist camera sits against the gripper's fingers (`make chess-fingers`) |
 | `relearn.py` | The trials' close looks at the board, judged again from their saved pictures by the finder as it is now (`make chess-relearn`) |
-| `app/` | The chess app: `server.py` (`make chess-app`; `FAKE=1` without an arm), the game and the page. `static/tokens.css` and `static/shell.css` are the course site's look, copied: change them there |
+| `app/` | The chess app: `server.py` (`make chess-app`; without an arm: `FAKE=1`, or `LAB=1` for the one drawn in the lab), the game and the page. `static/tokens.css` and `static/shell.css` are the course site's look, copied: change them there |
 | `test_*.py` | The suites `make chess-skill-test` runs |
 
 Every move the arm makes is recorded in `datasets/trials/`
@@ -38,7 +38,8 @@ try, not as a move done.
 The app's Stop is Ctrl-C to the run: the arm holds where it is, and is let
 go only when you say you hold it. Kept holding, it can go on from there: Try
 again takes it straight up over the pieces, looks at the board again and goes
-on with the first piece that is not where it goes yet. When a run has not
+on with the first piece that is not where it goes yet. (The arm in the lab goes
+back instead: see below.) When a run has not
 stopped after 3 seconds the page says so, and what to do: switch the arm's
 power off, or answer the question the run still waits at.
 
@@ -65,8 +66,9 @@ While the arm waits for your go, the lab plays the move it has planned: the
 drawn arm picks each piece up, carries it and puts it down. **See the move in
 the lab first**, beside the go button, opens it; it plays by itself, twice as
 fast as the arm, and the slider goes to any moment of it. The go stays on the
-chess page, beside Stop: nothing in the lab moves the real arm. With **Plan
-only** on (Game settings) the lab plays a move that is not to be made.
+chess page, beside Stop: nothing in the lab moves the real arm, and the app
+refuses a go from there. With **Plan only** on (Game settings) the lab plays a
+move that is not to be made.
 
 It is the mover's own plan, not one made for the lab: before it asks anything,
 `chess_mover.hand_out` writes it to `datasets/chess/plan.json`, every leg with
@@ -81,6 +83,31 @@ its joint angles and its time. What only the way there tells is not in it:
 The real arm ends a few mm lower than it is told, so the plans aim 6 mm higher
 (`ARM_LOW`). The drawn arm goes where it is told: its jaws close 6 mm further up
 the piece than the real ones are meant to.
+
+### A game in the lab, with no arm
+
+With **Lab (drawn arm)** chosen (see below), the arm drawn in the lab plays: you
+click your move on the chess page, the same mover plans the arm's answer, and
+the drawn arm makes it in the lab. That takes no arm, no board and no camera,
+only the lab built in this folder (`make site`, as above). Keep the two pages
+in windows side by side.
+
+- Nothing to set up. Its board is measured and mapped already: a real one's
+  records of 2026-12-21, which `fake_mover.lab_world` puts in its folder. The
+  arm reaches 56 of its 64 squares, all but a1, a2, a4 and h1 to h5. **Make it
+  without the arm** is for a move there, and for one the mover finds no safe way
+  to make: it refuses here what it would refuse the real arm.
+- One question. No one stands at the arm, so the mover's others (is that spot
+  clear, hold the arm) are answered for you, and its output says so. The go is
+  yours, on the chess page or in the lab, beside the move it is for.
+- In step. The drawn arm plays the plan by the clock from the go on, as fast as
+  the real arm or 2 or 4 times that, and the pretend arm the mover drives keeps
+  to the same clock (`fake_mover.LabRig`). So the move is over on both pages
+  when the drawn arm has made it.
+- A move is made whole or not at all. Stopped, from either page, or not
+  finished, it leaves the arm and the pieces back where they were.
+- No look at the board, and no grip put right by a few mm: the board and the
+  pieces are where the plan has them.
 
 ## Where the jaws come down
 
@@ -114,18 +141,21 @@ its square's middle, the arm stops and says so. Another piece, or a king not
 seen surely, is tried once more where it was, moved by what the camera saw of
 the board down there.
 
-## The pretend arm or the real one
+## Which arm: pretend, in the lab, or real
 
 The strip under the app's header says which arm the page is connected to, on
-every view, and changes it: **Test (pretend arm)** or **Real arm**. `make
-chess-app` starts on the real one, `make chess-app FAKE=1` on the pretend one.
-Each has its own board, game and records (`datasets/` and
-`datasets/chess-app-demo/`; the strip's tooltip names the folder), so setting
-up one does not set up the other.
+every view, and changes it. Each has its own board, game and records, in the
+folder the strip's tooltip names, so setting up one does not set up another.
 
-The arm does not change while a run is going. A page left open on the pretend
-arm cannot press a button once another window has changed to the real one, all
-but Stop. One chess app on the computer has the real arm at a time.
+| In the strip | Started with | What moves | Its folder |
+|---|---|---|---|
+| **Test (pretend arm)** | `make chess-app FAKE=1` | nothing: a pretend arm and camera, for trying the app out, its setup and all its questions | `datasets/chess-app-demo/` |
+| **Lab (drawn arm)** | `make chess-app LAB=1` | the arm drawn in the 3D lab: a game without an arm | `datasets/chess-app-lab/` |
+| **Real arm** | `make chess-app` | the SO-101 | `datasets/` |
+
+The arm does not change while a run is going. A page left open on one arm
+cannot press a button once another window has changed to another, all but Stop.
+One chess app on the computer has the real arm at a time.
 
 ## Correcting the arm by hand
 
@@ -196,7 +226,8 @@ the wood for the board's corners, and had e7 4 to 7 mm off in four looks of five
 ## Interface
 
 Nothing here is imported by another component. What it offers is the make
-targets above, and `/api/lab/board` of the app, which the lab's `board.js`
-draws and plays. It uses the arm (`so101_bus`, `pick_place`, `keep_clear`,
+targets above, and two paths of the app for the lab's `board.js`:
+`/api/lab/board`, which it draws and plays, and `/api/lab/go`, the go for the
+arm in the lab. It uses the arm (`so101_bus`, `pick_place`, `keep_clear`,
 `servo_ids`, `fake_arm`), vision (`camera_host`, `wrist_camera`) and the
 ROS stack (`threevn_perception`'s camera model).

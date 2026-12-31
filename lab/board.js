@@ -13,9 +13,13 @@
 // Before the arm makes a move, the app gives the plan with the board, as the
 // mover handed it out (chess_mover.hand_out); it is played here, with the
 // drawn arm and pieces. The real arm's go stays on the chess page.
+//
+// With the app set to its Lab (server.py, LabApp) no other arm is behind the
+// drawn one: it makes the game's moves itself, in step with the mover's
+// pretend arm, and there is a go and a Stop here too.
 
 const FROM = '/api/lab/board';
-const EVERY_MS = 2000;
+const EVERY_MS = 2000, LAB_MS = 500;      // the lab's own arm is asked for more often: to set off with the go
 const NAMES = { p: 'pawn', r: 'rook', n: 'knight', b: 'bishop', q: 'queen', k: 'king' };
 const LIGHT = 0xe9d3a6, DARK = 0x7a4a2b, WOOD = 0x4a2c1a, INLAY = 0xd9bd8a;
 const hex = (c) => `#${c.toString(16).padStart(6, '0')}`;
@@ -134,29 +138,47 @@ export function pieceAt(plan, k, { n, f }) {
   return { is: 'held', gap: n > grip ? 0 : plan.steps[k].gap * Math.min(1, 2 * (1 - f)) };
 }
 
+/**
+ * Where the drawn arm is to be, in seconds into the plan, to go in step with an arm that is `due` there by
+ * now: from `at` on, `passed` seconds of the plan since. Late, it goes half as fast again until it is level;
+ * far behind (its page was out of sight, or opened half way), it is put there.
+ */
+export const inStep = (at, due, passed) => (Math.abs(due - at) > 4 ? due
+  : Math.max(at, Math.min(due, at + 1.5 * passed)));
+
 // The part of the panel that plays a plan. `drive(q, take)` puts the drawn arm at joint angles; false:
 // something else moves it, and it was not asked to `take` it. `pieces` are the drawn ones, in the board's
-// frame `group`.
+// frame `group`. `press(path, body)` is a button of the lab's own arm.
 const PLAYER = '<div data-plan hidden><p data-plan-says role="status"></p>' +
   '<div class="poses"><button class="chip" data-plan-play>Play</button>' +
-  '<span class="poses" role="group" aria-label="How fast">' +
+  '<span class="poses" role="group" aria-label="How fast" data-plan-pace>' +
   [1, 2, 4].map((times) => `<button class="chip" data-plan-speed="${times}">${times}×</button>`).join('') +
-  '</span><span data-plan-leg></span></div>' +
+  '</span><button class="chip" data-plan-stop hidden>Stop</button><span data-plan-leg></span></div>' +
   '<input type="range" min="0" step="any" aria-label="Where in the move" data-plan-at></div>';
 
-function plannedMove({ THREE, tool, group, pieces, panel, changed, drive }) {
+function plannedMove({ THREE, tool, group, pieces, panel, changed, drive, press }) {
   const part = panel.querySelector('[data-plan]');
   const find = (name) => panel.querySelector(`[data-plan-${name}]`);
-  const says = find('says'), button = find('play'), where = find('at'), leg = find('leg');
-  const speeds = [...panel.querySelectorAll('[data-plan-speed]')];
+  const says = find('says'), button = find('play'), halt = find('stop'), where = find('at'), leg = find('leg');
+  const pace = find('pace'), speeds = [...panel.querySelectorAll('[data-plan-speed]')];
   let plan = null, total = 0, at = 0, times = 2, playing = false, last = 0, next = 0;
+  // The lab's own arm: the plan is no preview but the move itself, which goes with the go, by the clock.
+  let own = false;
+  const going = () => own && plan.state === 'going';
+  const due = () => (Date.now() / 1000 - plan.went) * plan.times;
   const toBoard = new THREE.Matrix4();
   const point = new THREE.Vector3();
 
   function paint() {
-    button.textContent = playing ? 'Pause' : at >= total ? 'Play again' : 'Play';
+    button.textContent = own ? (going() ? 'Making it…' : 'Make the move')
+      : playing ? 'Pause' : at >= total ? 'Play again' : 'Play';
+    button.classList.toggle('go', own);
+    button.disabled = going();
+    halt.hidden = !going();
+    pace.hidden = going();
+    where.hidden = own;
     for (const b of speeds) b.setAttribute('aria-pressed', String(Number(b.dataset.planSpeed) === times));
-    const now = plan.legs[planAt(plan, at).n].say;
+    const now = own && !going() ? '' : plan.legs[planAt(plan, at).n].say;
     if (leg.textContent !== now) leg.textContent = now;
     where.value = at;
     where.setAttribute('aria-valuetext', now);
@@ -189,9 +211,10 @@ function plannedMove({ THREE, tool, group, pieces, panel, changed, drive }) {
     return true;
   }
 
-  // Something else moved the arm (a key, a slider, a pose): it goes first, and the move starts over.
+  // Something else moved the arm (a key, a slider, a pose): it goes first, and the move starts over. Not
+  // the lab's own: the move is the game's, and takes the arm back.
   function taken() {
-    if (!plan || (!playing && at === 0)) return;
+    if (!plan || own || (!playing && at === 0)) return;
     playing = false;
     at = 0;
     put(planAt(plan, 0));
@@ -201,11 +224,12 @@ function plannedMove({ THREE, tool, group, pieces, panel, changed, drive }) {
 
   function tick(now) {
     if (!playing) return;
+    const passed = Math.max(0, now - last) / 1000;
     // Out of sight the page draws nothing, and the move waits.
-    at = Math.min(total, at + Math.min(0.1, Math.max(0, now - last) / 1000) * times);
+    at = Math.min(total, own ? inStep(at, due(), passed * times) : at + Math.min(0.1, passed) * times);
     last = now;
     if (at >= total) playing = false;
-    if (!show()) taken();
+    if (!show(own)) taken();
     else if (playing) next = requestAnimationFrame(tick);
   }
   function play() {
@@ -216,23 +240,35 @@ function plannedMove({ THREE, tool, group, pieces, panel, changed, drive }) {
     cancelAnimationFrame(next);      // one waits already after a quick pause, or when another move comes
     next = requestAnimationFrame(tick);
   }
-  button.addEventListener('click', () => {
-    if (playing) { playing = false; paint(); } else play();
+  button.addEventListener('click', async () => {
+    if (own) {
+      button.disabled = true;                          // one go
+      await press('/api/lab/go', { at: plan.at });
+      if (plan) paint();
+    } else if (playing) { playing = false; paint(); } else play();
   });
-  for (const b of speeds) b.addEventListener('click', () => { times = Number(b.dataset.planSpeed); paint(); });
+  halt.addEventListener('click', async () => {
+    halt.disabled = true;
+    await press('/api/stop');
+    halt.disabled = false;
+  });
+  for (const b of speeds) {
+    b.addEventListener('click', () => {
+      const n = Number(b.dataset.planSpeed);
+      if (own) press('/api/settings', { times: n }); else { times = n; paint(); }
+    });
+  }
   where.addEventListener('input', () => {
     playing = false;
     at = Number(where.value);
     show(true);
   });
 
-  // Back to the chess page, in the tab it is in (its window.name, app.js).
-  const chessPage = document.createElement('a');
-  Object.assign(chessPage, { href: '/#play', target: 'chess-app', textContent: 'chess page' });
   const STATE = {
-    asked: (arm) => [`${arm} waits for your go on the `, chessPage, '.'],
+    asked: (arm) => (own ? [`${arm} waits for your go. It takes ${Math.round(total / times)} s.`]
+      : [`${arm} waits for your go on the `, chessPage(), '.']),
     going: (arm) => [`${arm} is making it now.`],
-    only: () => ['Planned only, as set on the ', chessPage, '.'],
+    only: () => ['Planned only, as set on the ', chessPage(), '.'],
   };
   // Over, called off, or nobody there to say so: each piece back where it stood.
   function gone() {
@@ -242,19 +278,26 @@ function plannedMove({ THREE, tool, group, pieces, panel, changed, drive }) {
     part.hidden = true;
   }
 
-  // The app's plan, or none; the pieces were just drawn afresh.
-  function given(is, mode) {
+  // The app's plan, or none; the pieces were just drawn afresh. `fast`: so many times the lab's own arm is to go.
+  function given(is, mode, fast) {
     if (!is) { gone(); return; }
     const before = plan, played = at >= total;
     plan = is;
+    own = mode === 'lab';
+    if (own) times = plan.times || fast;
+    total = planSeconds(plan);
+    where.max = total;
     part.hidden = false;
     const moves = plan.steps.map((step) =>
       `${NAMES[step.piece.toLowerCase()]} ${step.from} ${step.to ? `to ${step.to}` : 'off the board'}`);
     const arm = mode === 'fake' ? 'The pretend arm' : 'The arm';
     says.replaceChildren(`${cap(moves.join(', then '))}. `, ...STATE[plan.state](arm),
       plan.after_look ? ' Planned again where its look found the board.' : '');
-    total = planSeconds(plan);
-    where.max = total;
+    if (own) {
+      if (!before || before.at !== plan.at || !going()) { playing = false; at = 0; }
+      if (going() && at < total) play(); else show(true);
+      return;
+    }
     if (before && (before.at === plan.at || (plan.after_look && before.move === plan.move))) {
       at = played ? total : Math.min(at, total);    // the same move: on from where it was
       if (playing || at > 0) show(); else paint();
@@ -269,13 +312,19 @@ function plannedMove({ THREE, tool, group, pieces, panel, changed, drive }) {
   return { given, gone, taken };
 }
 
+// Back to the chess page, in the tab it is in (its window.name, app.js).
+function chessPage() {
+  return Object.assign(document.createElement('a'), { href: '/#play', target: 'chess-app', textContent: 'chess page' });
+}
+
 /**
  * Draw the board in `base` (the arm's base link, a THREE.Group) and keep it
  * as the chess app says; play the arm's planned move with `tool`, its tool
  * frame. `column` takes the panel, `close()` puts it away; `changed()` asks
  * for a new frame, `seen(points)` for a view that takes them in; `pose(q)`
  * sends the drawn arm to joint angles, `drive(q, take)` puts it there
- * (plannedMove). The real arm is never moved from here: this only reads.
+ * (plannedMove). The real arm is never moved from here: this only reads,
+ * and its buttons are for the arm drawn here (press).
  * Returns `taken()`, to be called when anything else moved the drawn arm.
  */
 export function realBoard({ THREE, base, tool, column, close, changed, seen, pose, drive }) {
@@ -294,6 +343,7 @@ export function realBoard({ THREE, base, tool, column, close, changed, seen, pos
     '</details></div></div>';
   column.prepend(panel);
   panel.querySelector('[data-board-close]').addEventListener('click', close);
+  const heading = panel.querySelector('#h-board');
   const says = panel.querySelector('[data-board-says]');
   const notes = panel.querySelector('[data-board-notes]');
   const look = panel.querySelector('[data-board-look]');
@@ -307,10 +357,10 @@ export function realBoard({ THREE, base, tool, column, close, changed, seen, pos
     white: new THREE.MeshStandardMaterial({ color: 0xe8cf9c, roughness: 0.5 }),
     black: new THREE.MeshStandardMaterial({ color: 0x2b1d16, roughness: 0.5 }),
   };
-  let block = null, blockIs = '', shown = '', lookQ = null, drawn = false;
+  let block = null, blockIs = '', shown = '', lookQ = null, drawn = false, lab = false;
   const pieces = new THREE.Group();
   group.add(pieces);
-  const planned = plannedMove({ THREE, tool, group, pieces, panel, changed, drive });
+  const planned = plannedMove({ THREE, tool, group, pieces, panel, changed, drive, press });
   const vec = (a) => new THREE.Vector3(...a);
 
   function draw(is) {
@@ -356,12 +406,20 @@ export function realBoard({ THREE, base, tool, column, close, changed, seen, pos
       pieces.add(mesh);
     }
     lookQ = Object.keys(is.look_q || {}).length ? is.look_q : null;
-    look.hidden = !lookQ || !!is.plan;
+    look.hidden = !lookQ || !!is.plan || lab;
     notes.hidden = false;
     drawn = true;
   }
 
   function words(is) {
+    if (lab) {
+      return is.plan ? '' : {
+        you: ['Your move, on the ', chessPage(), '.'],
+        works: ['The arm is working out its move.'],
+        arm: ['The arm\'s move waits for you on the ', chessPage(), '.'],
+        over: [`${is.over} The next game starts on the `, chessPage(), '.'],
+      }[is.turn];
+    }
     const at = (is.seen.at || '').replace('T', ' ');
     const n = is.pieces.filter((p) => p.square).length, taken = is.pieces.length - n;
     return `${is.mode === 'fake' ? 'The pretend arm\'s board. ' : ''}` +
@@ -372,35 +430,65 @@ export function realBoard({ THREE, base, tool, column, close, changed, seen, pos
       `${is.held ? ' A stopped move left a piece in the real jaw; it is drawn where the game last had it.' : ''}`;
   }
 
-  async function ask() {
+  let asking = null, timer = 0;
+  function ask() {
+    clearTimeout(timer);
+    asking ??= asked().then(() => {
+      asking = null;
+      timer = setTimeout(ask, lab ? LAB_MS : EVERY_MS);
+    });
+    return asking;
+  }
+
+  async function asked() {
     try {
       const res = await fetch(FROM, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
       if (text !== shown) {
         const is = JSON.parse(text);
+        lab = is.mode === 'lab';
+        heading.textContent = lab ? 'The board' : 'The real board';
         group.visible = !is.problem;
         if (is.problem) {
           says.textContent = is.problem;
           notes.hidden = look.hidden = true;
         } else {
           draw(is);
-          says.textContent = words(is);
+          says.replaceChildren(...[words(is)].flat());
         }
-        planned.given(is.plan || null, is.mode);
+        planned.given(is.plan || null, is.mode, is.times);
+        if (is.arm_q && !is.plan) drive(is.arm_q, true);        // where its last move left it
         shown = text;
         changed();
       }
     } catch (e) {
       // Kept as it was last, and said so: a board gone from the picture would look taken off the table.
       shown = '';
+      lab = false;
       planned.gone();
       changed();
       says.textContent = drawn ? 'The chess app does not answer: this is the board as it last said.'
         : 'The chess app does not answer. Start it with "make chess-app" and open its Lab link.';
       console.warn('the real board:', e);
     }
-    setTimeout(ask, EVERY_MS);
+  }
+
+  // A button of the lab's own arm. The app takes it only while that is the arm it is set to.
+  async function press(path, body = {}) {
+    let problem = '';
+    try {
+      const res = await fetch(path, {
+        method: 'POST', body: JSON.stringify(body),
+        headers: { 'Content-Type': 'application/json', 'X-Chess-App': '1', 'X-Chess-Arm': 'lab' },
+      });
+      if (!res.ok) problem = (await res.json()).error;
+    } catch (e) {
+      problem = 'The chess app did not answer.';
+    }
+    await asking;                     // that answer may be from before
+    await ask();
+    if (problem) says.textContent = problem;
   }
 
   look.addEventListener('click', () => { if (lookQ) pose(lookQ); });

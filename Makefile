@@ -713,8 +713,10 @@ chess-test: camera-host
 # Terminal.app, for the camera permission, and opens the page.
 #   make chess-app                 http://127.0.0.1:8754/ (CHESS_APP_PORT=...)
 #   make chess-app FAKE=1          the same page, started on the fakes: no arm, no camera
-#                                  (either way the page shows which arm it has, and changes it)
 #                                  (a pretend datasets/ in datasets/chess-app-demo)
+#   make chess-app LAB=1           the same page, the arm drawn in the 3D lab making the moves: no arm either
+#                                  (after make site; its games in datasets/chess-app-lab)
+#                                  (each way the page shows which arm it has, and changes it)
 #   make chess-app-test            offline tests (QUICK=1 leaves out the runs on the fakes)
 # The arm's moves come from Stockfish if it is installed (brew install
 # stockfish), else from random legal moves.
@@ -724,7 +726,7 @@ chess-app: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-chess-app.command; \
 	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/app/server.py --port %s %s %s\necho; echo Press Enter to close.; read _\n' \
-	    "$(CURDIR)" "$(HOST_PY)" "$(CHESS_APP_PORT)" "$(if $(FAKE),--fake datasets/chess-app-demo)" "$(ARGS)" > $$f; \
+	    "$(CURDIR)" "$(HOST_PY)" "$(CHESS_APP_PORT)" "$(if $(LAB),--lab datasets/chess-app-lab,$(if $(FAKE),--fake datasets/chess-app-demo))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
 
 chess-app-test: camera-host

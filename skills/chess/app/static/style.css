@@ -36,6 +36,7 @@ a { color: var(--3vn-link); }
 .banner { background: var(--3vn-warning-bg); color: var(--3vn-warning); font-size: 13.5px; font-weight: 600;
   padding: 7px max(20px, 50vw - 670px); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
 .banner[hidden] { display: none; }
+.banner[data-mode="lab"] { background: var(--3vn-success-bg); color: var(--3vn-success); }
 .banner[data-mode="real"] { background: var(--3vn-accent); color: var(--3vn-accent-text); }
 #connection-words { flex: 1 1 320px; }
 .which-arm { display: inline-flex; gap: 6px; }
