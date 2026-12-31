@@ -1806,6 +1806,8 @@ class Page(unittest.TestCase):
             there = true; under[host] += 1;
             reached.push({ host, path: url.pathname, body: how.body || '', headers: Object.keys(how.headers || {}),
               answers: (data) => { ends(); ok({ ok: true, json: async () => data }); },
+              begins: () => ok({ ok: true, json: () => new Promise((_, cut) => {         // its body never ends
+                how.signal.addEventListener('abort', () => cut(how.signal.reason)); }) }),
               refuses: (error) => { ends(); ok({ ok: false, json: async () => ({ error }) }); },
               breaks: () => { ends(); no(new TypeError('Failed to fetch')); } });
           };
@@ -1845,6 +1847,15 @@ class Page(unittest.TestCase):
             before.answers(ui.state); await settle();
             return [calledOff, got('/api/state').length, ui.state.busy];''', **self.running())
         self.assertEqual((off, asked, shown), (['/api/state'], 2, False))
+
+    def test_an_answer_called_off_half_way_is_not_taken_for_an_empty_one(self):
+        # An empty state would look like the other arm's, and the page would load itself again.
+        self.assertEqual(self.page('play', self.SLOW + '''
+            await pass(700);
+            got('/api/state')[0].begins(); await settle();
+            act('/api/game/undo', {}); await settle();
+            got('/api/game/undo')[0].answers({}); await settle();
+            return [calledOff, ui.state.mode, ui.closed, ui.error];''', **self.running()), [['/api/state'], 'fake', False, None])
 
     def test_a_stop_goes_round_whatever_else_takes_the_ways_to_the_app(self):
         # The lab loading in another tab takes them too, a hundred files of it: the browser counts them all together.
