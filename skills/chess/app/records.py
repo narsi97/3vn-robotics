@@ -14,6 +14,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from setup_flow import plain_outcome, read_yaml, when  # noqa: E402
 
+#: How landings.py names a picture to click in, and the same with the click.
+ASKED, MARKED = '-click.png', '-marked.png'
+
 
 def finite(value):
     return value if isinstance(value, (int, float)) and math.isfinite(value) else None
@@ -44,6 +47,14 @@ def step(s):
             'stage': None if s.get('placed') else s.get('stage')}
 
 
+def to_click(paths, s, landed):
+    """The picture the arm took of this piece where it put it, if it is here and nobody has clicked it yet."""
+    picture = (s.get('landing') or {}).get('picture')
+    if not paths.url(picture) or any(ld.get('picture') == picture.replace(ASKED, MARKED) for ld in landed):
+        return None
+    return picture
+
+
 def one(paths, path):
     r = read_yaml(path)
     if r is None:
@@ -67,7 +78,7 @@ def one(paths, path):
                   'jaw_open_deg': p.get('jaw_open_deg')} for p in plan],
         'replanned': 'plan_after_look' in r,
         'done_before': r.get('done_before') or [],
-        'steps': [step(s) for s in r.get('steps') or []],
+        'steps': [dict(step(s), to_click=to_click(paths, s, landed)) for s in r.get('steps') or []],
         'look': {'how': seen.get('how'), 'first': seen.get('first_look'), 'corners': seen.get('corners'),
                  'rms_mm': seen.get('rms_mm'), 'moved_mm': seen.get('moved_mm'),
                  'since_measured_mm': seen.get('since_measured_mm'),

@@ -90,6 +90,7 @@ DEFAULTS = {
     'step': True,               # the mover asks before each phase of a move
     'correct': False,           # down at each square it asks, and you may move the arm a few mm
     'look': True,               # it looks for the board before each move
+    'measure': True,            # on its way back from each piece it put down, a picture to click where it landed
     'wait': 'board',            # between moves the arm waits over the board | upright, clear of it
     'plan_only': False,         # plan and check the arm's moves, move nothing
     'times': 2,                 # the lab's arm moves so many times as fast as the real one
@@ -101,6 +102,11 @@ DEFAULTS = {
 WAITS_OVER = 'The arm waits over the board, holding itself'
 WAITS_UPRIGHT = 'The arm holds itself at the upright rest'
 INSTEAD = re.compile(r'^\s*INSTEAD of (\w+): (\w+)$')
+
+#: A picture it took of a piece it put down, for you to click its middle in (chess_mover.Landings, landings.py); so
+#: many of a game wait on the play page, the newest: the others are under Records.
+PICTURE = re.compile(r'\s*the picture to measure where the \w+ landed on [a-h][1-8]: (.+-click\.png)$')
+PICTURES_KEPT = 8
 
 #: Where a captured piece goes, as the page and the trials say it.
 OFF = 'off the board'
@@ -147,6 +153,9 @@ class App:
         self.camera_check = saved.get('camera_check')
         self.last = saved.get('last')              # the last run's outcome, as the page says it
         self.pending = saved.get('pending')        # the arm's next move, chosen
+        self.landings = saved.get('landings') or []    # pictures of pieces it put down, not clicked yet, newest first
+        self.taken = set(self.landings)            # every picture ever in there
+        self.asks = {}                             # what the page needs to ask for the click in each
         self.held = saved.get('held')              # a piece a stopped move left in the arm's jaw
         if 'held' not in saved:                    # a state saved before the app kept it
             self.held = self._held_from_trials()
@@ -210,14 +219,14 @@ class App:
         with self.lock:
             data = {'settings': self.settings, 'arm': self.arm, 'camera_check': self.camera_check,
                     'last': self.last, 'pending': self.pending, 'held': self.held,
-                    'game': self.game.as_record()}
+                    'landings': self.landings, 'game': self.game.as_record()}
             tmp = self.state_path.with_suffix('.tmp')
             tmp.write_text(json.dumps(data, indent=1))
             tmp.replace(self.state_path)
 
     def set_settings(self, changes):
         allowed = {'camera', 'white_sits', 'shots', 'arm_side', 'opponent', 'level', 'kinds', 'step',
-                   'correct', 'look', 'wait', 'plan_only', 'times'}
+                   'correct', 'look', 'measure', 'wait', 'plan_only', 'times'}
         bad = set(changes) - allowed
         if bad:
             raise ValueError(f'unknown settings: {", ".join(sorted(bad))}')
@@ -504,6 +513,7 @@ class App:
             self.game = self.new_game_obj()
             self.pending = None
             self.last = None
+            self.landings = []                     # of the game before: in Records
             self.choose_arm_move()
             self.save()
         return self.game_state()
@@ -733,7 +743,7 @@ class App:
         s = self.settings
         return [*self._camera_arg(), '--wait', s['wait'], *([] if s['step'] else ['--no-step']),
                 *(['--correct'] if s['correct'] else []), *([] if s['look'] else ['--no-look']),
-                *(['--plan-only'] if s['plan_only'] else [])]
+                *([] if s['measure'] else ['--no-measure']), *(['--plan-only'] if s['plan_only'] else [])]
 
     def _follow_instead(self, job):
         """The mover found no way to make the move chosen and makes another: the page's move is that one."""
@@ -757,6 +767,7 @@ class App:
                     trial = (path, record)
                     break
         self._follow_instead(job)
+        self._take_pictures(job)
         if trial:
             move = trial[1]['move']                 # one of the others, if it could not make that one
         with self.lock:
@@ -887,6 +898,62 @@ class App:
                 str(self.paths.pieces), '--wait', self.settings['wait'], *self._camera_arg()]
         return self.start('look', args, f'Measuring the landing on {square}', meta={'square': square})
 
+    # -- where the pieces landed: you click them in the pictures the moves took, when you like
+    def _take_pictures(self, job):
+        """The pictures a move has taken by now go to the page, also while it still runs."""
+        new = [m.group(1) for m in map(PICTURE.match, job.output()) if m and m.group(1) not in self.taken]
+        if new:
+            with self.lock:
+                for picture in new:
+                    if picture not in self.taken:          # two pages may ask at once
+                        self.taken.add(picture)
+                        self.landings = [picture, *self.landings][:PICTURES_KEPT]
+                self.save()
+
+    def _landing_file(self, picture):
+        path = (self.paths.root / str(picture)).resolve()
+        if not path.is_relative_to(self.paths.out):        # (landings.read looks at the rest)
+            raise ValueError('that is no picture of a landing')
+        return path
+
+    def landing(self, picture):
+        """A picture of a piece the arm put down, as the page asks for the click in it (landings.ask)."""
+        import landings  # noqa: PLC0415
+        asked = landings.read(self._landing_file(picture))
+        return {'picture': picture, 'url': self.paths.url(picture), 'offer': asked.get('offer'),
+                **{k: asked[k] for k in ('piece', 'square', 'where', 'rings', 'move')}}
+
+    def landings_to_click(self):
+        for picture in self.landings:
+            if picture not in self.asks:
+                try:
+                    self.asks[picture] = self.landing(picture)
+                except ValueError:                         # its folder was cleared away
+                    self.asks[picture] = None
+        return [self.asks[picture] for picture in self.landings if self.asks[picture]]
+
+    def click_landing(self, body):
+        """
+        Your answer to such a picture: the piece's middle in it, or that you skip it. Taken while the arm moves
+        too. On another square than the move's ('on' in what it gives back) it is not kept, unless you say that
+        it is the piece ('anyway').
+        """
+        import landings  # noqa: PLC0415
+        picture, click = str(body.get('picture')), body.get('click')
+        if body.get('skip') is not True and not (isinstance(click, list) and len(click) == 2 and all(
+                isinstance(c, (int, float)) for c in click)):
+            raise ValueError('click the piece in the picture first')
+        try:
+            landed = landings.answer(self._landing_file(picture), self.paths.trials,
+                                     None if body.get('skip') is True else click, body.get('anyway') is True)
+        except OSError as exc:
+            raise RuntimeError(f'Your click could not be saved: {exc.strerror or exc}.') from exc
+        if not (landed and 'on' in landed):
+            with self.lock:
+                self.landings = [p for p in self.landings if p != picture]
+                self.save()
+        return {'landed': landed}
+
     # -- what the page shows
     def arm_last(self):
         """The arm's last move in this game, with what its record says: the look, the landing."""
@@ -969,6 +1036,7 @@ class App:
         job = self.runner.job
         if job and job.name == 'move' and self.runner.busy():
             self._follow_instead(job)
+            self._take_pictures(job)
         ports = self.ports()
         return {
             'mode': self.mode,
@@ -981,6 +1049,7 @@ class App:
             'busy': self.runner.busy(),
             'auto': self.auto.on,
             'last': self.last,
+            'landings': self.landings_to_click(),
             'settings': self.settings,
             'game': self.game_state(),
         }
@@ -1290,6 +1359,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, app.setup_state())
             if path == '/api/records':
                 return self._send(200, records.listing(app.paths))
+            if path == '/api/landing':
+                try:
+                    return self._send(200, app.landing(urllib.parse.parse_qs(url.query).get('picture', [''])[0]))
+                except ValueError as exc:
+                    return self._send(404, {'error': str(exc)})
             if path == '/api/camera/frame':
                 frame = app.preview.frame()
                 if frame is None:
@@ -1380,6 +1454,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             '/api/game/held/clear': app.held_clear,
             '/api/game/arm/step': lambda: app.mark_step(str(body.get('square', '')), bool(body.get('done'))),
             '/api/game/landing': lambda: (app.measure_landing(body.get('square')), app.state())[1],
+            '/api/landing': lambda: app.click_landing(body),
             '/api/lab/go': lambda: app.lab_go(body.get('at')),
         }
         route = routes.get(url.path)

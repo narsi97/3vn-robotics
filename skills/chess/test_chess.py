@@ -48,6 +48,7 @@ import board_find as bf  # noqa: E402
 import chess_board as cb  # noqa: E402
 import chess_mover as cm  # noqa: E402
 import fake_arm as fa  # noqa: E402
+import landings as ld  # noqa: E402
 import pick_place as pp  # noqa: E402
 import servo_ids as si  # noqa: E402
 import so101_bus as sb  # noqa: E402
@@ -418,7 +419,7 @@ class Picture(unittest.TestCase):
         px, _ = cv2.projectPoints((into[:3, :3] @ top + into[:3, 3]).reshape(1, 3), np.zeros(3),
                                   np.zeros(3), K, D)
         u, v = px.reshape(2)
-        at = cm.pixel_on_plane(u, v, K, D, camera, board.centre_of('e4', 0.026), board.up)
+        at = ld.pixel_on_plane(u, v, K, D, camera, board.centre_of('e4', 0.026), board.up)
         a, b = board.offset_mm('e4', at)
         self.assertAlmostEqual(a, 4.0, places=3)
         self.assertAlmostEqual(b, 1.5, places=3)
@@ -2600,12 +2601,12 @@ class LookClickSquare(unittest.TestCase):
 
     def test_a_click_two_squares_off_is_on_that_square_and_one_near_the_centre_is_not(self):
         board = cm.board_at(BOARD_AT)
-        self.assertEqual(cm.square_off_to(board, 'b5', 1.2, 54.1), 'b7')
-        self.assertIsNone(cm.square_off_to(board, 'b5', 3.0, -0.6))
-        self.assertIsNone(cm.square_off_to(board, 'b5', 12.0, 0.0))     # on the line's near side
-        self.assertEqual(cm.square_off_to(board, 'b5', 14.0, 0.0), 'c5')
-        self.assertEqual(cm.square_off_to(board, 'b5', 0.0, -26.0), 'b4')
-        self.assertEqual(cm.square_off_to(board, 'a1', -26.0, 0.0), 'off the board')
+        self.assertEqual(ld.square_off_to(board, 'b5', 1.2, 54.1), 'b7')
+        self.assertIsNone(ld.square_off_to(board, 'b5', 3.0, -0.6))
+        self.assertIsNone(ld.square_off_to(board, 'b5', 12.0, 0.0))     # on the line's near side
+        self.assertEqual(ld.square_off_to(board, 'b5', 14.0, 0.0), 'c5')
+        self.assertEqual(ld.square_off_to(board, 'b5', 0.0, -26.0), 'b4')
+        self.assertEqual(ld.square_off_to(board, 'a1', -26.0, 0.0), 'off the board')
 
     def test_held_close_the_real_look_of_22_00_is_measured_against_the_corners_in_view(self):
         """Not all of the grid in view: the joints alone said 7.1 mm, the 23 corners in view 2 mm."""
@@ -2632,12 +2633,12 @@ class LookClickSquare(unittest.TestCase):
                                          by_hand=True, no_window=False)
             shown = []
 
-            class CloseUp(cm.CloseUp):
+            class CloseUp(ld.CloseUp):
                 def __init__(self, *a):
                     super().__init__(*a)
                     shown.append(self)
             with mock.patch.object(cm, 'capture_shots', return_value=shots), \
-                    mock.patch.object(cm, 'CloseUp', CloseUp), \
+                    mock.patch.object(ld, 'CloseUp', CloseUp), \
                     mock.patch.object(cm, 'click_point', lambda *_: tuple(shown[0].to((378, 268)))), \
                     mock.patch.object(cm, 'load_seen', return_value=None), \
                     mock.patch.object(cm, 'TRIALS', trials), \
@@ -2655,7 +2656,7 @@ class LookClickSquare(unittest.TestCase):
         image = np.zeros((480, 640, 3), np.uint8)
         for at in ((325, 215), (30, 460)):              # in the middle, and by a corner of the picture
             image[at[1], at[0]] = 255
-            shown = cm.CloseUp(image, (at[0] + 7.3, at[1] - 12.8))
+            shown = ld.CloseUp(image, (at[0] + 7.3, at[1] - 12.8))
             self.assertEqual(shown.image.shape, (600, 600, 3))
             v, u = np.nonzero(shown.image[:, :, 0] > 100)
             np.testing.assert_allclose(shown.to(at), (u.mean(), v.mean()), atol=0.01)
@@ -2709,7 +2710,9 @@ class OnTheBoard(unittest.TestCase):
     def move(self, move, fen, code=0, **switches):
         args = types.SimpleNamespace(pieces=str(self.pieces_path), board=str(self.board_path), fen=fen,
                                      move=move, port='/dev/cu.usbmodemTEST', camera=None, no_look=False,
-                                     **{'wait': self.WAIT, 'step': False, 'plan_only': False, **switches})
+                                     **{'wait': self.WAIT, 'step': False, 'plan_only': False,
+                                        'measure': False,        # a few seconds a move here: the tests of it ask for it
+                                        **switches})
         self.assertEqual(cm.cmd_move(args), code, '\n'.join(self.rig.said[-8:]))
         return yaml.safe_load(sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].read_text())
 
@@ -2738,11 +2741,11 @@ class LookFromAbove(OnTheBoard):
         self.error, self.shown = np.eye(4), []
         shown = self.shown
 
-        class CloseUp(cm.CloseUp):
+        class CloseUp(ld.CloseUp):
             def __init__(self, *a):
                 super().__init__(*a)
                 shown.append(self)
-        patcher = mock.patch.object(cm, 'CloseUp', CloseUp)
+        patcher = mock.patch.object(ld, 'CloseUp', CloseUp)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -2758,7 +2761,7 @@ class LookFromAbove(OnTheBoard):
 
     def click(self, prompt):
         """The middle of the first pawn's head where it really is in the picture the question names, by its colour too."""
-        path, wide = re.search(r' in (.+\.png), its top (\d+) px wide', prompt).groups()
+        path, wide = re.search(r' in (.+\.png), (\d+) px wide', prompt).groups()
         taken = yaml.safe_load((cm.ROOT / path).with_name('above-raw.yaml').read_text())
         u, v = self.head_at(taken['joints_rad'])
         image = cv2.imread(str(cm.ROOT / path)).astype(int)
@@ -2819,7 +2822,7 @@ class LookFromAbove(OnTheBoard):
         arm, eye, board = self.rig.arm, cm.WristCamera('0'), cm.planning(self.measured)
         look = cm.look_pose(self.measured, arm.positions())
         for square in ('a1', 'h1', 'a8', 'd8', 'h8', 'd4'):
-            q = cm.plan_above(arm, eye, board, pieces(), cb.parse_fen(self.FEN), square, look)
+            q = cm.plan_above(arm, eye, board, pieces(), cb.parse_fen(self.FEN), square, look)['q']
             camera, point = eye.camera_in_base(q), board.centre_of(square)
             self.assertLess(np.linalg.norm((camera[:3, 3] - point)[:2]) * 1000, 0.2, square)
             px, front = bf.to_pixels(np.vstack([point, bf.grid_points(self.measured)]), camera, eye.k, eye.d)
@@ -2920,6 +2923,189 @@ class LookFromAbove(OnTheBoard):
         self.assertEqual(name(), '000300', 'the newest that put one there')
         self.trial('000400', 'a7', 'a6', before='8/p7/8/8/8/8/4P3/8 b - - 0 1')
         self.assertEqual(name(), 'none', 'a later move had no pawn there: another game\'s, or put there by hand')
+
+
+class PictureOnTheWayBack(OnTheBoard):
+    """After every piece it puts on a square the arm takes a picture from straight above it; the click comes later."""
+    WAIT = 'board'
+    FEN = '8/8/8/8/8/8/4P3/8 w - - 0 1'
+
+    def move(self, move, fen, code=0, **switches):
+        return super().move(move, fen, code, **{'measure': True, **switches})
+
+    def off(self, x, y):
+        """The arm, x and y mm beside where its joints have it."""
+        self.error = np.eye(4)
+        self.error[:3, 3] = (x / 1000, y / 1000, 0.0)
+
+    def pictures(self, trial):
+        return [cm.ROOT / s['landing']['picture'] for s in trial['steps'] if 'picture' in s.get('landing', {})]
+
+    def waiting(self):
+        return [picture.resolve() for picture in ld.waiting(cm.OUT)]
+
+    def camera_at(self, picture):
+        """Where the camera really was at a picture (its pose, base frame), and its lens."""
+        q = yaml.safe_load(picture.with_name(picture.name.replace(ld.ASKED, '-raw.yaml')).read_text())['joints_rad']
+        eye = FakeCamera(self.rig, self.truth)
+        return error_now(self.error, q) @ eye.warm.link_pose(q) @ eye.cam, eye.k, eye.d
+
+    def click(self, picture, man):
+        """Where what is to be clicked of `man` (Pawns.men) really is in the picture."""
+        asked = ld.read(picture)
+        px, _ = bf.to_pixels([man['middle'] + (0.0, 0.0, asked['up_mm'] / 1000)], *self.camera_at(picture))
+        return ld.enlarged(px[0], asked['corner_px'])
+
+    def stands(self, man, square):
+        """(toward h, toward 8) mm: how far off `square`'s middle it really stands."""
+        return self.truth.offset_mm(square, man['middle'])
+
+    def test_the_picture_is_taken_in_the_same_run_and_the_click_worked_out_after_it_says_where_the_pawn_stands(self):
+        self.off(-7.0, 4.0)
+        self.pawns = Pawns(self, e2=(0.0, 0.0))
+        trial = self.move('e2e4', self.FEN)
+        self.assertEqual(trial['outcome'], 'done')
+        self.assertWaiting()
+        self.assertEqual([p.split()[1] for p in self.rig.asked], ['Type'], 'the go, and nothing more')
+        picture, = self.pictures(trial)
+        self.assertEqual(picture.name, '0-landed-e4-click.png')
+        # The camera was over the piece, not where the joints had it: it goes by what the arm saw there on its way.
+        aside = (self.camera_at(picture)[0][:3, 3] - self.middle_of('e4'))[:2] * 1000
+        self.assertLess(np.linalg.norm(aside), 3.0, '8 mm as planned')
+        self.assertNotIn('landed', trial)
+        # No arm and no camera now, only what is kept beside the picture.
+        man, = self.pawns.men
+        landed = ld.answer(picture, cm.TRIALS, self.click(picture, man))
+        for got, really in zip((landed['offset_mm']['files'], landed['offset_mm']['ranks']), self.stands(man, 'e4')):
+            self.assertAlmostEqual(got, really, delta=0.3)
+        kept = yaml.safe_load(sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].read_text())
+        self.assertEqual(kept.pop('landed'), [landed])
+        self.assertEqual(kept, trial, 'and nothing else of it is changed')
+        self.assertEqual(set(landed), {'square', 'piece_height_mm', 'camera_from', 'corners_rms_mm', 'picture',
+                                       'clicked_px', 'offset_mm', 'off_centre_mm'}, 'as chess-look writes it')
+        self.assertTrue((cm.ROOT / landed['picture']).exists())
+        np.testing.assert_allclose(cm.landed_offset(dict(kept, landed=[landed]), 'e4'), self.stands(man, 'e4'), atol=0.3)
+        # Another click in the same picture is the first one put right.
+        again = ld.answer(picture, cm.TRIALS, self.click(picture, man) + (20.0, 0.0))
+        kept = yaml.safe_load(sorted(cm.TRIALS.glob('chess-*.yaml'))[-1].read_text())
+        self.assertEqual(kept['landed'], [again])
+        self.assertNotEqual(again['offset_mm'], landed['offset_mm'])
+
+    def test_clicked_while_the_arm_still_moves_it_is_in_the_trial_once_that_is_written(self):
+        self.pawns = Pawns(self, e2=(0.0, 0.0))
+        answered, move = [], cm.ChessArm.move
+
+        def clicked_on_the_way(arm, target, *a, **kw):
+            if 'the wait over the board' in kw.get('label', ''):
+                picture, = cm.OUT.glob(f'look-move-*/*{ld.ASKED}')
+                answered.append(ld.answer(picture, cm.TRIALS, self.click(picture, self.pawns.men[0])))
+                self.assertFalse(list(cm.TRIALS.glob('chess-*.yaml')), 'the trial is written at the end')
+            return move(arm, target, *a, **kw)
+        with mock.patch.object(cm.ChessArm, 'move', clicked_on_the_way):
+            trial = self.move('e2e4', self.FEN)
+        self.assertEqual((trial['outcome'], trial['landed']), ('done', answered))
+        self.assertEqual(self.waiting(), [])
+
+    def test_castling_has_two(self):
+        # Where the arm can castle at all: with the board on the table and a little aside of it.
+        self.measured = self.truth = cm.board_at('230,-60,177')
+        self.board_path.write_text(yaml.safe_dump({
+            **yaml.safe_load(self.board_path.read_text()), 'board': self.measured.as_record()}))
+        trial = self.move('e8c8', 'r3k3/8/8/8/8/8/8/8 b q - 0 1')
+        pictures = self.pictures(trial)
+        self.assertEqual([p.name for p in pictures], ['0-landed-d8-click.png', '1-landed-c8-click.png'])
+        self.assertEqual([ld.read(p)['where'] for p in pictures], ['round top', 'top'])
+        self.assertEqual(self.waiting(), [p.resolve() for p in reversed(pictures)], 'the newest first')
+
+    def test_of_a_capture_only_the_piece_that_stays_on_the_board(self):
+        trial = self.move('e4d5', '8/8/8/3p4/4P3/8/8/8 w - - 0 1')
+        self.assertEqual(['landing' in s for s in trial['steps']], [False, True])
+        self.assertEqual([p.name for p in self.pictures(trial)], ['1-landed-d5-click.png'])
+        self.assertEqual(sum('camera straight above' in s and 'move over' in s for s in self.rig.said), 1)
+
+    def test_a_knight_is_clicked_by_its_foot_which_its_head_is_not_over(self):
+        self.pawns = Pawns(self, kind='knight', g1=(0.0, 0.0))
+        picture, = self.pictures(self.move('g1f3', '8/8/8/8/8/8/8/6N1 w - - 0 1'))
+        asked, man = ld.read(picture), self.pawns.men[0]
+        self.assertEqual((asked['where'], asked['up_mm'], len(asked['rings'])), ('round foot', 2.0, 1))
+        landed = ld.answer(picture, cm.TRIALS, self.click(picture, man))
+        for got, really in zip((landed['offset_mm']['files'], landed['offset_mm']['ranks']), self.stands(man, 'f3')):
+            self.assertAlmostEqual(got, really, delta=0.3)
+
+    def test_a_picture_that_fails_is_said_in_a_line_and_the_move_is_made_all_the_same(self):
+        near, read = cm.near_look, cm.WristCamera._read
+        for move, fen, why in (('e2e4', self.FEN, 'the wrist camera gave no picture'),
+                               ('d2d3', '8/8/8/8/8/8/3P4/8 w - - 0 1', 'no board in the picture')):
+            def dark(eye, move=move):
+                if move == 'e2e4':
+                    raise RuntimeError('the wrist camera gave no picture')
+                return read(eye) * 0
+
+            def there(arm, eye, board, square, folder, name, *a, **kw):
+                with mock.patch.object(cm.WristCamera, '_read', dark if 'landed' in name else read):
+                    return near(arm, eye, board, square, folder, name, *a, **kw)
+            with mock.patch.object(cm, 'near_look', there):
+                trial = self.move(move, fen)
+            self.assertEqual(trial['outcome'], 'done')
+            self.assertWaiting()
+            self.assertIn(why, trial['steps'][0]['landing']['not_taken'])
+            self.assertEqual(sum(f'no picture of where the pawn landed on {move[2:]}: ' in s for s in self.rig.said), 1)
+        self.assertEqual(self.waiting(), [])
+        self.assertTrue(any('make chess-look SQUARE=e4' in s for s in self.rig.said), 'how to measure it then')
+
+    def test_with_no_clear_way_there_it_says_so_before_the_go_and_goes_back_as_it_always_did(self):
+        said_at_go = []
+        self.rig.answers = [('Type go', lambda _prompt: said_at_go.extend(self.rig.said) or 'go')]
+        with mock.patch.object(cm, 'ABOVE_ROOM', 0.5):
+            trial = self.move('e2e4', self.FEN)
+        self.assertTrue(any(re.search(r'no picture of where the pawn lands on e4: .* mm from the pawn on e4', s)
+                            for s in said_at_go), said_at_go[-5:])
+        self.assertIn('mm from the pawn on e4', trial['steps'][0]['landing']['not_taken'])
+        self.assertEqual((trial['outcome'], trial['plan'][0]['targets'].get('above')), ('done', None))
+        self.assertFalse([s for s in self.rig.said if 'move over e4, the camera straight above' in s])
+        # Switched off, it is not even planned.
+        said = len(self.rig.said)
+        trial = self.move('e2e4', self.FEN, measure=False)
+        self.assertNotIn('landing', trial['steps'][0])
+        self.assertFalse([s for s in self.rig.said[said:] if 'picture of where' in s])
+
+    def test_stop_and_a_fault_of_the_arm_work_there_as_on_any_leg_and_the_piece_is_down(self):
+        move, self.rig.answers = cm.ChessArm.move, [('Type go', 'go'), ('release torque', 'keep')]
+        for what, outcome in ((KeyboardInterrupt(), 'stopped by the person at the arm'),
+                              (RuntimeError('the supply is low'), 'stopped: the supply is low')):
+            def halted(arm, target, *a, what=what, **kw):
+                if 'camera straight above' in kw.get('label', ''):
+                    move(arm, target, *a, **kw)
+                    raise what
+                return move(arm, target, *a, **kw)
+            with mock.patch.object(cm.ChessArm, 'move', halted):
+                trial = self.move('e2e4', self.FEN, code=1)
+            self.assertEqual((trial['outcome'], trial['steps'][0]['placed']), (outcome, True))
+            self.assertNotIn('landing', trial['steps'][0])
+            self.assertTrue(all(self.rig.arm.torque_state().values()), 'held there')
+            self.assertIn('release torque', self.rig.asked[-1])
+            # The next move starts from up there.
+            self.assertEqual(self.move('e4e5', '8/8/8/8/4P3/8/8/8 w - - 0 1', measure=False)['outcome'], 'done')
+
+    def test_a_click_on_another_square_is_asked_about_a_skip_is_kept_and_what_is_no_picture_is_refused(self):
+        picture, = self.pictures(self.move('e2e4', self.FEN))
+        on_e5 = ld.click_at(ld.read(picture), (2.0, 20.0))
+        landed = ld.answer(picture, cm.TRIALS, on_e5)
+        self.assertEqual((landed['on'], 'answer' in ld.read(picture)), ('e5', False), 'nothing kept yet')
+        for clicked in ((700.0, 10.0), (math.nan, 3.0), (1.0,)):
+            with self.assertRaisesRegex(ValueError, 'not a place in the picture'):
+                ld.answer(picture, cm.TRIALS, clicked)
+        self.assertEqual(self.waiting(), [picture])
+        self.assertIsNone(ld.answer(picture, cm.TRIALS))
+        self.assertEqual((ld.read(picture)['answer'], self.waiting()), ({'skipped': True}, []))
+        landed = ld.answer(picture, cm.TRIALS, on_e5, anyway=True)          # skipped, and clicked later all the same
+        self.assertAlmostEqual(landed['offset_mm']['ranks'], 20.0, delta=0.1)
+        self.assertEqual(ld.read(picture)['answer'], landed)
+        self.assertIsNone(ld.answer(picture, cm.TRIALS))
+        self.assertEqual(ld.read(picture)['answer'], landed, 'a skip does not take a click away')
+        for none in (picture.with_name('0-landed-e4-raw.png'), picture.with_name('1-landed-e4-click.png')):
+            with self.assertRaisesRegex(ValueError, 'no picture of a landing'):
+                ld.read(none)
 
 
 class LookFirst(OnTheBoard):
@@ -3478,8 +3664,10 @@ class HandedOut(OnTheBoard):
             sent.append((dict(arm.goal), clock() - began))
             return reached
         with mock.patch.object(cm.ChessArm, 'move', watch):
-            trial = self.move('e4d5', '8/8/8/3p4/4P1p1/7P/8/8 w - - 0 1', **self.AS_PLANNED)
+            trial = self.move('e4d5', '8/8/8/3p4/4P1p1/7P/8/8 w - - 0 1', measure=True, **self.AS_PLANNED)
         plan, = at_go
+        self.assertEqual([leg['say'] for leg in plan['legs'] if 'straight above' in leg['say']],
+                         ['The camera straight above the pawn, for a picture of where it landed'], 'none off the board')
         self.assertEqual((plan['move'], plan['after_look']), ('e4d5', False))
         self.assertEqual(plan['position'], {'d5': 'p', 'e4': 'P', 'g4': 'p', 'h3': 'P'})
         # Each leg in its turn, as fast as planned; the small pushes between them are the arm's own. 0.07 rad:

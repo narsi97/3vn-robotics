@@ -20,9 +20,10 @@ and on pictures the tests make, so no arm and no camera.
 
 | File | What |
 |---|---|
-| `chess_mover.py` | The mover: `board`, `reach`, `move`, `look`, `rest`, `landed` (`make chess-board`, `chess-reach`, `chess-move`, `chess-look`, `chess-rest`) |
+| `chess_mover.py` | The mover: `board`, `reach`, `move`, `look`, `landed`, `rest` (`make chess-board`, `chess-reach`, `chess-move`, `chess-look`, `chess-landed`, `chess-rest`) |
 | `chess_board.py` | The board as the arm sees it: where each square is and what stands on it. No arm, no camera |
 | `board_find.py` | The board found again in a picture, near where it was |
+| `landings.py` | Where a piece landed, from a picture and one click. No arm, no camera |
 | `side_camera.py` | A laptop camera beside the board (`make side-place`, `side-check`, `side-look`) |
 | `wrist_fingers.py` | Where the wrist camera sits against the gripper's fingers (`make chess-fingers`) |
 | `relearn.py` | The trials' close looks at the board, judged again from their saved pictures by the finder as it is now (`make chess-relearn`) |
@@ -80,7 +81,9 @@ move that is not to be made.
 
 It is the mover's own plan, not one made for the lab: before it asks anything,
 `chess_mover.hand_out` writes it to `datasets/chess/plan.json`, every leg with
-its joint angles and its time. What only the way there tells is not in it:
+its joint angles and its time, the stop over each piece put down among them
+(see [Measuring where a piece landed](#measuring-where-a-piece-landed)). What
+only the way there tells is not in it:
 
 - the look at the board. A board found moved is planned on again, and the lab
   then has that plan;
@@ -193,7 +196,8 @@ Some questions stay yours, and the page says so:
   piece is yours to say as well;
 - the spots for captured pieces all taken: the arm uses the first one again,
   and cannot see whether you cleared it;
-- a click in a picture, and what measuring the board asks.
+- a click in a picture (the ones of where a piece landed hold nothing up, and
+  can wait), and what measuring the board asks.
 
 The rules are in `app/jobs.py` (`by_itself`, `Auto`).
 
@@ -230,13 +234,48 @@ The asking and the limits are the arm's own (`arm/by_hand.py`), for any skill.
 
 ## Measuring where a piece landed
 
-**Measure the landing** on the app's page after the arm's move, or `make
-chess-look SQUARE=e4`. The arm goes over the piece by itself, takes a picture
-with the wrist camera straight above it, and goes back to where it waits. You
-click the middle of the piece's top in the picture; in the app a ring shows how
-wide that top is from there, so it can be laid round it before you save. How
-far the piece is from its square's middle goes into the move's trial
-(`landed`), and the next moves near there are aimed by it.
+On its way back from each piece it puts on a square, the arm stops with the
+wrist camera straight above it, stands still, takes a picture and goes on. It is
+one run with the move: no question and no go more, with Auto or without. The way
+there and on is planned and checked with the rest, before the go. Where it is
+not clear of the pieces, or the picture does not show the board, the arm says so
+in one line and goes on without: the move is made either way. Stop works there
+as anywhere else. A captured piece is not measured; castling gives two pictures.
+
+The click is yours, and holds nothing up. The Play page shows the picture
+(**Where it landed**), also while the arm still moves or makes its next move:
+click the piece, lay the ring round it, and save, or skip it. A skipped one, and
+those of older games, are in **Records**, with the move's details. In the
+Terminal `make chess-landed` goes through them, in a window. Where the camera's
+finder is sure of the piece (a pawn's head, the black king's foot), the ring is
+there already, and one press takes it.
+
+Click what stands over the middle of the piece's foot:
+
+| Piece | Click the middle of its |
+|---|---|
+| pawn | round head |
+| rook | round top |
+| bishop | tip |
+| queen | crown |
+| king | top |
+| knight | round foot, not its head: that leans over one side |
+
+How far the piece is from its square's middle goes into the move's trial
+(`landed`), and the next moves near there are aimed by it. Clicked again, in
+Records or with **Click it again**, the last click counts. If it is on another
+square than the move's, the page asks first whether that is the piece.
+
+All that a click needs is kept beside the picture
+(`datasets/chess/look-move-*/0-landed-e5-click.png` and its `.yaml`), so it can
+come days later, with no arm and no camera. **Take a picture of each piece it
+puts down** in Game settings switches it off; in the Terminal `ARGS=--no-measure`.
+Without the look before each move there is no wrist camera, and no picture.
+
+**Measure the landing** on the Play page, or `make chess-look SQUARE=e4`, is the
+same for one piece as it stands now, in a run of its own with its own go: the
+arm goes over the piece, takes its picture and goes back to where it waits, and
+then you click.
 
 From straight above, because on a slant a piece's top is not over its foot: held
 by hand, 18 and 21 degrees off (2026-12-27), the answer could be 1 to 3 mm wrong
@@ -244,11 +283,11 @@ from the piece's height alone. The camera's place over the board is taken from
 the corners in the picture, not from the arm's joints: those had its tilt 3
 degrees wrong in both, and the king 2 mm from where it stood.
 
-The gripper stays 8 mm or more from every piece; where it cannot, the arm says
-so and stays where it is. With all 32 pieces standing that is over c8 and d8, by
-the black queen. `ARGS=--by-hand` is for those: the arm limp, held over the
-piece by you. The app knows where the pieces stand; `make chess-look` takes them
-as the arm's last move left them, so give it `FEN=` once you have moved too.
+The gripper stays 8 mm or more from every piece; where it cannot, there is no
+picture. With all 32 pieces standing that is over c8 and d8, by the black queen.
+`make chess-look SQUARE=c8 ARGS=--by-hand` is for those: the arm limp, held over
+the piece by you. The app knows where the pieces stand; `make chess-look` takes
+them as the arm's last move left them, so give it `FEN=` once you have moved too.
 
 ## What the arm learns from, and judging it again
 
