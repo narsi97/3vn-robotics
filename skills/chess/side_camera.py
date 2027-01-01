@@ -822,8 +822,8 @@ def add_to_trial(result, path=None, trial=None):
         say(f'  not added to {rel(path)}: that move put nothing on {result["square"]} '
             f'({", ".join(str(p) for p in put)})')
         return None
-    trial.setdefault('landed', []).append(result)
-    path.write_text(yaml.safe_dump(trial, sort_keys=False))
+    import landings  # noqa: PLC0415
+    landings.add(path, OUT, result)        # into the trial as it is by now: a click may have come into it since
     say(f'  added to {rel(path)}')
     return path
 

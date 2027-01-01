@@ -8,7 +8,9 @@ the board is a fixed grid and every move is planned from its geometry.
     make chess-board                where the board is, and which side white sits on (Terminal)
     make chess-reach                which squares the arm can reach, offline
     make chess-move MOVE=e2e4       the arm makes the move
-    make chess-look SQUARE=e4       how far the piece landed from the square's centre: the arm looks, you click
+    make chess-landed               how far the pieces landed from their squares' centres: you click them in the
+                                    pictures the moves took (no arm)
+    make chess-look SQUARE=e4       the same of one piece now: the arm goes over it and looks, you click
     make chess-rest                 let the arm down from where it waits, into a hand
     make chess-test                 the offline tests
 
@@ -67,6 +69,8 @@ on nothing, or the pawn slipped out as it was lifted: up, looked at from
 above again, and another try, PICK_TRIES in all. Then straight up, over
 the new square (the same close look), straight down, where the jaw
 moves sideways by what the camera sees (DOWN), let go, straight up;
+then, on the way back, over the piece once more, the camera straight
+above it, for a picture to measure where it landed in (Landings);
 then back to where it waits, powered, until the next move. If the jaws
 have no room for the move, the first of the --instead moves they have
 room for is made. A capture first puts the captured piece on a spot off
@@ -87,12 +91,17 @@ record, moved by the newest datasets/calibration/wrist-fingers-<time>.yaml
 `rest`: the arm takes hold where it is and lets go when you say, into
 your hand: fold it down to its folded rest, turned away from the board.
 
-`look`: after a move, how far the piece landed from its square's centre,
-in mm. The arm goes over it by itself, its camera straight above (ABOVE),
-takes a picture and goes back to where it waits; you click the middle of
-the piece's top. It is measured against the board's own corners in that
-picture, so the arm's own errors do not hide in it. With --by-hand the
-arm stays limp and you hold it over the piece. Or type what a ruler says.
+`landed`: how far the pieces landed from their squares' centres, in mm,
+from the pictures the moves took from straight above them: you click the
+middle of each piece (landings.py says of what of it), or skip. Measured
+against the board's own corners in the picture, so the arm's own errors
+do not hide in it. No arm and no camera: the chess app does the same on
+its page, also while the next move runs. move --no-measure: no pictures.
+
+`look`: the same of one piece as it stands now, in a run of its own. The
+arm goes over it, its camera straight above (ABOVE), takes a picture and
+goes back to where it waits; you click. With --by-hand the arm stays limp
+and you hold it over the piece. Or type what a ruler says.
 
 How the jaws hold a piece
 -------------------------
@@ -110,6 +119,7 @@ diagonal where they can: two neighbours along a file or a rank are
 import argparse
 import datetime
 import functools
+import itertools
 import json
 import math
 import pathlib
@@ -124,6 +134,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT / 'arm'), str(ROOT / 'vision')]
 import chess_board as cb  # noqa: E402
+from chess_board import plain_path  # noqa: E402
 import by_hand  # noqa: E402
 import keep_clear  # noqa: E402
 import pick_place as pp  # noqa: E402
@@ -198,8 +209,8 @@ LOOK_WIDE = 0.035
 #: average from the hand-held shots of 2026-12-21: the first look is let fit that loosely.
 LOOK_FIRST_RMS = 0.008
 LOOK_FLUSH = 5            # pictures the camera held while the arm moved, thrown away
-#: Where a piece landed is looked at from straight above it (make chess-look): on a slant the middle of
-#: its top is not over its foot, and the answer is off by as much as its height is wrong (2026-12-27: two
+#: Where a piece landed is looked at from straight above it (Landings, make chess-look): on a slant the middle
+#: of its top is not over its foot, and the answer is off by as much as its height is wrong (2026-12-27: two
 #: looks held by hand, 18 and 21 deg off, 1 to 3 mm). The poses tried: the camera so high over the board
 #: (m), the piece at that row of its picture (px). The best shows ABOVE_CORNERS of the board's corners, the
 #: gripper ABOVE_FREE from any piece; one nearer than ABOVE_ROOM is not taken: it only looks. Offline
@@ -207,10 +218,6 @@ LOOK_FLUSH = 5            # pictures the camera held while the arm moved, thrown
 #: with all 32 standing all but c8 and d8, by the queen: there the wrist cannot bend enough to stay higher.
 ABOVE = tuple((height, row) for height in (0.175, 0.16, 0.19) for row in (215, 160, 270, 100, 300, 320))
 ABOVE_CORNERS, ABOVE_FREE, ABOVE_ROOM = 12, 0.020, 0.008
-#: The picture to click the piece's middle in: so many px either way of it, so many times larger. The middle
-#: of a round top is seen half its width under it; a flat one's (FLAT_TOPS) is its own.
-CLICK_HALF, CLICK_SCALE = 100, 3
-FLAT_TOPS = ('rook',)
 #: The newest trials searched for the move that put the piece there.
 LANDED_BACK = 20
 #: Over a square, before going down, the camera looks again from close by and the grip is
@@ -281,6 +288,16 @@ ROUND_TOPS = ('p',)          # pieces whose top is a ball: the pawn's head
 #: Missed, the king is looked for again (NearLooks.foot_again): on e3 (2026-12-28 01:06) the jaw closing beside it
 #: had pushed it 4 mm, and the second time down it closed on nothing where the king had been.
 FOOT_TRUSTED = ('k',)
+#: A dark piece in the jaws is looked for by its foot too (board_find.find_held), over the square it goes to and
+#: again down there, just before it is let go: it does not hang straight under the grip, and it lands where its foot
+#: is, not where the jaws are. So its foot is brought over the square's middle, not the grip: in the air by how it
+#: hangs, down there by where it is seen. How wide its foot shows, of its base, for the kinds there are pictures of
+#: in the jaws (from 2026-12-22 to 12-31; of the others next to none):
+HELD_SHARES = {'p': (0.93, 0.965), 'k': (0.82, 0.86)}
+#: Hanging no further aslant than this, it comes down as it was seen to hang over the square, seen again down there
+#: or not: 9 such pieces landed 1.7 mm from there, and 3.6 from where the jaws were. Further, its low edge meets the
+#: board and turns it in the jaws: 10 landed 4.9 mm from there, no nearer than from the jaws (4.7).
+HANG_STAYS = math.radians(8)
 PIECE_KEEP = 0.0015
 PIECE_MAX = 0.016
 #: Down at the pawn: where its head is in the open jaws, from the grip point, in the tool's
@@ -338,10 +355,11 @@ AIM_MIN = 0.001           # m
 #: as measured, and each measure has its own few mm (b5's pinch needed 13 mm on 15:39's, 12 mm
 #: on 21:36's, 4.7 mm apart; its hover saw 7.5 mm apart).
 AIM_OTHER = 0.25
-#: Where a piece put down was measured to land (the laptop camera, or make chess-look), the aim
-#: learns the place from that too: the shift the pinch needed for it to land centred. A landing
-#: farther off than this is taken for a look at another piece (2026-12-21: looks 50-74 mm off
-#: b5 were of the pawn already put back on b7).
+#: Where a piece put down was measured to land (a click in its picture, or the laptop camera), and the
+#: camera had seen how it hung in the jaws (HELD_SHARES), the aim learns the place from that too: the
+#: shift the pinch needed for one hanging straight to land centred. A landing farther off than this is
+#: taken for a look at another piece (2026-12-21: looks 50-74 mm off b5 were of the pawn already put
+#: back on b7).
 LANDED_MAX = 0.010        # m
 #: Where a piece landed is a few mm unsure (2026-12-21 22:00 and 22:06, one landing: 3.4 mm
 #: apart): how far aside of what the camera sees down there the jaw lets go is learned against
@@ -423,7 +441,15 @@ BOARD_CLEAR = 0.0015     # m: no part of the gripper lower over the board than t
 FACE_LEAN = math.radians(6)    # the jaws' faces may lean this far from upright: the piece with them
 LEG_CHECKS = 8           # poses checked along each leg for the gripper against the pieces
 COARSE = 0.003           # m: the gripper's points thinned to this, for the checks against pieces
-GRIP_TILTS = (0, 10, 20, 30)   # deg the jaw may lean out from straight down
+#: How far the jaw may lean out from straight down, deg: no farther than it has to. Until 2026-12-31 from 0 straight to
+#: 10, though 2.5 were enough to reach most squares that 0 does not: the pieces put down there hung 10 deg aslant.
+GRIP_TILTS = (0, 2.5, 5, 7.5, 10, 15, 20, 25, 30)
+#: Straight over a grip the arm should be able to go this much further out and this much further in, m, and the jaw may
+#: lean so much more for it, deg: what the camera sees moves a grip up to 8 mm out and 5 mm in (19 of 20, 2026-12-21 to
+#: 12-31). At the edge of the arm's reach, or close to its base, where the wrist meets its own stop, the jaw can then
+#: only go down to it sideways, or not at all.
+REACH_ROOM = (0.010, -0.005)
+REACH_LEAN = 5
 JAW_TURN = math.radians(10)    # the jaws may close this far off the line asked for
 #: A piece held along one line only (a knight, across its head) may be held this far off it:
 #: its 5 x 15 mm head turned 15 deg is still under 9 mm across.
@@ -447,6 +473,15 @@ LINES = ((1, 1), (-1, 1), (-1, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (0, -1))
 #: the same line the other way (more room for the jaws that way): the wrist turned 177-179 deg
 #: with the pawn in the jaw and stopped at +171 deg. c7c6 at 11:29, turning 79 deg, was done.
 CARRY_TURN = math.radians(90)
+#: A piece in the jaws turns with the hand. Gripped with the jaw upright and let go with it leaning 10 deg, or leaning
+#: both times and the wrist turned between, it hangs as much aslant: its foot 4 to 5 mm aside of the grip, its low edge
+#: 2 mm lower, on the board before the jaw is down. Until 2026-12-31 38 of the 71 pieces put down hung over 8 deg
+#: aslant, and 6 of the 7 that landed more than 4.5 mm from the jaw were among them. So a step that would have a piece
+#: more than ASLANT_KEEP aslant is planned with about the same lean and the same roll at both ends (held_level), the
+#: jaws LEVEL_ROOM from the pieces beside it if they can be.
+ASLANT_KEEP = math.radians(3)
+LEVEL_ROOM = 0.006         # m
+EDGE_COSTS = 0.002         # m: a grip at the edge of the arm's reach (REACH_ROOM) counts as one with so much less room
 #: deg: the wrist's roll in every plan, until the range test (make arm-range) measures it again.
 #: 2026-12-22 the real roll stopped at +171 and +172 deg carrying a pawn where the plans let it
 #: go to +247: the range test of 2026-12-10 found it free to +250, before the wrist camera and
@@ -481,12 +516,6 @@ HAND_WEIGHT = 1.0
 HAND_PICK_WEIGHT = 0.25
 #: The board's edge: the squares, then a 1 inch border and a 0.2 inch inlay strip.
 BORDER = 0.0254 + 0.2 * 0.0254
-
-
-def plain_path(path):
-    """A path as the records give it: from the repository's top if it is in it."""
-    path = pathlib.Path(path).resolve()
-    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
 
 
 def stamp():
@@ -701,17 +730,22 @@ class Grips:
         out = [(float(((pts - point) @ up).min()), 'the board')]
         if held is not None:
             pts = np.vstack([pts, self.held_points(q, held, up)])
-        for obstacle in obstacles:
-            if isinstance(obstacle, Block):
-                out.append((obstacle.gap(pts), obstacle.name))
-                continue
-            centre, radius, low, high, name = obstacle
-            d = pts - centre
-            h = d @ up
-            across = np.linalg.norm(d - np.outer(h, up), axis=1) - radius
+        standing = [o for o in obstacles if not isinstance(o, Block)]
+        if standing:
+            # All of them at once, seen from above: every leg of every plan asks this, and it takes half the time.
+            side = np.cross(up, (1.0, 0.0, 0.0) if abs(up[0]) < 0.9 else (0.0, 1.0, 0.0))
+            side /= np.linalg.norm(side)
+            seen = np.column_stack([side, np.cross(up, side), up])
+            at = np.array([o[0] for o in standing], float) @ seen
+            radius, low, high = np.array([o[1:4] for o in standing], float).T[:, :, None]
+            x, y, h = (pts @ seen).T[:, None, :] - at.T[:, :, None]
+            across = np.sqrt(x * x + y * y) - radius
             off = np.maximum(np.maximum(h - high, low - h), 0.0)
-            gap = np.where(off > 0, np.hypot(np.maximum(across, 0.0), off), across)
-            out.append((float(gap.min()), name))
+            beside = np.maximum(across, 0.0)
+            gaps = iter(np.where(off > 0, np.sqrt(beside * beside + off * off), across).min(axis=1))
+        for obstacle in obstacles:
+            block = isinstance(obstacle, Block)
+            out.append((obstacle.gap(pts), obstacle.name) if block else (float(next(gaps)), obstacle[4]))
         return out
 
     @staticmethod
@@ -930,24 +964,27 @@ class Grips:
         finally:
             self.lower[n], self.upper[n] = kept
 
-    def plan_grips(self, target, directions, offset, rise, seed=None):
+    def plan_grips(self, target, directions, offset, rise, seed=None, tilts=GRIP_TILTS):
         """
         Joint angles putting the grip point (`offset`, tool frame) at
         `target`, for each of `directions` (radians in the table: the
         tool's x axis, from the piece toward the fixed jaw) within JAW_TURN,
-        and the pose `rise` m straight above. Tilts are tried from straight
-        down, each solved once and then rolled round to every line still
-        wanting one. Returns ({index: {'tilt', 'pinch', 'hover',
-        'misalign'}}, why the last one failed).
+        and the pose `rise` m straight above. The jaw's `tilts` are tried from
+        straight down, each solved once and then rolled round to every line still
+        wanting one. Returns ({index: [{'tilt', 'pinch', 'hover', 'misalign',
+        'edge'}]}, why the last one failed): for each the grip that leans least and is not at the
+        'edge' of the arm's reach (can_be_moved), unless that takes REACH_LEAN more; and the one
+        that leans least of all, where that is at the edge.
         """
         self.use_grip(offset)
         target = np.asarray(target, float)
-        found, last = {}, None
-        for tilt in GRIP_TILTS:
-            wanted = [i for i in range(len(directions)) if i not in found]
+        found, edge, last = {}, {}, None
+        for tilt in tilts:
+            wanted = [i for i in range(len(directions)) if i not in found
+                      and not (i in edge and tilt > edge[i]['tilt'] + REACH_LEAN)]
             if not wanted:
                 break
-            pointing = self.pointing(target, tilt)
+            pointing, moves = self.pointing(target, tilt), None
             try:
                 first = self.solve_any_roll(target, seed, pointing)
             except kin.Unreachable as exc:
@@ -966,9 +1003,27 @@ class Grips:
                 if abs(hover['wrist_roll'] - q['wrist_roll']) > 0.5:
                     last = 'the wrist would spin on the way down'
                     continue
-                found[i] = {'tilt': tilt, 'pinch': q, 'hover': hover,
-                            'misalign': self.misalign(q, directions[i])}
-        return found, last
+                if moves is None:                     # the same for every line: only the wrist rolls
+                    moves = self.can_be_moved(hover, pointing)
+                grip = {'tilt': tilt, 'pinch': q, 'hover': hover, 'misalign': self.misalign(q, directions[i]),
+                        'edge': not moves}
+                if moves:
+                    found[i] = grip
+                else:
+                    edge.setdefault(i, grip)
+        return {i: [g[i] for g in (found, edge) if i in g] for i in {**found, **edge}}, last
+
+    def can_be_moved(self, hover, pointing):
+        """Whether the jaw can go REACH_ROOM further out, and in, from over a grip, pointing as it does."""
+        at = self.tool_at(hover)
+        out = at[:2] - pan_axis()[:2]
+        out = np.append(out / np.linalg.norm(out), 0.0)
+        try:
+            for room in REACH_ROOM:
+                self.quick_solve(at + out * room, hover, pointing, grip=False)
+        except kin.Unreachable:
+            return False
+        return True
 
     def plan_grip(self, target, direction, offset, rise, seed=None):
         """One line's grip (plan_grips); raises kin.Unreachable."""
@@ -976,7 +1031,7 @@ class Grips:
         if 0 not in found:
             raise kin.Unreachable(f'no grip with the jaw leaning up to {GRIP_TILTS[-1]} deg'
                                   + (f' ({last})' if last else ''))
-        return found[0]
+        return found[0][0]
 
 
 class Planner(Grips, pp.Arm):
@@ -1288,7 +1343,7 @@ def grip_rank(g):
 
 
 def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=None,
-                 seed=None, table=None, every=False, roll_from=None):
+                 seed=None, table=None, every=False, roll_from=None, tilts=GRIP_TILTS, lift=0.0):
     """
     The best grip at a point (on the board, or the capture spot) over the
     closing lines: the jaws' faces upright within FACE_LEAN, no part of
@@ -1298,7 +1353,8 @@ def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=N
     Returns the plan with 'line', 'jaw' (open angle), 'clear_m',
     'clear_of', 'turn' (rad, from roll_from), and for a pick 'gap' (the
     fixed jaw's from the piece's side); with `every`, also 'options':
-    every line that would do.
+    every line that would do. `tilts`: how far the jaw may lean, deg; `lift`:
+    a piece let go this much higher, m.
     """
     lines = [tuple(ln) for ln in (lines_for(sizes) if lines is None else lines)]
     extra = across(board, place_point)
@@ -1308,12 +1364,12 @@ def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=N
                                            for m in lines_for(sizes))]
     lines += [ln for ln in extra
               if all(abs(pp.wrap(line_angle(ln) - line_angle(m))) > math.radians(2) for m in lines)]
-    target = np.asarray(place_point, float) + up * (sizes['grip_height_mm'] / 1000 + (DROP if held else 0.0))
+    target = np.asarray(place_point, float) + up * (sizes['grip_height_mm'] / 1000 + (DROP + lift if held else 0.0))
     plane = (np.asarray(place_point, float), up) if table is None else table
     # Solved with the fixed jaw as far from a piece it picks as it goes at best; where no line has a grip so,
     # as near as it goes: a solve that is just inside the limits there may be just outside them here.
     for gap in (GAP_FIXED,) if held else (GAP_FIXED, GAPS[-1]):
-        good, problems = grips_at(arm, board, lines, target, up, sizes, others, rise, held, gap, plane, seed)
+        good, problems = grips_at(arm, board, lines, target, up, sizes, others, rise, held, gap, plane, seed, tilts)
         if good:
             break
     else:
@@ -1326,39 +1382,41 @@ def plan_grip_at(arm, board, place_point, up, sizes, others, rise, held, lines=N
     return best
 
 
-def grips_at(arm, board, lines, target, up, sizes, others, rise, held, gap, plane, seed=None):
+def grips_at(arm, board, lines, target, up, sizes, others, rise, held, gap, plane, seed=None, tilts=GRIP_TILTS):
     """
     plan_grip_at's grips, one for each of `lines` that has one, solved with the fixed jaw `gap` from the side
     of a piece picked: (the grips, why the other lines have none).
     """
     offset = grip_offset(sizes, held, gap)
     jaw_open = arm.jaws.angle_for(sizes['grip_width_mm'] / 1000 + GAP_FIXED + GAP_MOVING, offset[2])
-    found, last = arm.plan_grips(target, [line_direction(board, ln) for ln in lines], offset, rise, seed)
-    good, problems = [], []
-    for i, line in enumerate(lines):
-        if i not in found:
-            problems.append(f'{line_name(line)}: {last or "no grip"}')
-            continue
-        g = found[i]
+    found, last = arm.plan_grips(target, [line_direction(board, ln) for ln in lines], offset, rise, seed, tilts)
+
+    def wrong(g):
+        """The grip with all a plan has of it, and what is wrong with it, or None."""
         lean = face_lean(arm, g['pinch'], up)
         if lean > FACE_LEAN:
-            problems.append(f'{line_name(line)}: the jaw leans {g["tilt"]} deg across the line, the '
-                            f'piece would be held {math.degrees(lean):.0f} deg off upright')
-            continue
+            return g, (f'the jaw leans {g["tilt"]} deg across the line, the '
+                       f'piece would be held {math.degrees(lean):.0f} deg off upright')
         touches = arm.mount_touches(g['pinch'], jaw_open) or arm.mount_touches(g['hover'], jaw_open)
         if touches:
-            problems.append(f'{line_name(line)}: the camera mount would touch the {touches}')
-            continue
+            return g, f'the camera mount would touch the {touches}'
         g.update(line=list(line), jaw=jaw_open, target=target, face_lean_deg=round(math.degrees(lean), 1))
         if held:
             g.update(room_round(arm, g['pinch'], jaw_open, plane, others))
         else:
             g = settled(arm, sizes, dict(g, gap=gap), plane, others)
         bad = arm.too_close(g.pop('gaps'))
-        if bad:
-            problems.append(f'{line_name(line)}: the gripper {bad[0] * 1000:+.0f} mm from {bad[1]}')
-            continue
-        good.append(g)
+        return g, None if not bad else f'the gripper {bad[0] * 1000:+.0f} mm from {bad[1]}'
+    good, problems = [], []
+    for i, line in enumerate(lines):
+        why = last or 'no grip'
+        for g in found.get(i, ()):
+            g, why = wrong(g)
+            if why is None:
+                good.append(g)
+                break
+        if why is not None:
+            problems.append(f'{line_name(line)}: {why}')
     return good, problems
 
 
@@ -1492,8 +1550,103 @@ def on_a_spot(spots, plan):
     raise PlanError('no spot off the board to try')
 
 
-def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
-    """One piece from square a to square b (or the capture spot) at a given lift: both grips."""
+def aslant(arm, pick, place):
+    """How far from upright a piece gripped at `pick` hangs at `place` (two grips), rad: as far as the hand turns."""
+    a, b = (arm.pose(g['pinch'])[2, :3] for g in (pick, place))         # which way is up, in the hand
+    return math.acos(max(-1.0, min(1.0, float(a @ b))))
+
+
+def aslant_lift(sizes, lean):
+    """How much higher a piece hanging `lean` (rad) aslant is let go, its low edge then as high as a level foot, m."""
+    drop = sizes['base_mm'] / 2 * math.sin(lean) - sizes['grip_height_mm'] * (1 - math.cos(lean))
+    return max(0.0, drop) / 1000
+
+
+def turned_from(pick, place):
+    """`place` with its 'turn' (rad): how far the wrist turns to it from `pick`."""
+    return dict(place, turn=float(abs(place['hover']['wrist_roll'] - pick['hover']['wrist_roll'])))
+
+
+def held_level(arm, board, sizes, a, b, near_a, near_b, rise, picks, puts, place):
+    """
+    Two grips for a piece that would hang aslant between picks[0] and `place` (`picks`, `puts`: the grips it can be
+    picked with on square a and let go with on b, best first): a pair of those, or one with the wrist at the same roll
+    at both ends and the jaw leaning about as much, the piece then within ASLANT_KEEP of upright. The first with
+    LEVEL_ROOM beside the pieces there; short of that the one with the most; where there is none, the least aslant.
+    None with less than GAP_TIGHT, unless the two it would have had have less too. Returns the two, or None.
+    """
+    tight, least = grip_rank(picks[0])[0], min(GAP_TIGHT, picks[0]['clear_m'], place['clear_m'])
+    point, up = board.centre_of(b), board.up
+    target = point + up * (sizes['grip_height_mm'] / 1000 + DROP)
+    there = {}                     # a solve over b for each lean: where the jaws close there, at its roll
+
+    def pair(g, h):
+        """(how aslant, rad; how good, m: the room up to LEVEL_ROOM; the two grips), or None if they will not do."""
+        h, room = turned_from(g, h), min(g['clear_m'], h['clear_m'])
+        if h['turn'] > CARRY_TURN or room < least or grip_rank(g)[0] > tight:
+            return None
+        return aslant(arm, g, h), min(room, LEVEL_ROOM) - (EDGE_COSTS if g['edge'] or h['edge'] else 0.0), g, h
+
+    def line_at(tilt, roll):
+        """The closing line on b with the jaw leaning `tilt` deg and the wrist at `roll`; None if out of reach."""
+        if tilt not in there:
+            arm.use_grip(grip_offset(sizes, True))
+            try:
+                there[tilt] = arm.solve_any_roll(target, place['pinch'], arm.pointing(target, tilt))
+            except kin.Unreachable:
+                there[tilt] = None
+        q = there[tilt]
+        if q is None:
+            return None
+        turned = arm.jaw_direction(q) + roll - q['wrist_roll']
+        way = np.array([math.cos(turned), math.sin(turned), 0.0])
+        line = round(float(way @ board.file_axis), 3), round(float(way @ board.rank_axis), 3)
+        # A knight is held across its head, and goes on facing the way it did.
+        if sizes.get('close_along') and not any(abs(pp.wrap(line_angle(line) - line_angle(m))) <= CLOSE_TURN
+                                                for m in lines_for(sizes)):
+            return None
+        return line
+
+    def leaning_more():
+        """The picks, each leaning as little as it can; then the jaw leaning more, up to as far as at b."""
+        yield picks
+        for tilt in GRIP_TILTS:
+            if picks[0]['tilt'] < tilt <= place['tilt']:
+                try:
+                    yield sorted(plan_grip_at(arm, board, board.centre_of(a), up, sizes, near_a, rise, held=False,
+                                              every=True, tilts=(tilt,))['options'], key=grip_rank)
+                except kin.Unreachable:
+                    continue
+
+    def at_its_roll(g):
+        """The pairs with pick `g` and the wrist at its roll over b, the jaw leaning there about as much."""
+        for tilt in sorted(GRIP_TILTS, key=lambda t: abs(t - g['tilt'])):
+            if abs(tilt - g['tilt']) > math.degrees(ASLANT_KEEP):
+                return
+            line = line_at(tilt, g['hover']['wrist_roll'])
+            if line is not None:
+                good, _ = grips_at(arm, board, [line], target, up, sizes, near_b, rise, True, GAP_FIXED, (point, up),
+                                   place['pinch'], (tilt,))
+                yield from (pair(g, h) for h in good)
+    had = [two for two in (pair(g, h) for g in picks for h in puts) if two is not None]
+    best = None
+    for two in itertools.chain(had, (two for some in leaning_more() for g in some
+                                     if g['clear_m'] >= least and grip_rank(g)[0] <= tight for two in at_its_roll(g))):
+        if two is not None and two[0] <= ASLANT_KEEP and (best is None or two[1] > best[1] + 0.0005):
+            best = two
+            if best[1] >= LEVEL_ROOM:
+                break
+    if best is None and had:
+        best = min(had, key=lambda two: two[0])
+    return None if best is None else best[2:]
+
+
+def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise, level=True):
+    """
+    One piece from square a to square b (or the capture spot) at a given lift: both grips. Put on a square, it is held
+    as upright as it stood where there are grips for it (held_level, if `level`), and the step with the grips chosen
+    each by itself is kept as its 'instead'. Hanging aslant all the same, it is let go higher (aslant_lift).
+    """
     sizes = cb.piece_sizes(pieces, letter)
     name = cb.NAMES[letter.lower()]
     near_a = obstacles(board, pieces, occupied, a)
@@ -1501,7 +1654,8 @@ def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
         pick = plan_grip_at(arm, board, board.centre_of(a), board.up, sizes, near_a, rise, held=False, every=True)
     except kin.Unreachable as exc:
         raise PlanError(f'cannot pick the {name} on {a}: {exc}') from exc
-    others = [g for g in pick.pop('options') if g['line'] != pick['line']]
+    picks = sorted(pick.pop('options'), key=grip_rank)
+    picks = [pick] + [g for g in picks if g['line'] != pick['line']]
     if b == cb.CAPTURED:
         point, up = spot
         where, near_b = OFF_SPOT, board_block(board, pieces) + standing_off(pieces)
@@ -1509,17 +1663,18 @@ def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
         point, up, where = board.centre_of(b), board.up, b
         near_b = obstacles(board, pieces, occupied, b)
 
-    def put(pick):
-        lines = [tuple(pick['line'])] + [ln for ln in lines_for(sizes) if list(ln) != pick['line']]
+    def put(pick, lines=None, **how):
+        lines = lines or [tuple(pick['line'])] + [ln for ln in lines_for(sizes) if list(ln) != pick['line']]
         return plan_grip_at(arm, board, point, up, sizes, near_b, rise, held=True, lines=lines,
-                            table=(point, up), roll_from=pick['hover']['wrist_roll'])
+                            table=(point, up), roll_from=pick['hover']['wrist_roll'], **how)
     try:
-        place = put(pick)
+        place = put(pick, every=True)
     except kin.Unreachable as exc:
         raise PlanError(f'cannot put the {name} down on {where}: {exc}') from exc
+    puts = sorted(place.pop('options'), key=grip_rank)
     # The best grip there may need half a turn of the wrist from the best grip here: another of the
     # piece's grips, the wrist turned less from it, is taken instead (2026-12-23 e5f4 turned 220 deg).
-    for g in sorted(others, key=grip_rank):
+    for g in picks[1:]:
         if place['turn'] <= CARRY_TURN:
             break
         try:
@@ -1528,9 +1683,29 @@ def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
             continue
         if other['turn'] < place['turn']:
             pick, place = g, other
-    return {'from': a, 'to': b, 'piece': letter, 'sizes': sizes, 'pick': pick, 'place': place,
-            'rise_mm': round(rise * 1000), 'where': where, 'plane': (point, up),
-            'held_jaw': arm.jaws.angle_for(sizes['grip_width_mm'] / 1000, grip_offset(sizes, True)[2])}
+
+    def made(pick, place):
+        return {'from': a, 'to': b, 'piece': letter, 'sizes': sizes, 'pick': pick, 'place': place,
+                'rise_mm': round(rise * 1000), 'where': where, 'plane': (point, up),
+                'aslant': aslant(arm, pick, place),
+                'held_jaw': arm.jaws.angle_for(sizes['grip_width_mm'] / 1000, grip_offset(sizes, True)[2])}
+
+    def higher(pick, place):
+        """The step; its piece, if it hangs aslant, let go higher."""
+        step = made(pick, place)
+        if step['aslant'] <= ASLANT_KEEP:
+            return step
+        try:
+            return made(pick, put(pick, [tuple(place['line'])], tilts=(place['tilt'],),
+                                  lift=aslant_lift(sizes, step['aslant'])))
+        except kin.Unreachable:
+            return step                          # as low as a level one, then
+    if b == cb.CAPTURED or aslant(arm, pick, place) <= ASLANT_KEEP:
+        return made(pick, place)
+    picks = [pick] + [g for g in picks if g['line'] != pick['line']]
+    pair = held_level(arm, board, sizes, a, b, near_a, near_b, rise, picks, puts, place) if level else None
+    step = higher(pick, place)
+    return step if pair is None else dict(higher(*pair), instead=step)
 
 
 def check_step(arm, board, pieces, occupied, p, here, tuck, board_b=None):
@@ -1828,20 +2003,35 @@ def plan_from_look(arm, board, pieces, plan, spot=None):
 
 
 def steps_and_back(arm, board, pieces, position, moves, after, spot, plan, here):
-    """Each step from `here`, castling's other order if need be, then to where it ends (plan['park']): the plans."""
+    """
+    Each step from `here`, then to where it ends (plan['park']): the plans. Castling, the king goes first, unless
+    there is no way so, or the rook, lifted over it, would hang aslant in the jaws and rook first it would not.
+    """
     first_here, tuck, park = here, plan['tuck'], plan['park']
+    castling = len(moves) == 2 and {moves[0][2].lower(), moves[1][2].lower()} == {'k', 'r'}
+    plans = why = None
     try:
-        plans, here = plan_steps(arm, board, pieces, position, moves, spot, tuck, here)
-    except PlanError as first:
-        castling = len(moves) == 2 and {moves[0][2].lower(), moves[1][2].lower()} == {'k', 'r'}
+        plans, here = plan_steps(arm, board, pieces, position, moves, spot, tuck, first_here)
+    except PlanError as exc:
         if not castling:
             raise
+        why = exc
+
+    def leans(steps):
+        return max(p['aslant'] for p in steps)
+    if castling and (plans is None or leans(plans) > ASLANT_KEEP):
         # The rook first: it crosses the king's empty square, the king then hops the shorter rook.
-        say(f'  king first: {first}\n  the rook first, then:')
+        say('  king first: ' + (str(why) if plans is None else f'a piece would hang {math.degrees(leans(plans)):.0f} '
+                                'deg aslant') + '\n  the rook first, then:')
         try:
-            plans, here = plan_steps(arm, board, pieces, position, moves[::-1], spot, tuck, first_here)
-        except PlanError as second:
-            raise PlanError(f'{first}; the rook first: {second}') from second
+            others, there = plan_steps(arm, board, pieces, position, moves[::-1], spot, tuck, first_here)
+        except PlanError as exc:
+            if plans is None:
+                raise PlanError(f'{why}; the rook first: {exc}') from exc
+            say(f'  {exc}: the king first, as it was')
+        else:
+            if plans is None or leans(others) < leans(plans):
+                plans, here = others, there
     place = place_name(park)
     way_back(arm, board, pieces, after, f'-> {place}', here, park, plans[-1]['place']['jaw'])
     # A grip that closes on nothing goes back up and there, the jaw open.
@@ -1880,13 +2070,16 @@ def missed_leg(arm, board, pieces, standing, p, plan):
         return
 
 
-def plan_above(arm, eye, board, pieces, position, square, look):
+def plan_above(arm, eye, board, pieces, position, square, look, here=None, on=None, jaws=None):
     """
-    The pose with the wrist camera straight above `square`, enough of the board's corners in its picture
-    to measure against (ABOVE), the way there from `look` and back clear. Raises PlanError.
+    The pose with the wrist camera straight above `square`, enough of the board's corners in its picture to
+    measure against (ABOVE): `look` with the joints before the roll turned. The way there from `here` and on to
+    `on` are clear (both `look`, if not given), the jaw as wide as `jaws` on the one and on the other (as at
+    `look`). Returns {'q': the pose, 'height', 'row'} (ChessArm.camera_above), or raises PlanError.
     """
     import board_find as bf  # noqa: PLC0415
-    jaw, standing = look[arm.gripper], obstacles(board, pieces, position)
+    here, on, jaws = here or look, on or look, jaws or 2 * (look[arm.gripper],)
+    standing = obstacles(board, pieces, position)
     corners, fingers = bf.grid_points(lowered(board)), grid_keep_out(eye.warm, look)
     poses, why = [], None
     for height, row in ABOVE:
@@ -1895,7 +2088,7 @@ def plan_above(arm, eye, board, pieces, position, square, look):
         except kin.Unreachable as exc:
             why = why or exc
             continue
-        gaps = arm.clearance(q, jaw, (board.centre, board.up), standing)
+        gaps = arm.clearance(q, max(jaws), (board.centre, board.up), standing)
         room, near = min(((gap, what) for gap, what in gaps if what != 'the board'), default=(math.inf, None))
         if room < ABOVE_ROOM:
             why = f'the gripper comes {room * 1000:.0f} mm from {near}'
@@ -1904,15 +2097,21 @@ def plan_above(arm, eye, board, pieces, position, square, look):
         u, v = px[front].round().astype(int).T
         inside = (u > 10) & (u < eye.model.width - 10) & (v > 10) & (v < eye.model.height - 10)
         seen = int(inside.sum() if fingers is None else (~fingers[v[inside], u[inside]]).sum())
-        poses.append((min(seen, ABOVE_CORNERS), min(room, ABOVE_FREE), q))
-    for _, _, q in sorted(poses, key=lambda pose: (-pose[0], -pose[1])):
+        poses.append((min(seen, ABOVE_CORNERS), min(room, ABOVE_FREE), {'q': q, 'height': height, 'row': row}))
+    for _, _, above in sorted(poses, key=lambda pose: (-pose[0], -pose[1])):
         try:
-            for name, a, b in ((f'over {square}, the camera above it', look, q), (f'back from over {square}', q, look)):
-                way_back(arm, board, pieces, position, name, a, b, jaw)
-            return q
+            ways_over(arm, board, pieces, position, square, above['q'], here, on, jaws)
+            return above
         except PlanError as exc:
             why = exc
     raise PlanError(f'the camera cannot go straight above {square}: {why}')
+
+
+def ways_over(arm, board, pieces, position, square, q, here, on, jaws):
+    """The ways from `here` to `q`, the camera above `square`, and on to `on`, its jaw empty: raises PlanError."""
+    for name, a, b, jaw in ((f'over {square}, the camera above it', here, q, jaws[0]),
+                            (f'on from over {square}', q, on, jaws[1])):
+        way_back(arm, board, pieces, position, name, a, b, jaw)
 
 
 def at_park(q, tolerance=REST_TOLERANCE):
@@ -2237,16 +2436,24 @@ def plan_steps(arm, board, pieces, position, moves, spot, tuck, here):
         for rise in lifts(rise, tall):
             try:
                 p = plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise)
-                p['clear_m'] = check_step(arm, board, pieces, occupied, p, here, tuck)
+                try:
+                    p['clear_m'] = check_step(arm, board, pieces, occupied, p, here, tuck)
+                except PlanError:
+                    if p.get('instead') is None:
+                        raise
+                    p = p['instead']             # held upright, a way is not clear: aslant, then
+                    p['clear_m'] = check_step(arm, board, pieces, occupied, p, here, tuck)
+                p.pop('instead', None)
                 break
             except PlanError as exc:
                 first, last = first or exc, exc
         else:
             raise PlanError(f'{first} (at any lift from {MIN_RISE * 1000:.0f} to {tall * 1000:.0f} mm)') from last
-        turn = math.degrees(p['place'].get('turn', 0.0))
+        turn, lean = math.degrees(p['place'].get('turn', 0.0)), math.degrees(p['aslant'])
         say(f'  {cb.NAMES[letter.lower()]} {a}: jaw {p["pick"]["tilt"]} deg from straight down, '
             f'closing {line_name(p["pick"]["line"])}; lifted {p["rise_mm"]} mm; {p["where"]}: jaw '
             f'{p["place"]["tilt"]} deg' + (f', the wrist turned {turn:.0f} deg' if turn >= 10 else '')
+            + (f', the piece {lean:.0f} deg aslant' if b != cb.CAPTURED and lean > ASLANT_KEEP else '')
             + f'; nothing nearer than {p["clear_m"] * 1000:.0f} mm on the way'
             + ('' if last is None else f' (another lift first: {last})'))
         if b != cb.CAPTURED:
@@ -3247,7 +3454,7 @@ def cmd_reach(args):
             alone = [k for k, v in (r or {}).items() if 'refused' in v and k not in ('low', 'high')]
             row.append('  ' if r is None else ' x' if 'refused' in r['high'] or 'refused' in r['low']
                        else ' ' + ''.join(letters.get(k, '?') for k in alone) if alone
-                       else f'{r["high"]["tilt_deg"]:2d}')
+                       else f'{r["high"]["tilt_deg"]:g}')
         say(f'   {rank + 1} ' + ' '.join(f'{c:>3}' for c in row))
     for n in refused:
         say(f'  {n}: ' + '; '.join(f'{k} grip: {v["refused"]}' for k, v in result[n].items() if 'refused' in v))
@@ -3398,6 +3605,11 @@ def stands_at(eye, founds, square, sizes, keep):
         return {'not_found': str(exc), 'too_far': True}
     except bf.NotFound as exc:
         return {'not_found': str(exc)}
+    return agreed(feet)
+
+
+def agreed(feet):
+    """A foot as each picture of one look has it, as one: 'off_mm' their mean; 'not_found', 'unsure': too far apart."""
     off = np.array([foot['off_mm'] for foot in feet])
     apart = float(np.linalg.norm(off - off[0], axis=1).max())
     if apart > LOOK_AGREE * 1000:
@@ -3405,34 +3617,71 @@ def stands_at(eye, founds, square, sizes, keep):
     return dict(feet[-1], off_mm=[round(float(v), 1) for v in off.mean(axis=0)])
 
 
+def hangs_at(arm, eye, founds, joints, square, sizes, shares, keep, hang=None, stays=True):
+    """
+    Where the foot of the dark piece in the jaws is over `square`, in each picture of a look (as stands_at; `joints`:
+    the arm's at each): board_find.find_held's answer, 'off_mm' their mean, 'hang' from the grip point to the foot, in
+    the hand's frame (m: it goes with the hand); or {'not_found': why}. `hang`: as an earlier look had it, if one did:
+    it is looked for near there and, not found, has as 'off_mm' where it is if it still hangs so, if that `stays`.
+    """
+    import board_find as bf  # noqa: PLC0415
+    arm.use_grip(grip_offset(sizes, True))
+    lever = sizes['grip_height_mm'] / 1000 + ARM_LOW         # gripped with the board taken for that much higher
+    feet, hangs, if_so = [], [], []
+    why = None
+    for (found, image, cib), q in zip(founds, joints):
+        turn, grip = arm.pose(q)[:3, :3], arm.pinch_at(q)
+        if hang is not None and stays:
+            hand = bf.hand_by_corners(found, square, cib, eye.k, eye.d)
+            if_so.append(found['board'].offset_mm(square, hand[:3, :3] @ (grip + turn @ hang) + hand[:3, 3]))
+        try:
+            feet.append(bf.find_held(image, found, square, sizes, shares, grip, lever, cib, eye.k, eye.d, keep,
+                                     None if hang is None else turn @ hang))
+            hangs.append(turn.T @ feet[-1]['hang'])
+        except bf.NotFound as exc:
+            why = why or str(exc)
+    got = {'not_found': why} if why else agreed(feet)
+    if 'off_mm' in got:
+        return dict(got, hang=np.mean(hangs, axis=0))
+    if if_so:
+        got['off_mm'] = [round(float(v), 1) for v in np.mean(if_so, axis=0)]
+    return got
+
+
 def foot_there(stands):
     """Whether the piece stands on its square at all, by stands_at's answer: surely where, or not, or too far off."""
     return any(n in stands for n in ('off_mm', 'unsure', 'too_far'))
 
 
-def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS, windows=(NEAR_SLIDE_MAX,), foot=None):
+def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS, windows=(NEAR_SLIDE_MAX,), foot=None,
+              held=None, last=None):
     """
     The arm still over `square`: the board found close by, near `board` (as the plans use
     it): within the first of `windows` (m), else the next. Returns (the board found, as the
     plans would use it, or None; the finder's answer or why not; the picture saved). With `foot`, (the
     sizes of the dark piece on it, the pixels the fingers are not over), also where that stands: in the
-    answer's 'stands' (stands_at).
+    answer's 'stands' (stands_at). With `held` (what hangs_at wants from the sizes on), where the foot of
+    the one in the jaws is: in its 'held'.
+    With `last`, the board as the look before this one at the square found it, near that first. `board` is what
+    the arm goes by, turned as the look over the whole board had it, and close by it is seen up to 4 deg from that:
+    2026-12-31 18:01, over a6, "the squares go on past where the board's edge should be", and nothing had moved.
+    Of 213 such looks, 12-22 to 12-31, 193 found the board near `board` alone, and 197 find it so.
     """
     import board_find as bf  # noqa: PLC0415
     import cv2  # noqa: PLC0415
-    prior = lowered(board)
+    tried = [(lowered(b), window) for b in (last, board) if b is not None for window in windows]
     for _ in range(LOOK_AGAIN + 1):
         shots = eye.pictures(arm, least=CLOSE_SETTLE_S)
         founds, why, unsteady = [], None, False
         for image, q in shots:
             cib = eye.camera_in_base(q)
             try:
-                for n, window in enumerate(windows):
+                for n, (prior, window) in enumerate(tried):
                     try:
                         found = bf.find_close(image, prior, cib, eye.k, eye.d, NEAR_RMS, corners_min, window)
                         break
                     except bf.NotFound:
-                        if n == len(windows) - 1:
+                        if n == len(tried) - 1:
                             raise
                 founds.append((found, image, cib))
             except bf.NotFound as exc:
@@ -3456,6 +3705,8 @@ def near_look(arm, eye, board, square, folder, name, corners_min=NEAR_CORNERS, w
     found, image, cib = founds[-1]
     if foot is not None:
         found['stands'] = stands_at(eye, founds, square, *foot)
+    if held is not None:
+        found['held'] = hangs_at(arm, eye, founds, [q for _, q in shots], square, *held)
     cv2.imwrite(str(path), bf.draw(image, found, cib, eye.k, eye.d))
     return planning(found['board']), found, path
 
@@ -3565,28 +3816,6 @@ def looks_needed(step, which, board):
             None if down_first is None else moved + needed(down_first))
 
 
-def looks_moved(step, which, board):
-    """
-    How far aside of its plan a step's looks moved the grip in all, over the square and down
-    at it (base x, y, m), as the trials kept them before they kept 'aim'.
-    """
-    def needed(off):
-        return -(off[0] * board.file_axis + off[1] * board.rank_axis)[:2] / 1000
-    moved = np.zeros(2)
-    for look, slanted in ((step.get(f'near_{which}') or {}, True), (step.get(f'down_{which}') or {}, False)):
-        piece = look.get('piece') or {}
-        if piece.get('found'):
-            if 'moved_mm' in piece:
-                moved = moved + needed(piece['jaw_off_mm'])
-            continue
-        tries = look.get('tries') or []
-        for i, t in enumerate(tries):
-            if ('jaw_off_mm' in t and (i < len(tries) - 1 or (slanted and t.get('slant')))
-                    and not t.get('not_planned') and not t.get('too_far')):
-                moved = moved + needed(t['jaw_off_mm'])
-    return moved
-
-
 def landed_offset(trial, square):
     """
     Where the trial's looks after the move found the piece put on `square`, (toward h, toward 8)
@@ -3618,10 +3847,14 @@ def aim_samples(folder=None):
     """
     The trials' looks over and down at each square, oldest first, as Aim learns from them:
     {'which', 'at' (the square's middle, base x, y), 'hover', 'pinch' (the grip shift each
-    look needed, or None), 'landed' (a place: the shift its piece needed to land centred, where
-    its landing was measured, else None), m, 'pair' (whether what one look needed beyond the other
-    is to be learned from them)}. From each step's 'aim' where kept, as judged again where it was
-    (looks_again), else worked out from its looks.
+    look needed, or None), 'landed' (a place: the shift its piece needed to land centred, hanging straight
+    under the grip, where its landing was measured, else None), m, 'pair' (whether what one look needed
+    beyond the other is to be learned from them)}. From each step's 'aim' where kept, as judged again where
+    it was (looks_again), else worked out from its looks.
+    A landing teaches only where the camera saw how the piece hung in the jaws ('hang'). Until 2026-12-31
+    it did not look, and learned how each piece happened to hang as if that were the arm's: on the 20
+    landings with others before them near there, the piece came down 3.9 mm from where the jaws were aimed
+    with what was learned, and 3.7 without; a6a5 went from 5.0 to 8.1 by what a7a6 had taught.
     """
     folder = TRIALS if folder is None else pathlib.Path(folder)
     samples, boards, again = [], {}, looks_again(folder)
@@ -3645,8 +3878,9 @@ def aim_samples(folder=None):
                 if not square or square in (cb.CAPTURED, 'off the board'):
                     continue
                 kept = (step.get('aim') or {}).get(which)
+                hang = None if kept is None else _xy_m(kept.get('hang_mm'))
                 landed = (landed_offset(trial, square) if which == 'place' and step.get('placed')
-                          and trial.get('outcome') == 'done' else None)
+                          and trial.get('outcome') == 'done' and hang is not None else None)
                 if kept is not None:
                     kept = {**kept, **((again.get(path.stem) or {}).get(k) or {}).get(which, {})}
                     hover, pinch, at = _xy_m(kept.get('hover_mm')), _xy_m(kept.get('pinch_mm')), kept.get('at_mm')
@@ -3656,7 +3890,7 @@ def aim_samples(folder=None):
                     if board is None:
                         continue
                     (hover, pinch), at = looks_needed(step, which, board), board.centre_of(square)[:2] * 1000
-                    released = looks_moved(step, which, board) if landed is not None else None
+                    released = None
                 by_a_hand = above = False
                 hands = step.get('by_hand') or {}
                 hand = hands.get(which) or {}
@@ -3665,11 +3899,11 @@ def aim_samples(folder=None):
                     hand, above = hands['above'], True
                 if landed is not None and board_of(name) is not None and released is not None:
                     board = board_of(name)
-                    landed = released + -(landed[0] * board.file_axis + landed[1] * board.rank_axis)[:2] / 1000
+                    landed = released + hang - (landed[0] * board.file_axis + landed[1] * board.rank_axis)[:2] / 1000
                 elif hand.get('moves') and kept is not None and (hand.get('held') or which == 'place' and step.get('placed')):
                     # Moved by hand until it was right: that is where it should go, less how far off its
-                    # square's middle the piece itself stood.
-                    stood = _xy_m(kept.get('piece_mm')) if which == 'pick' else None
+                    # square's middle the piece itself stood; or, put down, how far aside it hung in the jaws.
+                    stood = _xy_m(kept.get('piece_mm')) if which == 'pick' else None if hang is None else -hang
                     landed, by_a_hand = released if stood is None else released - stood, True
                 else:
                     landed = None
@@ -3690,8 +3924,9 @@ class Aim:
     """
     Where the arm needs its grip, learned from its own camera's looks (the trials): for each
     pick and place, how far aside of the plan the look over the square found the hover needed
-    the grip, and the look down at it the pinch; and for a place whose landing was measured
-    (the laptop camera, make chess-look), how far it needed it for the piece to land centred.
+    the grip, and the look down at it the pinch; and for a place whose landing was measured, and
+    the piece seen hanging in the jaws before, how far a piece hanging straight would have needed it
+    to land centred.
     A new pick or place is aimed by the shifts near it, nearest and newest counting most, each
     turned with the arm (along its reach and round its pan axis). The look over it then expects
     what the hover sees to differ from where the grip goes down as before, and the look down at
@@ -3810,7 +4045,8 @@ class NearLooks:
     the jaw closes or opens, again. Picking a piece with a round top (ROUND_TOPS), it looks
     at the piece itself: over it, it moves the grip onto it, and down there it says whether the
     jaws are round it, or where to come down instead. Otherwise, and where it lets go, at the
-    board's corners close by, and moves the grip onto the square.
+    board's corners close by, and moves the grip onto the square; where it lets go of a dark piece, that
+    piece's foot, where it sees it (HELD_SHARES).
     """
 
     def __init__(self, eye, pieces, folder, aim=None, looking=True):
@@ -3824,6 +4060,7 @@ class NearLooks:
         self.expect = None       # what the last time down needed beyond what the look over it saw (m)
         self.stands = np.zeros(3)  # how far from its square's middle the piece was seen to stand (m, base frame)
         self.stood = False       # whether the last look over it saw its foot there, surely where or not
+        self.hang = None         # from the grip point to the held piece's foot, as last seen (m, in the hand's frame)
         self.asking = False      # the person at the arm is asked before it goes down: what is in the way is told
         self.short = None        # ... where the jaws are left, and why; None if they are over the piece
 
@@ -4179,7 +4416,8 @@ class NearLooks:
         square, up = p['from'], plan['board'].up
         board, aim = p.get('board_pick', plan['board']), (p.get('aim') or {}).get('pick') or {}
         seen, found, path = near_look(arm, self.eye, board, square, self.folder, f'{k}-pick-{square}-again{n}',
-                                      foot=(p['sizes'], self.clear_of_fingers(p['pick']['jaw'])))
+                                      foot=(p['sizes'], self.clear_of_fingers(p['pick']['jaw'])),
+                                      last=p.get('seen_pick'))
         if seen is None:
             say(f'  the close look over {square} did not find the board ({found})')
             return p, {'tries': [{'not_found': found, 'picture': plain_path(path)}]}, None
@@ -4224,6 +4462,7 @@ class NearLooks:
         if which == 'pick':
             self.tried, self.needs, self.expect, self.hovered, self.known = [], None, None, None, False
             self.stands, self.stood, self.short = np.zeros(3), False, None
+        self.hang = None
         if (which == 'place' and p['to'] == cb.CAPTURED) or not self.looking:
             return p, None
         piece = None
@@ -4238,7 +4477,8 @@ class NearLooks:
         """
         At step k's hover, the board close by: (the step, planned again if the jaw was off; what was seen).
         Picking, the grip goes onto the piece where it stands on its square, if that was seen (stands_on), and
-        the pieces beside it are taken to stand where the camera sees the board, moved or not.
+        the pieces beside it are taken to stand where the camera sees the board, moved or not. Putting one down,
+        the grip goes aside for how the piece hangs in the jaws, if that was seen (foot_over).
         """
         square = p['from'] if which == 'pick' else p['to']
         board = p.get(f'board_{which}', plan['board'])
@@ -4250,12 +4490,15 @@ class NearLooks:
         tries = []
         for attempt in range(NEAR_TRIES + 1):
             seen, found, path = near_look(arm, self.eye, board, square, self.folder,
-                                          f'{k}-{which}-{square}-{attempt}', foot=None if attempt else foot)
+                                          f'{k}-{which}-{square}-{attempt}', foot=None if attempt else foot,
+                                          held=self.in_jaws(arm, p) if which == 'place' else None,
+                                          last=p.get(f'seen_{which}'))
             if seen is None:
                 tries.append({'not_found': found, 'picture': plain_path(path)})
                 say(f'  the close look over {square} did not find the board ({found}): down '
                     + ('as planned' if attempt == 0 else 'where the last one put it'))
                 break
+            p[f'seen_{which}'] = seen            # for the next look at it, and the picture of where it landed
             h, r = seen.offset_mm(square, board.centre_of(square))
             off = math.hypot(h, r)
             needed = -(h * seen.file_axis + r * seen.rank_axis) / 1000
@@ -4267,6 +4510,8 @@ class NearLooks:
                 f'square, {h:+.1f} toward h, {r:+.1f} toward 8')
             if 'stands' in found:
                 self.stands_on(p, seen, found['stands'], tries[-1])
+            if 'held' in found:
+                self.hangs_on(p, found['held'], tries[-1])
             keep = NEAR_KEEP if which == 'place' else PIECE_KEEP
             if expect is not None:
                 # Aimed: the hover sees what the pinch will need less what it saw before. Where it
@@ -4326,7 +4571,58 @@ class NearLooks:
                 break
             be_over(arm, p[which]['hover'], way_over(arm, plan, k, p, which),
                     f'over {square}, where the camera sees it')
+        if self.hang is not None and aslant(arm, p['pick'], p['place']) <= HANG_STAYS:
+            p = self.foot_over(arm, plan, k, p, tries[-1])
         return p, {'tries': tries}
+
+    def in_jaws(self, arm, p):
+        """What near_look needs to look for the foot of step p's piece in the jaws; None for one not found so."""
+        shares = HELD_SHARES.get(p['piece'])
+        if shares is None:
+            return None
+        stays = aslant(arm, p['pick'], p['place']) <= HANG_STAYS
+        return p['sizes'], shares, self.clear_of_fingers(arm.positions()[arm.gripper]), self.hang, stays
+
+    def hangs_on(self, p, held, look):
+        """How step p's piece was seen to hang in the jaws (hangs_at), kept in the look's record and for the grip."""
+        look['held'] = {n: v for n, v in held.items() if n not in ('rim', 'hang')}
+        if 'hang' not in held:
+            if 'off_mm' not in held:             # nor by an earlier look
+                say(f"    the camera does not see the {cb.NAMES[p['piece'].lower()]}'s foot in the jaws "
+                    f"({held['not_found']}): it goes by the jaws")
+            return
+        self.hang = held['hang']
+        look['held']['hang_mm'] = [round(float(v) * 1000, 1) for v in self.hang]
+
+    def foot_over(self, arm, plan, k, p, look):
+        """
+        Over the square step k's piece goes to: the grip moved as far aside as the piece was seen to hang aside in the
+        jaws (hang), the other way, so that its foot comes down on the square's middle, not under the jaws. The arm goes
+        there with the next move (put_down's be_over). Returns the step, as it was if that way is not clear.
+        """
+        name, board = cb.NAMES[p['piece'].lower()], p.get('board_place', plan['board'])
+        hangs = flat(arm.pose(p['place']['pinch'])[:3, :3] @ self.hang, board.up)
+        off = float(np.linalg.norm(hangs)) * 1000
+        h, r = float(hangs @ board.file_axis) * 1000, float(hangs @ board.rank_axis) * 1000
+        said = f'    the {name} hangs {off:.1f} mm aside in the jaws, {h:+.1f} toward h, {r:+.1f} toward 8'
+        if off < AIM_MIN * 1000:
+            say(said)
+            return p
+        new = dict(p)
+        try:
+            new['place'] = aside(arm, p, 'place', -hangs)
+            check_again(arm, board, self.pieces, plan, k, new, 'place', p['place']['hover'])
+        except (PlanError, kin.Unreachable) as exc:
+            look['foot_not_planned'] = str(exc)
+            say(f'{said}; the grip is not moved for it up here ({exc})')
+            return p
+        say(f'{said}: the grip goes as far the other way')
+        look['foot_moved_mm'] = round(off, 1)
+        aim = (p.get('aim') or {}).get('place')
+        if aim is not None:
+            aim['shift'] = aim['shift'] - hangs
+        plan['steps'][k] = new
+        return new
 
     def stands_on(self, p, seen, stands, look, otherwise='taken to be its middle'):
         """
@@ -4384,7 +4680,8 @@ class NearLooks:
         Down at the piece, the board close by: (the step, moved if the jaw was off; what was
         seen). The camera sees the square against the jaw where it is now (the joints read).
         Where it lets go, off more than DOWN_KEEP, the grip point is moved by as much (aside:
-        nothing else about the grip changes), nudged, and looked at again.
+        nothing else about the grip changes), nudged, and looked at again. Off is then the foot of
+        the piece in the jaws, where that is seen, or was over the square; else the jaw.
         """
         square = p['from'] if which == 'pick' else p['to']
         board = p.get(f'board_{which}', plan['board'])
@@ -4392,7 +4689,9 @@ class NearLooks:
         for attempt in range(moves + 1):
             seen, found, path = near_look(arm, self.eye, board, square, self.folder,
                                           f'{k}-{which}-{square}-down{attempt or n or ""}',
-                                          corners_min=NEAR_GRIP_CORNERS, windows=(DOWN_SLIDE_MAX, NEAR_SLIDE_MAX))
+                                          corners_min=NEAR_GRIP_CORNERS, windows=(DOWN_SLIDE_MAX, NEAR_SLIDE_MAX),
+                                          held=self.in_jaws(arm, p) if which == 'place' else None,
+                                          last=p.get(f'seen_{which}'))
             if seen is None:
                 tries.append({'not_found': found, 'picture': plain_path(path)})
                 if which == 'pick':
@@ -4400,6 +4699,7 @@ class NearLooks:
                 say(f'    down at {square}, the camera did not find the board ({found}): '
                     + ('as it is' if attempt == 0 else 'where the last look put it'))
                 break
+            p[f'seen_{which}'] = seen
             # Where the grip point is by the joints, not by the plan's board: put over by hand from above, the
             # jaw goes down where no board has the square (2026-12-27 19:19, e7: moved 14 mm toward h, said
             # to be 8 mm off toward a, and learned so).
@@ -4421,6 +4721,18 @@ class NearLooks:
                     said = f', {np.linalg.norm(self.needs) * 1000:.1f} off the {cb.NAMES[p["piece"].lower()]}'
             say(f'    down at {square}, the camera sees the jaw {off:.1f} mm off the square{said} '
                 f'({h:+.1f} toward h, {r:+.1f} toward 8; {found["how"]})')
+            held = found.get('held') or {}
+            if held:
+                self.hangs_on(p, held, tries[-1])
+            if 'off_mm' in held:
+                # It lands where its foot is, not where the jaw is.
+                jaw, (h, r) = shift, held['off_mm']
+                off, shift = math.hypot(h, r), -(h * seen.file_axis + r * seen.rank_axis) / 1000
+                if aim is not None:
+                    aim['hang'] = jaw - shift
+                say(f'      the foot of the {cb.NAMES[p["piece"].lower()]} in it {off:.1f} mm off its middle, {h:+.1f} '
+                    f'toward h, {r:+.1f} toward 8'
+                    + ('' if 'hang' in held else f', if it hangs as over the square ({held["not_found"]})'))
             if landed is not None:
                 # Where the pieces put down here before landed centred, not where this camera
                 # sees the square's middle: the jaw lets go that much aside of it.
@@ -4920,6 +5232,112 @@ def put_down(arm, plan, k, p, step, near, done, jaw, goal, correct=False):
     return p
 
 
+class Landings:
+    """
+    On the way back from each piece put on a square, a picture of it from straight above, the board's corners round
+    it: where it landed is worked out from that later, by a click (landings.py). It asks nothing. A way that is not
+    clear, or a picture that fails, is said in one line and done without. Only what stops the arm on any leg stops
+    it here: a fault of its own, and Stop.
+    """
+
+    def __init__(self, eye, pieces, folder, trial):
+        self.eye, self.pieces, self.folder, self.trial = eye, pieces, folder, trial
+
+    @staticmethod
+    def about(plan, k, p):
+        """
+        Step k's piece just let go: what then stands on the board, the pose the arm is in, up over that piece, the
+        one it goes on to, and how wide its jaw is on the way from the one and to the other.
+        """
+        standing = dict(occupied_at(plan['position'], plan['steps'], k), **{p['to']: p['piece']})
+        here, jaw = p['place']['hover'], p['place']['jaw']
+        if k + 1 == len(plan['steps']):
+            return standing, here, plan['park'], (jaw, jaw)
+        then = plan['steps'][k + 1]['pick']
+        return standing, here, then['hover'], (jaw, then['jaw'])
+
+    def plan(self, arm, plan):
+        """
+        For each step, where the camera looks at its piece from once it stands ('above', plan_above's), and the ways
+        there and on, checked as its legs are. Where there is none the step has None, and says why ('not_above').
+        """
+        look = dict(plan['look'], gripper=plan['park']['gripper'])     # its jaw closes on the way, as to where it waits
+        for k, p in enumerate(plan['steps']):
+            p['above'] = None
+            if p['to'] == cb.CAPTURED:
+                continue
+            standing, *ways = self.about(plan, k, p)
+            try:
+                p['above'] = plan_above(arm, self.eye, plan['board'], self.pieces, standing, p['to'], look, *ways)
+                say(f'  ok  the camera straight above {p["to"]} on the way back, for a picture of where it landed')
+            except Exception as exc:  # noqa: BLE001  (an extra: whatever is wrong with it, the move is made without)
+                p['not_above'] = str(exc)
+                say(f'  no picture of where the {cb.NAMES[p["piece"].lower()]} lands on {p["to"]}: {exc}')
+
+    def there(self, arm, plan, k, p):
+        """
+        The view for step k's piece as the arm has that square there, by what it learned and saw on its way down:
+        as planned, the camera stood 10 to 23 mm beside the piece in the seven pictures of 2026-12-27 to 12-31, and
+        so moved it would have stood 0 to 7 in six of them. That way not clear, as planned. Raises PlanError.
+        """
+        standing, *ways = self.about(plan, k, p)
+        square, board, above = p['to'], p.get('board_place', plan['board']), p['above']
+        try:
+            q = arm.camera_above(self.eye, board.centre_of(square), board.up, above['height'], above['row'], above['q'])
+            ways_over(arm, board, self.pieces, standing, square, q, *ways)
+        except (PlanError, kin.Unreachable):
+            q = above['q']
+            ways_over(arm, board, self.pieces, standing, square, q, *ways)
+        return q
+
+    def take(self, arm, plan, k, p, done):
+        """
+        Step k's piece just put down, the arm up over it: on to straight above it, and there, still, the picture.
+        The next leg goes on from there. What came of it goes into `done`.
+        """
+        if p['to'] == cb.CAPTURED:
+            return
+        square, name, began = p['to'], cb.NAMES[p['piece'].lower()], time.monotonic()
+        if p.get('above') is None:                       # said before the go
+            done['landing'] = {'not_taken': p.get('not_above')}
+            return
+        q = picture = None
+        # The piece stands: whatever is wrong with the view or its picture, the move goes on. Not so the motion
+        # between the two: what goes wrong there is the arm's.
+        try:
+            q = self.there(arm, plan, k, p)
+        except Exception as exc:  # noqa: BLE001
+            why = exc
+        if q is not None:
+            arm.move(q, label=f'over {square}, the camera straight above it')
+            try:
+                picture = self.picture(arm, plan, k, p)
+            except Exception as exc:  # noqa: BLE001
+                why = exc
+        if picture is None:
+            done['landing'] = {'not_taken': str(why)}
+            say(f'  no picture of where the {name} landed on {square}: {why}')
+            return
+        done['landing'] = {'picture': plain_path(picture), 'took_s': round(time.monotonic() - began, 1)}
+        say(f'  the picture to measure where the {name} landed on {square}: {plain_path(picture)}')
+
+    def picture(self, arm, plan, k, p):
+        """Straight above step k's piece, the picture to click it in, all a click needs beside it: its path."""
+        import landings  # noqa: PLC0415
+        square, name = p['to'], f'{k}-landed-{p["to"]}'
+        view = seen_from_above(arm, self.eye, p.get('board_place', plan['board']), square, self.folder, name,
+                               last=p.get('seen_place'))
+        shown, asked = landings.ask(view, square, cb.NAMES[p['piece'].lower()], p['sizes'])
+        fingers = grid_keep_out(self.eye.warm, view['joints'])
+        offer = landings.offered(view, square, p['piece'], p['sizes'], None if fingers is None else ~fingers)
+        if offer:
+            at = landings.click_at(asked, offer['offset_mm'])
+            asked['offer'] = {'at_px': [round(float(v), 1) for v in at], 'by': offer['by']}
+        asked.update({'from': view['from'], 'trial': self.trial, 'move': plan['move'],
+                      'taken': datetime.datetime.now().isoformat(timespec='seconds')})
+        return landings.keep(self.folder, name, shown, asked)
+
+
 def open_to_look(arm, plan):
     """
     At the look: the empty jaw opened wide, out of the camera's way. Something in it (a stopped move's
@@ -4940,11 +5358,12 @@ def go_wait(arm, plan, straight=True):
     arm.move(plan['park'], label=f'to {place_name(plan["park"])}', clip=False)
 
 
-def run_move(arm, plan, args, seen, look=None, near=None):
+def run_move(arm, plan, args, seen, look=None, near=None, measure=None):
     """
     Drive a planned move. What happens goes into `seen` as it happens. At the plan's look,
     `look(arm, plan)` gives the plan to go on with (planned again on the board where it is
-    now). `near` (NearLooks) looks again over each square before going down, and down there.
+    now). `near` (NearLooks) looks again over each square before going down, and down there;
+    `measure` (Landings) takes a picture of each piece from straight above once it stands.
     The move done, or stopped with the jaw empty over the board (the board not found, a piece
     missed), the arm goes to where it waits for the next one (the plan's `park`): `waits` in `seen`.
     """
@@ -4982,7 +5401,7 @@ def run_move(arm, plan, args, seen, look=None, near=None):
         arm.move(p['pick']['hover'], label=f'over {p["from"]}')
         try:
             p, jaw, goal = pick_up(arm, plan, k, p, step, near, done, correct, args.step or correct)
-            put_down(arm, plan, k, p, step, near, done, jaw, goal, correct)
+            p = put_down(arm, plan, k, p, step, near, done, jaw, goal, correct)
         except EmptyJaw as exc:
             p = plan['steps'][k]
             if done.get('dropped'):
@@ -4996,6 +5415,8 @@ def run_move(arm, plan, args, seen, look=None, near=None):
             go_wait(arm, plan, bool(done.get('dropped')) or p['missed'] == 'straight')
             seen['waits'] = True
             raise
+        if measure is not None:
+            measure.take(arm, plan, k, p, done)
         if p['to'] == cb.CAPTURED and k + 1 < len(plan['steps']):
             say('  (the captured piece is off the board)')
     go_wait(arm, plan)
@@ -5008,6 +5429,7 @@ def plan_record(plan):
     return [{'piece': cb.NAMES[p['piece'].lower()], 'from': p['from'],
              'to': 'off the board' if p['to'] == cb.CAPTURED else p['to'],
              'pick_tilt_deg': p['pick']['tilt'], 'place_tilt_deg': p['place']['tilt'],
+             'aslant_deg': round(math.degrees(p['aslant']), 1),
              'line': line_name(p['pick']['line']),
              'place_line': line_name(p['place']['line']),
              'carry_turn_deg': round(math.degrees(p['place'].get('turn', 0.0)), 1),
@@ -5015,7 +5437,8 @@ def plan_record(plan):
              'jaw_open_deg': round(math.degrees(p['pick']['jaw']), 1),
              'targets': {k: pp.rounded(v) for k, v in (
                  ('over_from', p['pick']['hover']), ('pick', p['pick']['pinch']),
-                 ('over_to', p['place']['hover']), ('place', p['place']['pinch']))}}
+                 ('over_to', p['place']['hover']), ('place', p['place']['pinch']),
+                 *((('above', p['above']['q']),) if p.get('above') else ()))}}
             for p in plan['steps']]
 
 
@@ -5026,8 +5449,8 @@ def plan_legs(arm, plan):
     takes over it ('s'; closing on a piece and letting go of it, a fraction of a second more) and, where a
     piece is gripped or let go, its step's number ('grip', 'let_go').
     What only the way there tells is not in it: the aim and the looks close by put a grip right by a few
-    mm, and one that misses comes again. The order is run_move's, pick_up's and put_down's: a change there
-    is one here too (test_chess.HandedOut drives a move and holds the two against each other).
+    mm, and one that misses comes again. The order is run_move's, pick_up's, put_down's and Landings': a
+    change there is one here too (test_chess.HandedOut drives a move and holds the two against each other).
     """
     legs, at = [], {n: float(plan['start'][n]) for n in arm.names}
 
@@ -5062,6 +5485,8 @@ def plan_legs(arm, plan):
         go(f'Puts the {name} down', place['pinch'], bus.SPEED / 2)
         go('Lets go', {arm.gripper: place['jaw']}, let_go=k)
         go('Up again', place['hover'], bus.SPEED / 2)
+        if p.get('above'):
+            go(f'The camera straight above the {name}, for a picture of where it landed', p['above']['q'])
     go(f'To {place_name(plan["park"])}', plan['park'])
     return legs
 
@@ -5175,6 +5600,7 @@ def capture_row(arm, board, pieces, position, moves, reach, done=()):
 
 
 def cmd_move(args):
+    import landings  # noqa: PLC0415
     pieces = load_pieces(args.pieces)
     measured, board_record, board_path = load_board(args.board, pieces, plan=False)
     reach = load_reach(board_path)
@@ -5203,7 +5629,7 @@ def cmd_move(args):
     if done:
         record['done_before'] = list(done)      # the squares whose pieces an earlier try moved already
     path = TRIALS / f'chess-{stamp()}.yaml'
-    seen, eye, side = {}, None, None
+    seen, eye, side, folder = {}, None, None, None
     hand_out(arm, None)
     try:
         q0 = check_start(arm)
@@ -5221,11 +5647,14 @@ def cmd_move(args):
         except PlanError as exc:
             raise PlanError(f'{exc}.{fold_advice(arm, q0)}') from exc
         move = plan['move']
-        hand_out(arm, plan)
         folder = OUT / f'look-move-{stamp()}'
         eye = None if args.no_look else WristCamera(camera)
-        # Each extra has its own switch, and the move goes on without it (no second camera,
-        # no wrist camera): ARGS=--no-look, --no-close-looks, --no-aim, --no-landings, --no-side-camera.
+        # Each extra has its own switch, and the move goes on without it (no second camera, no wrist
+        # camera): ARGS=--no-look, --no-close-looks, --no-aim, --no-landings, --no-measure, --no-side-camera.
+        measure = Landings(eye, pieces, folder, path.name) if eye and getattr(args, 'measure', True) else None
+        if measure:
+            measure.plan(arm, plan)
+        hand_out(arm, plan)
         looking = not args.no_look and getattr(args, 'close_looks', True)
         then = 'the camera close by corrects it' if looking else 'as planned'
         if not args.no_look and not looking:
@@ -5272,6 +5701,8 @@ def cmd_move(args):
                 return plan_
             again = on_a_spot(spots, lambda spot: plan_from_look(
                 arm_, planning(now), pieces, plan_, spot))
+            if measure:
+                measure.plan(arm_, again)
             record['plan_after_look'] = plan_record(again)
             hand_out(arm_, again, after_look=True)
             return again
@@ -5298,7 +5729,7 @@ def cmd_move(args):
         if near is not None:
             near.ready(plan)
         say(f'\n  Hand on the power switch. {under_way(q0, plan)}')
-        run_move(arm, plan, args, seen, look=None if args.no_look else look, near=near)
+        run_move(arm, plan, args, seen, look=None if args.no_look else look, near=near, measure=measure)
         record['outcome'] = 'done'
         record['position_after'] = cb.to_fen(plan['after'])
         OUT.mkdir(parents=True, exist_ok=True)
@@ -5307,7 +5738,9 @@ def cmd_move(args):
         if side:
             record['landed'] = side.landed(plan['position'], plan['after'], pieces)
         last = plan['steps'][-1]['to']
-        if last != cb.CAPTURED and not any('offset_mm' in r for r in record.get('landed', [])):
+        if any('picture' in s.get('landing', {}) for s in seen['steps']):
+            say('  How far did it land? Click it in its picture, now or later: make chess-landed, or the chess app')
+        elif last != cb.CAPTURED and not any('offset_mm' in r for r in record.get('landed', [])):
             say(f'  How far did it land? make chess-look SQUARE={last}')
     except KeyboardInterrupt:
         arm.hold()
@@ -5334,7 +5767,7 @@ def cmd_move(args):
                 step['aim'] = aim_record(step['aim'])
         record['ended'] = datetime.datetime.now().isoformat(timespec='seconds')
         if record['outcome'] is not None or 'plan' in record:
-            path.write_text(yaml.safe_dump(plain(record), sort_keys=False))
+            landings.save_trial(path, plain(record), OUT, folder)
             say(f'  saved {plain_path(path)}')
         try:
             if waits:
@@ -5408,19 +5841,8 @@ def cmd_rest(args):
 
 # ------------------------------------------------------------------ look
 
-def square_off_to(board, square, along_files, along_ranks):
-    """The square a point that far from `square`'s centre is on, when not `square` itself:
-    its name, or 'off the board'; None when it is on `square`."""
-    f0, r0 = cb.parse_square(square)
-    step = board.square * 1000
-    f, r = f0 + round(along_files / step), r0 + round(along_ranks / step)
-    if (f, r) == (f0, r0):
-        return None
-    return cb.square_name(f, r) if 0 <= f < 8 and 0 <= r < 8 else 'off the board'
-
-
-def click_point(image, title):
-    """One click in a window: (u, v) or None (Q, or no window)."""
+def click_point(image, title, where):
+    """A click in a window, in the middle of the piece's `where` (landings.WHERE): (u, v) or None (Q, or no window)."""
     import cv2  # noqa: PLC0415
     clicked = []
 
@@ -5433,7 +5855,7 @@ def click_point(image, title):
         view = image.copy()
         if clicked:
             cv2.drawMarker(view, clicked[0], (0, 0, 255), cv2.MARKER_CROSS, 18, 2)
-        cv2.putText(view, 'click the top centre of the piece; Enter keeps it, Q skips', (10, 22),
+        cv2.putText(view, f'click the middle of its {where}; Enter keeps it, Q skips', (10, 22),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
         cv2.imshow(title, view)
         key = cv2.waitKey(30) & 0xFF
@@ -5443,33 +5865,6 @@ def click_point(image, title):
         if key in (ord('q'), 27):
             close_windows(title)
             return None
-
-
-def pixel_on_plane(u, v, k, d, camera_in_frame, point, normal):
-    """Where the ray through pixel (u, v) meets a plane, in the frame the camera is given in."""
-    import cv2  # noqa: PLC0415
-    ray = cv2.undistortPoints(np.array([[[u, v]]], np.float64), k, d).reshape(2)
-    direction = camera_in_frame[:3, :3] @ np.array([ray[0], ray[1], 1.0])
-    origin = camera_in_frame[:3, 3]
-    t = float((np.asarray(point) - origin) @ normal) / float(direction @ normal)
-    return origin + t * direction
-
-
-class CloseUp:
-    """The picture round its pixel `at`, enlarged to click in: `to` its pixels from the whole one's, and `back`."""
-
-    def __init__(self, image, at):
-        import cv2  # noqa: PLC0415
-        u, v = self.corner = [int(np.clip(round(float(c)) - CLICK_HALF, 0, size - 2 * CLICK_HALF))
-                              for c, size in zip(at, image.shape[1::-1])]
-        self.image = cv2.resize(image[v:v + 2 * CLICK_HALF, u:u + 2 * CLICK_HALF], None, fx=CLICK_SCALE,
-                                fy=CLICK_SCALE, interpolation=cv2.INTER_CUBIC)
-
-    def to(self, px):
-        return (np.asarray(px, float) - self.corner + 0.5) * CLICK_SCALE - 0.5
-
-    def back(self, px):
-        return (np.asarray(px, float) + 0.5) / CLICK_SCALE - 0.5 + self.corner
 
 
 def look_by_hand(args, board, record, board_path):
@@ -5535,14 +5930,37 @@ def look_by_hand(args, board, record, board_path):
     return {'image': image, 'camera': camera_in_base, 'k': k, 'd': d, 'board': board, 'from': result, 'folder': folder}
 
 
+def seen_from_above(arm, eye, board, square, folder, name, last=None):
+    """
+    The arm still, its camera straight above `square`, near `board` (as the plans use it) or `last` (as near_look
+    has them): the picture as landings.ask takes it ('image', 'camera', 'k', 'd', 'board'), what the record says of
+    it ('from'), and for landings.offered the board's corners in it ('found') and the joints it was taken at
+    ('joints', and 'by_joints', the camera's pose by them). Saved in `folder` as near_look does. Raises
+    RuntimeError: no picture, or no board in it.
+
+    The camera's place over the board is taken by the corners, not by the joints: those had its tilt 3 deg wrong in
+    two real pictures (2026-12-27), and the top of the king 2 mm off.
+    """
+    import board_find as bf  # noqa: PLC0415
+    import cv2  # noqa: PLC0415
+    _, found, _ = near_look(arm, eye, board, square, folder, name, last=last)
+    if isinstance(found, str):
+        raise RuntimeError(found)
+    q = yaml.safe_load((folder / f'{name}-raw.yaml').read_text())['joints_rad']
+    by_joints = eye.camera_in_base(q)
+    return {'image': cv2.imread(str(folder / f'{name}-raw.png')), 'k': eye.k, 'd': eye.d, 'board': found['board'],
+            'camera': bf.by_corners_alone(found, square, by_joints, eye.k, eye.d), 'found': found, 'joints': q,
+            'by_joints': by_joints, 'folder': folder,
+            'from': {'camera_from': f'the arm, from straight above, the board from {found["how"]}',
+                     'corners_rms_mm': round(float(found['rms_mm']), 1)}}
+
+
 def look_from_above(args, measured, board_path, pieces, position, what):
     """
     The picture from the arm by itself: over the board as a move starts, on until its camera is straight
     above the piece, then back to where it waits for the next move. As look_by_hand gives it, or None
     where the arm was stopped or did not find the board in the picture: it has said why.
     """
-    import board_find as bf  # noqa: PLC0415
-    import cv2  # noqa: PLC0415
     board = planning(as_seen(measured, load_seen(board_path)))
     port = args.port or bus.find_port()
     arm = ChessArm(port)
@@ -5556,7 +5974,7 @@ def look_from_above(args, measured, board_path, pieces, position, what):
         look = look_pose(measured, q0)
         try:
             plan = plan_start(arm, board, pieces, position, q0, look, look if args.wait == 'board' else None)
-            above = plan_above(arm, eye, board, pieces, position, args.square, look)
+            above = plan_above(arm, eye, board, pieces, position, args.square, look)['q']
         except PlanError as exc:
             raise PlanError(f'{exc}.{fold_advice(arm, q0)}') from exc
         say(f'  ok  the camera straight above the {what}, and back')
@@ -5566,23 +5984,15 @@ def look_from_above(args, measured, board_path, pieces, position, what):
         run_move(arm, dict(plan, steps=[], park=look), types.SimpleNamespace(step=False), {})
         arm.move(above, label=f'over {args.square}, the camera straight above it')
         try:
-            _, found, _ = near_look(arm, eye, board, args.square, folder, 'above')
+            view, why = seen_from_above(arm, eye, board, args.square, folder, 'above'), None
         except RuntimeError as exc:         # no picture: the arm does not stay over the piece for that
-            found = str(exc)
+            why = exc
         arm.move(look, label='back from over it', clip=False)
         if plan['wait'] is None:
             go_wait(arm, plan)
         waits = True
-        if isinstance(found, str):
-            raise RuntimeError(f'the piece on {args.square} was not measured: {found}')
-        # The camera's place over the board by the corners, not by the joints: those had its tilt 3 deg wrong
-        # in two real pictures (2026-12-27), and the top of the king 2 mm off.
-        q = yaml.safe_load((folder / 'above-raw.yaml').read_text())['joints_rad']
-        camera = bf.by_corners_alone(found, args.square, eye.camera_in_base(q), eye.k, eye.d)
-        view = {'image': cv2.imread(str(folder / 'above-raw.png')), 'camera': camera, 'k': eye.k, 'd': eye.d,
-                'board': found['board'], 'folder': folder,
-                'from': {'camera_from': f'the arm, from straight above, the board from {found["how"]}',
-                         'corners_rms_mm': round(float(found['rms_mm']), 1)}}
+        if why is not None:
+            raise RuntimeError(f'the piece on {args.square} was not measured: {why}')
     except KeyboardInterrupt:
         arm.hold()
         say('\n  stopped')
@@ -5603,66 +6013,52 @@ def look_from_above(args, measured, board_path, pieces, position, what):
     return view
 
 
-def click_typed(path, what, wide):
+def click_typed(path, what, asked):
     """
     The click asked for at the input, no window: the chess app shows the picture on its page and types
-    the pixel clicked. (u, v) in that picture, or None. `wide`: how wide the piece's top is in it, px.
+    the pixel clicked. (u, v) in that picture, or None.
     """
+    import landings  # noqa: PLC0415
     while True:
-        answer = pp.ask(f'Click the middle of the {what} in {plain_path(path)}, its top {wide:.0f} px wide: '
-                        'x y in its pixels, or Enter to skip:')
+        answer = pp.ask(f'Click the middle of the {asked["where"]} of the {what} in {plain_path(path)}, '
+                        f'{asked["rings"][0]["across_px"]:.0f} px wide: x y in its pixels, or Enter to skip:')
         if answer in ('', 'q'):
             return None
         try:
             u, v = (float(n) for n in answer.replace(',', ' ').split())
         except ValueError:
             u = v = math.nan
-        if 0 <= min(u, v) and max(u, v) <= 2 * CLICK_HALF * CLICK_SCALE:
+        if 0 <= min(u, v) and max(u, v) <= 2 * landings.CLICK_HALF * landings.CLICK_SCALE:
             return u, v
         say('  that is not a pixel of the picture')
 
 
+def the_same_piece(square, other, off_mm):
+    """A click on `other`, not on `square`: whether that is the piece the move put there all the same."""
+    say(f'\n  the click is on {other}, not on {square} ({off_mm:.0f} mm from its centre)')
+    answer = pp.ask(f'Is that the piece the move put on {square}? y keeps it as where '
+                    'it landed; Enter or anything else does not (a piece put back, or another one)')
+    return answer.strip().lower() in ('y', 'yes')
+
+
 def measure_click(args, view, sizes, name):
-    """
-    Where the piece's middle is clicked in the view, against its square's: for the trial's record. The
-    square's edges are drawn before the click, its middle only after: it would draw the click to it.
-    """
-    import board_find as bf  # noqa: PLC0415
+    """Where the piece's middle is clicked in the view, against its square's (landings.py): for the trial's record."""
     import cv2  # noqa: PLC0415
-    board, folder, wide, what = view['board'], view['folder'], sizes['body_mm'] / 1000, f'{name} on {args.square}'
-    camera = (view['camera'], view['k'], view['d'])
-    f, r = cb.parse_square(args.square)
-    middle = board.centre_of(args.square, sizes['height_mm'] / 1000 - (0.0 if name in FLAT_TOPS else wide / 2))
-    px, _ = bf.to_pixels([board.point(f + a, r + b) for a, b in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))]
-                         + [middle, middle + board.file_axis * wide / 2], *camera)
-    shown = CloseUp(view['image'], px[4])
-    edges, at = shown.to(px[:4]), shown.to(px[4])
-    radius = float(np.linalg.norm(shown.to(px[5]) - at))
-    cv2.polylines(shown.image, [edges.round().astype(np.int32)], True, (0, 255, 0), 1, cv2.LINE_AA)
+    import landings  # noqa: PLC0415
+    folder, what = view['folder'], f'{name} on {args.square}'
+    shown, asked = landings.ask(view, args.square, name, sizes)
     cv2.imwrite(str(folder / 'click.png'), shown.image)
     if args.no_window:
-        clicked = click_typed(folder / 'click.png', what, 2 * radius)
+        clicked = click_typed(folder / 'click.png', what, asked)
     else:
-        clicked = click_point(shown.image, f'where is the top of the {what}?')
+        clicked = click_point(shown.image, f'where is the {what}?', asked['where'])
     if clicked is None:
         return {}
-    marked = shown.image.copy()
-    cv2.drawMarker(marked, tuple(int(round(c)) for c in at), (0, 255, 0), cv2.MARKER_CROSS, 24, 1)
-    cv2.circle(marked, tuple(int(round(c)) for c in clicked), int(round(radius)), (255, 200, 0), 2, cv2.LINE_AA)
-    cv2.drawMarker(marked, tuple(int(round(c)) for c in clicked), (255, 200, 0), cv2.MARKER_CROSS, 12, 2)
-    cv2.imwrite(str(folder / 'marked.png'), marked)
-    u, v = shown.back(clicked)
-    files, ranks = board.offset_mm(args.square, pixel_on_plane(u, v, camera[1], camera[2], camera[0], middle, board.up))
-    out = {'picture': plain_path(folder / 'marked.png'), 'clicked_px': [round(float(u), 1), round(float(v), 1)],
-           'offset_mm': {'files': round(files, 1), 'ranks': round(ranks, 1)},
-           'off_centre_mm': round(math.hypot(files, ranks), 1)}
-    other = square_off_to(board, args.square, files, ranks)
-    if other:
-        say(f'\n  the click is on {other}, not on {args.square} ({math.hypot(files, ranks):.0f} mm from its centre)')
-        answer = pp.ask(f'Is that the piece the move put on {args.square}? y keeps it as where '
-                        'it landed; Enter or anything else does not (a piece put back, or another one)')
-        if answer.strip().lower() not in ('y', 'yes'):
-            out['not_the_landing'] = f'the piece clicked is on {other}, not on {args.square}'
+    cv2.imwrite(str(folder / 'marked.png'), landings.marked(shown.image, asked, clicked))
+    measured, other = landings.worked_out(asked, clicked)
+    out = {'picture': plain_path(folder / 'marked.png'), **measured}
+    if other and not the_same_piece(args.square, other, measured['off_centre_mm']):
+        out['not_the_landing'] = f'the piece clicked is on {other}, not on {args.square}'
     return out
 
 
@@ -5683,8 +6079,16 @@ def move_that_put(square, name):
     return None, None
 
 
+def say_landed(what, landed):
+    """Where a piece landed, in words."""
+    o = landed['offset_mm']
+    say(f'\n  the {what} is {landed["off_centre_mm"]:.1f} mm from the centre: '
+        f'{o["files"]:+.1f} toward h, {o["ranks"]:+.1f} toward 8')
+
+
 def cmd_look(args):
     """How far a piece the arm put down is from its square's middle: a picture of it, and a click on its middle."""
+    import landings  # noqa: PLC0415
     pieces = load_pieces(args.pieces)
     board, record, board_path = load_board(args.board, pieces, plan=False)   # where it really is
     position, source = read_position(args)
@@ -5717,18 +6121,42 @@ def cmd_look(args):
     if 'offset_mm' not in result:
         say('\n  not measured: no click')
         return 0
-    o = result['offset_mm']
-    say(f'\n  the {what} is {result["off_centre_mm"]:.1f} mm from the centre: '
-        f'{o["files"]:+.1f} toward h, {o["ranks"]:+.1f} toward 8')
+    say_landed(what, result)
     path, trial = move_that_put(args.square, name)
     if trial is None:
         say(f'  not kept: no finished move of the arm put the {what}')
     elif result.get('not_the_landing'):
         say(f'  not added to {plain_path(path)}: {result["not_the_landing"]}')
     else:
-        trial.setdefault('landed', []).append(result)
-        path.write_text(yaml.safe_dump(trial, sort_keys=False))
+        landings.add(path, OUT, result)
         say(f'  added to {plain_path(path)}')
+    return 0
+
+
+def cmd_landed(_args):
+    """The moves' pictures of where their pieces landed that nobody has answered yet, newest first: a click in each."""
+    import cv2  # noqa: PLC0415
+    import landings  # noqa: PLC0415
+    pictures = landings.waiting(OUT)
+    if not pictures:
+        say('  no picture of a landing waits for a click')
+    for n, picture in enumerate(pictures):
+        asked = landings.read(picture)
+        what = f'{asked["piece"]} on {asked["square"]}'
+        say(f'\n  the {what}, put there by {asked["move"]} at {asked["taken"].replace("T", " ")}: '
+            f'click the middle of its {asked["where"]}')
+        clicked = click_point(cv2.imread(str(picture)), f'where is the {what}?', asked['where'])
+        if clicked is None:
+            say(f'  left for later: {len(pictures) - n}')
+            break
+        landed = landings.answer(picture, TRIALS, clicked)
+        if 'on' in landed:
+            if not the_same_piece(asked['square'], landed['on'], landed['off_centre_mm']):
+                say('  not kept')
+                continue
+            landed = landings.answer(picture, TRIALS, clicked, anyway=True)
+        say_landed(what, landed)
+        say(f'  added to {plain_path(TRIALS / asked["trial"])}')
     return 0
 
 
@@ -5741,8 +6169,11 @@ def main(argv=None):
                            ('reach', 'which squares the arm can reach (offline)'),
                            ('move', 'the arm makes a move'),
                            ('look', 'where a piece landed, from the wrist camera'),
+                           ('landed', 'where pieces landed, by a click in the pictures the moves took (offline)'),
                            ('rest', 'let the arm down from where it waits into a hand')):
         s = sub.add_parser(name, help=helptext)
+        if name == 'landed':
+            continue
         s.add_argument('--board', help='a chess-board-*.yaml (default: the latest)')
         s.add_argument('--pieces', help=f'the piece sizes (default {cb.PIECES.relative_to(ROOT)})')
         s.add_argument('--port', help='the servo board (default: the only one plugged in)')
@@ -5794,6 +6225,9 @@ def main(argv=None):
             s.add_argument('--landings', action=argparse.BooleanOptionalAction, default=True,
                            help='the aim learns from where pieces landed too (default on; --no-landings: '
                                 'from the wrist camera\'s looks alone)')
+            s.add_argument('--measure', action=argparse.BooleanOptionalAction, default=True,
+                           help='on the way back from each piece put on a square, a picture of it from straight '
+                                'above, to click where it landed in later (default on; --no-measure: none)')
             s.add_argument('--side-camera', action=argparse.BooleanOptionalAction, default=True,
                            help='the laptop camera beside the board, if placed: pictures before and after, '
                                 'where the piece landed (default on; --no-side-camera: not used)')
@@ -5825,7 +6259,7 @@ def main(argv=None):
     bus._log = LOG_PATH.open('a', buffering=1)   # a line at a time: it can be followed live
     say(f'\n===== {stamp()}  chess_mover {args.command}')
     try:
-        return {'board': cmd_board, 'reach': cmd_reach, 'move': cmd_move, 'look': cmd_look,
+        return {'board': cmd_board, 'reach': cmd_reach, 'move': cmd_move, 'look': cmd_look, 'landed': cmd_landed,
                 'rest': cmd_rest}[args.command](args)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         say(f'  {exc}')
