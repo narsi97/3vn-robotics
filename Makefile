@@ -705,6 +705,7 @@ chess-rest: camera-host
 
 chess-test: camera-host
 	$(HOST_PY) -I skills/chess/test_chess.py
+	$(HOST_PY) -I skills/chess/test_board_reset.py
 
 # The chess player app (skills/chess/app/): a page on this Mac that sets up,
 # plays and measures the arm's chess. It runs chess_mover as the Terminal

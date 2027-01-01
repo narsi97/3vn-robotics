@@ -29,7 +29,10 @@ square that can be put down on with all the others standing may come last;
 taken off, it makes room for the next. Where none can, one piece is left
 to you, the one whose place frees the most.
 Every carry is then planned in full from the position it will meet, and
-one that is refused waits until the others have made room.
+one that is refused waits until the others have made room. If none does, it
+helps (`help`): a piece not at home that stands in the way steps aside
+first, or the piece itself goes by way of a free square, where the arm takes
+hold of it anew, leaning as its place needs it to.
 
 Beside the board
 ----------------
@@ -77,6 +80,9 @@ SPOT_LINES = (0.0, 0.05)
 SPOT_MOVED_MAX = 0.005
 #: Squares a piece may step aside onto: no piece starts there.
 ASIDE_RANKS = '3456'
+#: How many carries `help` may plan in full, in all: each takes 2 to 5 s, and a place may be past all help.
+HELP_TRIES = 60
+UNKNOWN = 'no such piece is known to stand on the board or on a spot beside it'
 #: What the arm needs for a carry, s, beyond its own motion (planning, the looks' programs starting): measured on the
 #: games of 2026-12-31, 82 s from one start to the end against 62 s of motion, without the waits for an answer.
 CARRY_S = 82
@@ -164,7 +170,7 @@ def spot_words(spot):
     edge = 0.5 + cm.BORDER / cb.SQUARE
     side = 'a' if spot['file'] < 0 else 'h'
     out = (-spot['file'] if side == 'a' else spot['file'] - 7) - edge
-    return f'{out * cb.SQUARE * 1000:.0f} mm from the board\'s edge, on the {side} side, level with row {spot["rank"] + 1:g}'
+    return f'{out * cb.SQUARE * 1000:.0f} mm from the board\'s edge, on the {side} side, level with row {round(spot["rank"] + 1, 1):g}'
 
 
 # ------------------------------------------------------------------ the plan
@@ -206,7 +212,7 @@ class Reset:
     def __init__(self, arm, board, pieces, position, goal, say_so=lambda text: None, measured=None):
         self.arm, self.board, self.pieces, self.goal, self.say_so = arm, board, pieces, goal, say_so
         self.now = dict(position)
-        self.asked, self.tried, self.poses = {}, {}, {}
+        self.asked, self.tried, self.poses, self.helped = {}, {}, {}, 0
         here = {n: 0.0 for n in arm.names}
         here.update(cm.look_pose(measured or board, dict(here, gripper=cm.WAIT_JAW)))
         self.way = {'tuck': arm.tuck(dict(here, **cm.REST)), 'park': here, 'wait': here, 'start': here}
@@ -287,12 +293,16 @@ class Reset:
             self.tried[key] = why
         return self.tried[key]
 
-    def do(self, a, b, aside=False):
+    def do(self, a, b, aside=False, quiet=False):
         letter = self.now.pop(a)
         self.now[b] = letter
         self.carries.append({'from': a, 'to': b, 'letter': letter, 'aside': aside})
-        self.say_so(f'  {len(self.carries)}. the {cb.NAMES[letter.lower()]} from {a} to {b}'
-                    + (', out of the way for now' if aside else ''))
+        if not quiet:
+            self.tell(self.carries[-1])
+
+    def tell(self, carry):
+        self.say_so(f'  {self.carries.index(carry) + 1}. the {cb.NAMES[carry["letter"].lower()]} from {carry["from"]} '
+                    f'to {carry["to"]}' + (', for now' if carry['aside'] else ''))
 
     def home(self, square):
         return self.goal.get(square) is not None and self.now.get(square) == self.goal[square]
@@ -312,21 +322,63 @@ class Reset:
             self.why[square] = f'{self.what(a)}: {why}'
         return False
 
-    def step_aside(self, square):
-        """What stands on `square`, another piece's, put on a free square out of the way: whether it was."""
-        free = [f + r for r in ASIDE_RANKS for f in cb.FILES if f + r not in self.now and f + r not in self.goal]
+    def step_aside(self, square, whose=None, tries=6, quiet=False):
+        """What stands on `square` put on a free square, out of the way of `whose` (default: its own): whether it was."""
+        free, whose = self.free(), whose or square
         f0, r0 = cb.parse_square(square)
 
         def rank(s):
             f, r = cb.parse_square(s)
             return len(cb.neighbours(self.now, s, 1)), math.hypot(f - f0, r - r0)
-        for b in sorted(free, key=rank)[:6]:
+        for b in sorted(free, key=rank)[:tries]:
             why = self.carry(square, b)
             if why is None:
-                self.do(square, b, aside=True)
+                self.do(square, b, aside=True, quiet=quiet)
                 return True
-            self.why[square] = f'{self.what(square)} cannot make room: {why}'
+            self.why[whose] = f'{self.what(square)} cannot make room: {why}'
         return False
+
+    def help(self, square):
+        """
+        A piece brought to `square` in two carries where one alone is refused: what stands in the way goes
+        aside first, or the piece goes by way of a free square. Whether it was; if not, nothing has changed.
+        """
+        if square in self.now:
+            return self.step_aside(square)
+        for a in self.loose(self.goal[square])[:3]:
+            near = {**cb.neighbours(self.now, square, 1), **(cb.neighbours(self.now, a, 1) if a in self.now else {})}
+            in_way = [s for s in near if s not in cb.SPOTS and s != a and not self.home(s)]
+            for first, to in [(s, None) for s in in_way] + [(a, b) for b in self.stops(square)]:
+                if self.helped >= HELP_TRIES:
+                    return False
+                was, made, why = dict(self.now), len(self.carries), self.why.get(square)
+                self.helped += 1
+                if to is None:
+                    there = self.step_aside(first, square, tries=2, quiet=True)
+                elif self.carry(a, to) is None:
+                    there = self.do(a, to, aside=True, quiet=True) or True
+                else:
+                    there = False
+                if there and self.carry(to or a, square) is None:
+                    for carry in self.carries[made:]:
+                        self.tell(carry)
+                    self.do(to or a, square)
+                    return True
+                self.now = was
+                del self.carries[made:]
+                if why:
+                    self.why[square] = why
+        return False
+
+    def free(self):
+        """The free squares no piece starts on."""
+        return [f + r for r in ASIDE_RANKS for f in cb.FILES if f + r not in self.now and f + r not in self.goal]
+
+    def stops(self, square):
+        """Free squares on the way to `square`: near it, and with no piece beside them."""
+        f0, r0 = cb.parse_square(square)
+        open_ones = [s for s in self.free() if not cb.neighbours(self.now, s, 1)] or self.free()
+        return sorted(open_ones, key=lambda s: math.hypot(cb.parse_square(s)[0] - f0, cb.parse_square(s)[1] - r0))[:2]
 
     def what(self, at):
         return f'the {"white" if self.now[at].isupper() else "black"} {cb.NAMES[self.now[at].lower()]} from {at}'
@@ -348,7 +400,7 @@ class Reset:
             if alone is not None:
                 left[square] = f'out of the arm\'s reach ({alone})'
             elif have.get(letter, 0) < 1:
-                left[square] = 'no such piece is known to stand on the board or on a spot beside it'
+                left[square] = UNKNOWN
             else:
                 targets[square] = letter
         order, crowded = last_first(targets, standing, self.can_put)
@@ -357,16 +409,19 @@ class Reset:
         while todo:
             if any(self._one(todo, square) for square in list(todo)):
                 continue
-            # Nothing goes any more as the pieces stand: the first is left for later, or for you.
+            # Nothing goes any more as the pieces stand: the first is helped, or left for later, or for you.
+            if self.help(todo[0]):
+                continue            # it is home, or its place is free now
             again.append(todo.pop(0))
         # Now that the rest stands, those again, for as long as one goes.
         progress = True
         while progress:
             progress = False
             for square in list(again):
-                if square not in self.now and self.bring(square):
-                    again.remove(square)
+                if self.home(square) or (square not in self.now and self.bring(square)) or self.help(square):
                     progress = True
+                    if self.home(square):
+                        again.remove(square)
         for square in again:
             left[square] = self.reason(square, crowded)
         loose = [{'at': s, 'letter': self.now[s]} for s in self.loose()]
@@ -377,14 +432,14 @@ class Reset:
     def _one(self, todo, square):
         """A carry for `square`, one of `todo`, if its turn has come: whether there was one."""
         f, r = cb.parse_square(square)
+        if self.home(square):                    # helped there
+            todo.remove(square)
+            return True
         for before in todo[:todo.index(square)]:
             bf, br = cb.parse_square(before)
             if max(abs(bf - f), abs(br - r)) <= 2:
                 return False                     # one near it that has to be there first
         if square in self.now:
-            if self.home(square):
-                todo.remove(square)
-                return True
             return self.step_aside(square)
         if self.bring(square):
             todo.remove(square)
@@ -399,7 +454,7 @@ class Reset:
 
     def reason(self, square, crowded):
         if not any(self.now[s] == self.goal[square] for s in self.loose()):
-            return 'no such piece is known to stand on the board or on a spot beside it'
+            return UNKNOWN
         if square in self.now:
             return f'{self.what(square)} stands there, and the arm cannot take it away'
         why = self.why.get(square) or crowded.get(square) or 'no way to it'
@@ -455,7 +510,7 @@ def work_out(arm, board, pieces, position, goal, beside, offer=True, say_so=say,
     if offer and lacks:
         numbers = [int(s['spot'].split()[-1]) for s in beside]
         offered = suggest(reset, lacks, beside, max(numbers, default=0) + 1)
-    everything = [*beside, *offered]
+    everything, before = [*beside, *offered], {}
     while True:
         here = {**position, **{s['spot']: s['letter'] for s in everything}}
         run = Reset(arm, board, pieces, here, goal, say_so, measured)
@@ -467,10 +522,13 @@ def work_out(arm, board, pieces, position, goal, beside, offer=True, say_so=say,
             break
         # A piece you would set down for nothing: it goes straight to its square, and the plan is made without it.
         say_so(f'  {len(useless)} of the pieces you took are better put back by hand: planned again without them')
+        before.update({e['square']: e['why'] for e in plan['left']})
         offered = [s for s in offered if s['spot'] in used]
         everything = [*beside, *offered]
         name_spots(everything, thickness)
     for entry in plan['left']:
+        if entry['why'] == UNKNOWN:            # not offered a spot any more: why it was no use
+            entry['why'] = before.get(entry['square'], UNKNOWN)
         entry['short'] = short(entry['why'])
     at_home = sum(position.get(s) == v for s, v in goal.items())
     return dict(plan, beside=everything, extra=extra,
@@ -499,6 +557,8 @@ def cmd_plan(args):
     say(f'  {len(beside)} pieces known to stand beside the board')
     plan = work_out(cm.Planner(), cm.planning(cm.as_seen(measured, state)), pieces, position, goal, beside,
                     offer=args.offer, measured=measured)
+    for spot in plan['beside']:
+        spot['words'] = spot_words(spot)
     plan.update(position=cb.to_fen(position), goal=cb.to_fen(goal), board=board_path.name,
                 at=datetime.datetime.now().isoformat(timespec='seconds'), took_s=round(time.monotonic() - began, 1))
     cm.OUT.mkdir(parents=True, exist_ok=True)

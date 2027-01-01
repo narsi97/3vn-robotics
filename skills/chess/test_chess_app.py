@@ -2807,6 +2807,243 @@ def wait_for(test, app, answers, timeout=240):
     test.fail('the run did not end: ' + '\n'.join(app.runner.job.output()[-20:]))
 
 
+class ResetTheBoard(unittest.TestCase):
+    """Reset the board as the page drives it (reset_flow.py), the arm's runs played by the test."""
+
+    FINAL = '4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1'
+
+    def setUp(self):
+        import chess_mover as cm  # noqa: PLC0415
+        world = scratch_world(self)
+        self.app = server.App(sf.Paths(ROOT, world), fake_world=world, seed=1)
+        self.addCleanup(self.app.close)
+        reach_record(self.app.paths, board_record(world, '2027-01-01_000000', latest=True,
+                                                  board=cm.board_at('250,-12,177,25').as_record()))
+        self.app.game = server.chess.Game(self.FINAL)
+        self.runs = []
+        self.app.start = lambda name, args, title, program, meta=None, on_end=None: self.runs.append(
+            (name, args, program, on_end))
+
+    def planned(self, carries=(('d5', 'd7', 'p'), ('e4', 'e2', 'P')), beside=(), left=()):
+        """The reset asked for, and what the planner made of it."""
+        self.app.reset.start()
+        name, args, program, ended = self.runs.pop()
+        self.assertEqual((name, program, args[0]), ('reset_plan', 'board_reset', 'plan'))
+        (self.app.paths.out / 'reset-plan.json').write_text(json.dumps({
+            'carries': [{'from': a, 'to': b, 'letter': v, 'aside': False} for a, b, v in carries],
+            'beside': [dict(b, words='45 mm from the board') for b in beside],
+            'left': [{'square': sq, 'letter': v, 'short': 'no room', 'why': 'no room'} for sq, v in left],
+            'extra': [], 'yours': [], 'pieces': 32, 'at_home': 2, 'seconds': 82 * len(carries)}))
+        ended(self.job())
+        return self.app.reset
+
+    @staticmethod
+    def job(returncode=0, stopped=False, output=()):
+        return mock.Mock(returncode=returncode, stopped=stopped, output=lambda: list(output), meta={})
+
+    def carried(self, outcome='done', stopped=False, step=None, **record):
+        """The carry going ends so; what was asked of the mover."""
+        name, args, program, ended = self.runs.pop()
+        self.assertEqual((name, program, args[0]), ('reset', 'board_reset', 'carry'))
+        self.records = getattr(self, 'records', 0) + 1
+        path = self.app.paths.trials / f'reset-2027-01-01_{self.records:06d}.yaml'
+        step = {'placed': outcome == 'done', 'jaw_hold': {'gap': 1}} if step is None else step
+        path.write_text(yaml.safe_dump({'move': args[1], 'outcome': outcome, 'steps': [step], 'plan': {}, **record}))
+        ended(self.job(0 if outcome == 'done' else 1, stopped))
+        return args
+
+    def test_it_carries_one_after_another_and_ends_with_a_new_game(self):
+        reset = self.planned()
+        shown = self.app.state()['reset']
+        self.assertEqual((shown['stage'], shown['seconds'], len(shown['todo'])), ('setup', 164, 2))
+        reset.go()
+        args = self.carried(cycle_s=60)
+        self.assertEqual(args[1:3], ['d5-d7', '--fen'])
+        self.assertEqual(args[args.index('--or') + 1], 'e4-e2', 'if it cannot make that one')
+        self.assertEqual(self.app.state()['reset']['position'], {'e8': 'k', 'd7': 'p', 'e4': 'P', 'e1': 'K'})
+        self.carried(cycle_s=60)
+        shown = self.app.state()['reset']
+        self.assertEqual((shown['stage'], len(shown['made']), shown['loose'], self.runs), ('done', 2, [], []))
+        self.assertEqual(self.app.game.position.pieces()['d5'], 'p', 'the game stays as it ended')
+        reset.finish()
+        self.assertIsNone(self.app.state()['reset'])
+        self.assertEqual(self.app.game.position.placement(), self.app.game_start_placement())
+
+    def test_the_games_own_buttons_wait_till_it_is_over(self):
+        self.planned()
+        for path in ('/api/game/move', '/api/game/undo', '/api/game/new', '/api/game/arm/go'):
+            with self.assertRaisesRegex(ValueError, 'being reset'):
+                self.app.reset.refuse(path)
+        self.app.reset.refuse('/api/game/held/clear')
+        self.app.reset.refuse('/api/rest')
+        with self.assertRaisesRegex(ValueError, 'being reset'):
+            self.app.run('first_look')
+        self.app.reset.call_off()
+        self.app.reset.refuse('/api/game/move')
+        self.assertEqual(self.app.game.position.fen(), self.FINAL)
+
+    def test_a_spot_left_empty_costs_only_its_own_carry(self):
+        arm = {'spot': 'spot 1', 'letter': 'P', 'file': -4.3, 'rank': 5, 'by': 'arm'}
+        you = {'spot': 'spot 2', 'letter': 'r', 'file': 10.4, 'rank': 7, 'by': 'you'}
+        reset = self.planned([('spot 2', 'a8', 'r'), ('spot 1', 'd2', 'P'), ('e4', 'e2', 'P')], [arm, you])
+        self.assertEqual([b['there'] for b in self.app.state()['reset']['beside']], [True, False], 'yours are not yet')
+        reset.go()
+        args = self.runs[-1][1]
+        self.assertEqual(args[1], 'spot 1-d2')
+        self.assertEqual([b['spot'] for b in json.loads(args[args.index('--beside') + 1])], ['spot 1'])
+        self.assertEqual([e['square'] for e in self.app.state()['reset']['left']], ['a8'])
+        self.carried()
+        self.assertEqual(self.app.reset.state['beside'], [])
+
+    def test_a_refused_carry_waits_and_the_rest_goes_on(self):
+        reset = self.planned()
+        reset.go()
+        # It could not plan the first, and made the other one.
+        self.carried(move='e4-e2', asked='d5-d7', refused={'d5-d7': 'no room'})
+        self.assertEqual(self.runs[-1][1][1], 'd5-d7', 'tried again once the other stands')
+        self.carried('stopped: no room', step={}, plan=None, refused={'d5-d7': 'no room'})
+        shown = self.app.state()['reset']
+        self.assertEqual((shown['stage'], [e['square'] for e in shown['left']]), ('done', ['d7']))
+        reset.again()
+        args = self.runs.pop()[1]
+        self.assertEqual(args[:3], ['plan', '--fen', '4k3/8/8/3p4/8/8/4P3/4K3'], 'from where the pieces stand now')
+
+    def test_a_missed_pawn_that_stands_is_tried_later_and_a_fallen_one_is_asked_about(self):
+        reset = self.planned()
+        reset.go()
+        self.carried('stopped: missed the pawn on d5: nothing in the jaw (3 tries)', step={'from': 'd5'})
+        self.assertEqual(self.runs[-1][1][1], 'e4-e2')
+        self.carried('stopped: missed the pawn on e4: nothing in the jaw, and the camera does not see it standing there',
+                     step={'from': 'e4'})
+        shown = self.app.state()['reset']
+        self.assertEqual((shown['stage'], shown['ask']['from'], self.runs), ('paused', 'e4', []))
+        with self.assertRaisesRegex(ValueError, 'Say first where'):
+            reset.go()
+        reset.where('to')
+        reset.go()
+        self.assertEqual(self.runs[-1][1][1], 'd5-d7')
+        self.assertIn('4P3/4K3', self.runs[-1][1][3])
+
+    def test_a_missed_knight_waits_for_your_eyes(self):
+        self.app.game = server.chess.Game('4k3/8/8/3n4/4P3/8/8/4K3 w - - 0 1')
+        reset = self.planned([('d5', 'b8', 'n'), ('e4', 'e2', 'P')])
+        reset.go()
+        self.carried('stopped: missed the knight on d5: nothing in the jaw', step={'from': 'd5'})
+        shown = self.app.state()['reset']
+        self.assertEqual((shown['stage'], shown['ask']), ('paused', None))
+        self.assertIn('still stands upright on d5', shown['note'])
+        reset.go()
+        self.assertEqual(self.runs[-1][1][1], 'e4-e2', 'the others first')
+
+    def test_stop_pauses_and_a_piece_in_the_jaw_is_let_go_first(self):
+        reset = self.planned()
+        reset.go()
+        self.app.arm['state'] = 'holding'
+        self.carried('stopped by the person at the arm', stopped=True, step={'jaw_hold': {'gap': 1}, 'from': 'd5'})
+        state = self.app.state()
+        self.assertEqual((state['reset']['stage'], state['game']['held']['piece']), ('paused', 'pawn'))
+        with self.assertRaisesRegex(ValueError, 'still holds the pawn'):
+            reset.where('from')
+        self.app.held_clear()
+        reset.where('from')
+        reset.go()
+        self.assertEqual(self.runs[-1][1][1], 'd5-d7')
+        self.carried('stopped by the person at the arm', stopped=True, step={'from': 'd5'})
+        self.assertEqual((self.app.reset.state['stage'], self.app.reset.state.get('ask')), ('paused', None))
+        reset.end()
+        shown = self.app.state()['reset']
+        self.assertEqual((shown['stage'], [e['square'] for e in shown['left']]), ('done', ['d7', 'e2']))
+
+    def test_stopped_on_the_way_back_up_the_piece_stands_where_it_was_brought(self):
+        reset = self.planned()
+        reset.go()
+        self.carried('stopped: the supply sags', step={'placed': True, 'jaw_hold': {'gap': 1}})
+        self.assertEqual((self.app.reset.state['stage'], self.app.reset.state['position'].get('d7')), ('paused', 'p'))
+        self.assertEqual(self.runs, [])
+
+    def test_a_piece_you_took_away_leaves_its_square_to_you(self):
+        reset = self.planned()
+        reset.go()
+        self.carried('stopped: lost the pawn on the way from d5 to d7: the jaw is empty', step={'dropped': True, 'jaw_hold': {'gap': 1}})
+        reset.where('away')
+        shown = self.app.state()['reset']
+        self.assertEqual(([e['square'] for e in shown['left']], 'd5' in shown['position']), (['d7'], False))
+        self.assertEqual([c['from'] for c in shown['todo']], ['e4'])
+
+    def test_closed_in_the_middle_it_goes_by_the_record_or_asks(self):
+        reset = self.planned()
+        reset.go()
+        args = self.runs[-1][1]
+        saved = json.loads(self.app.state_path.read_text())
+        for written, stands, asks in ((True, 'd7', None), (False, 'd5', 'd5')):
+            path = self.app.paths.trials / 'reset-2027-01-02_000000.yaml'
+            path.unlink(missing_ok=True)
+            if written:
+                path.write_text(yaml.safe_dump({'move': args[1], 'outcome': 'done', 'steps': [{'placed': True}]}))
+            again = server.reset_flow.ResetFlow(self.app, json.loads(json.dumps(saved['reset'])))
+            again.pick_up()
+            self.assertEqual(again.state['stage'], 'paused')
+            self.assertEqual(again.state['position'].get(stands), 'p')
+            self.assertEqual((again.state.get('ask') or {}).get('from'), asks)
+
+    def test_it_says_no_before_it_starts(self):
+        self.app.set_settings({'plan_only': True})
+        with self.assertRaisesRegex(ValueError, 'Plan only is on'):
+            self.app.reset.start()
+        self.app.set_settings({'plan_only': False})
+        self.app.reset.start()
+        self.runs.pop()[3](self.job(1))          # the planner came to nothing: as before
+        self.assertIsNone(self.app.reset.state)
+
+    def test_a_played_game_is_kept_when_the_next_begins(self):
+        self.app.game.push('e4d5', 'you')
+        self.app.new_game()
+        kept = list((self.app.paths.out / 'games').glob('*.json'))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(json.loads(kept[0].read_text())['game']['moves'][0]['uci'], 'e4d5')
+        self.app.new_game()
+        self.assertEqual(len(list((self.app.paths.out / 'games').glob('*.json'))), 1, 'an empty one is no game')
+
+
+@unittest.skipIf(QUICK, 'QUICK: the runs on the fakes are left out')
+class ResetOnTheFakes(unittest.TestCase):
+    """The whole of it with the real planner and mover: from the board, and from the table beside it."""
+
+    def test_two_pieces_and_one_from_the_table_come_home(self):
+        world = lab_world(self)                   # its board is measured and mapped already
+        app = server.App(sf.Paths(ROOT, world), fake_world=world, seed=1)
+        self.addCleanup(app.close)
+        app.set_settings({'kinds': ['p', 'k'], 'step': False, 'look': False})
+        everything = cb_pieces(app.game_start_placement())
+        for square in ('d7', 'e7', 'a2'):
+            del everything[square]
+        import chess_board as cb  # noqa: PLC0415
+        app.game = server.chess.Game(cb.to_fen({**everything, 'd5': 'p', 'e5': 'p'}).split()[0] + ' w - - 0 1')
+        app.reset.start()
+        wait_for(self, app, {})
+        shown = app.state()['reset']
+        self.assertEqual(shown['stage'], 'setup', app.last)
+        self.assertEqual([(b['letter'], b['by'], b['there']) for b in shown['beside']], [('P', 'you', False)])
+        app.reset.spot(shown['beside'][0]['spot'], True)
+        app.reset.go()
+        end = time.monotonic() + 300
+        while app.reset.state['stage'] == 'going' and time.monotonic() < end:
+            wait_for(self, app, {'go': 'go', 'by_hand': '', 'confirm': '', 'step': ''})
+            time.sleep(0.1)
+        shown = app.state()['reset']
+        self.assertEqual((shown['stage'], shown['left'], shown['loose'], shown['beside']), ('done', [], [], []), shown['note'])
+        records = [yaml.safe_load(p.read_text()) for p in sorted((world / 'trials').glob('*.yaml'))]
+        self.assertEqual({r['outcome'] for r in records}, {'done'})
+        self.assertEqual(sorted(p.name[:6] for p in (world / 'trials').glob('*.yaml')), ['reset-'] * 3)
+        app.reset.finish()
+        self.assertEqual(app.game.position.placement(), app.game_start_placement())
+
+
+def cb_pieces(fen):
+    import chess_board as cb  # noqa: PLC0415
+    return cb.parse_fen(fen)
+
+
 @unittest.skipIf(QUICK, 'QUICK: the runs on the fakes are left out')
 class OnTheFakes(unittest.TestCase):
     """The setup and a turn of play, the real chess_mover run on test_chess.py's fakes."""

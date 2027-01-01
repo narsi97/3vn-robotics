@@ -161,7 +161,7 @@ function renderBar(s) {
     arm.port ? (arm.state === 'limp' ? 'ok' : arm.state === 'unknown' ? 'idle' : 'warn') : 'bad',
     arm.port ? `${arm.port}${arm.since ? ` · since ${arm.since.slice(11, 16)} (${arm.by})` : ''}` : 'Plug the arm\'s USB cable into this Mac and switch its power on.');
   const c = s.camera || {};
-  const busyCam = s.busy && ['board', 'look', 'move', 'first_look'].includes(s.job && s.job.name);
+  const busyCam = s.busy && ['board', 'look', 'move', 'first_look', 'reset'].includes(s.job && s.job.name);
   chip('#chip-camera', busyCam ? `${c.wrist} · in use by the run` : c.open ? `${c.number} · live` : `${c.wrist} · closed`,
     busyCam || c.open ? 'ok' : 'idle', c.error || `wrist camera number ${c.wrist}`);
   const run = s.busy ? s.job : s.last;
@@ -358,7 +358,7 @@ function renderQuestion(s) {
       buttons.append(el('button', { class: b.style, onclick: () => answer(b.answer, q.id, b.label) }, b.label));
     }
     // Planned, and nothing has moved yet: the go, and before it whether a taken piece's spot is clear.
-    if (job.name === 'move' && (q.kind === 'go' || q.text.includes('is that spot clear'))) {
+    if (['move', 'reset'].includes(job.name) && (q.kind === 'go' || q.text.includes('is that spot clear'))) {
       buttons.append(labLink('See the move in the lab first'));
     }
     if (q.kind === 'lab_go') buttons.append(labLink('Go to the lab'));
@@ -901,30 +901,32 @@ function renderPlay(force = false) {
   const g = s.game;
   const job = s.job;
   const sig = JSON.stringify([g, s.busy, job && [job.name, job.question && job.question.id, job.stopping, (job.log || []).length,
-    (job.output || []).length], s.auto, s.job_look, s.last, s.arm, ui.picked, ui.promo, ui.choosing, ui.answered]);
+    (job.output || []).length], s.auto, s.reset, s.job_look, s.last, s.arm, ui.picked, ui.promo, ui.choosing, ui.answered]);
   if (!force && sig === ui.playSig) return;
   ui.playSig = sig;
   if (!g.arm_turn) ui.choosing = false;
 
-  if (g.needs) { ui.choosing = false; ui.picked = null; ui.promo = null; }
+  if (g.needs || s.reset) { ui.choosing = false; ui.picked = null; ui.promo = null; }
 
-  const yourTurn = !g.status && !s.busy && !g.needs && g.turn === g.human_side;
+  const yourTurn = !g.status && !s.reset && !s.busy && !g.needs && g.turn === g.human_side;
   const pickable = yourTurn || (ui.choosing && g.arm_turn && !s.busy);
   const pending = g.pending && g.pending.uci && g.arm_turn ? g.pending.uci : null;
-  $('#board-wrap').replaceChildren(drawBoard({
+  $('#board-wrap').replaceChildren(...(s.reset ? [resetBoard(s)] : [drawBoard({
     board: g.board, refused: g.refused, last: g.last_move, bottom: g.human_side, whiteSits: g.white_sits,
     picked: ui.picked, targets: ui.picked ? [...new Set((g.legal[ui.picked] || []).map((t) => t.slice(0, 2)))] : [],
     onSquare: pickable ? onPlaySquare : null, check: g.in_check ? kingSquare(g.board, g.turn) : null,
     plan: pending && !ui.choosing ? [pending.slice(0, 2), pending.slice(2, 4)] : [],
     moved: (g.steps || []).filter((st) => st.done),
-  }), ...(ui.promo ? [promoPicker(g)] : []));
+  }), ...(ui.promo ? [promoPicker(g)] : [])]));
+  $('.fen').hidden = Boolean(s.reset);
   $('#fen').textContent = g.fen;
   renderTurn(s);
   renderArmCard(s);
   renderMoves(g);
   renderPlaySettings(s);
-  $('#btn-undo').disabled = s.busy || !g.moves.length;
-  $('#btn-new').disabled = s.busy;
+  $('#btn-undo').disabled = s.busy || !g.moves.length || Boolean(s.reset);
+  $('#btn-new').disabled = s.busy || Boolean(s.reset);
+  $('#btn-reset').disabled = s.busy || Boolean(s.reset);
 }
 
 function promoPicker(g) {
@@ -941,13 +943,25 @@ function renderTurn(s) {
   const job = s.job;
   const card = $('#turn-card');
   const parts = [];
+  if (s.reset) {
+    parts.push(...resetCard(s));
+    if (!s.busy && !g.held && s.arm.state === 'holding') parts.push(...leftHolding(s));
+    card.replaceChildren(...parts);
+    return;
+  }
   const you = SIDE[g.human_side];
   if (g.status) {
     const winner = g.status.result === '1-0' ? 'w' : g.status.result === '0-1' ? 'b' : null;
     parts.push(el('p', { class: 'eyebrow' }, 'Game over'),
       el('p', { class: 'big' }, winner ? (winner === g.human_side ? 'You win' : 'The arm wins') : 'A draw'),
       el('p', {}, `${g.status.result}: ${g.status.why}.`),
-      el('div', { class: 'row' }, el('button', { class: 'primary', disabled: s.busy, onclick: newGame }, 'New game')));
+      el('p', {}, inLab(s) ? 'The arm can put the pieces back where they start.'
+        : 'The arm can put the pieces back where they start, those beside the board too. It first works out which ones.'),
+      el('div', { class: 'row' }, el('button', { class: 'primary', disabled: s.busy, onclick: startReset }, 'Reset the board'),
+        el('button', { class: 'quiet', disabled: s.busy, onclick: newGame }, 'New game')));
+    if (s.last && s.last.name === 'reset_plan' && !s.last.ok) {
+      parts.push(el('p', { class: s.last.stopped ? 'state-line' : 'problem' }, s.last.problem));
+    }
   } else if (s.busy && job && job.name === 'move') {
     parts.push(el('p', { class: 'eyebrow' }, `The arm's move · ${SIDE[g.arm_side]}`),
       el('p', { class: 'big' }, `The arm is making ${(g.pending && g.pending.san) || job.meta.move}`),
@@ -1119,6 +1133,132 @@ function heldTurn(h, p, steps) {
   ];
 }
 
+// ------------------------------------------------------------------ the board reset (reset_flow.py)
+
+const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const pieceName = (letter) => `${letter === letter.toUpperCase() ? 'white' : 'black'} ${NAME[letter.toLowerCase()]}`;
+const standsAt = (at) => (at.startsWith('spot') ? at : `on ${at}`);
+const minutes = (sec) => (sec < 90 ? 'about a minute' : `about ${Math.round(sec / 60)} minutes`);
+
+function startReset() {
+  const s = ui.state;
+  if (!s.game.status && s.game.moves.length
+    && !window.confirm('This game is not over. Reset the board all the same? Once the arm has moved a piece, the game cannot go on.')) return;
+  act('/api/reset/start');
+}
+
+// The board as the reset has it, and the pieces beside it, on the side and level with the row where they stand.
+function resetBoard(s) {
+  const r = s.reset;
+  const g = s.game;
+  const frame = drawBoard({ board: r.position, bottom: g.human_side, whiteSits: g.white_sits,
+    plan: r.now ? [r.now.from, r.now.to] : r.ask ? [r.ask.from, r.ask.to] : [] });
+  const board = $('.board', frame);
+  const white = g.human_side !== 'b';
+  for (const sp of r.beside || []) {
+    const out = (sp.file < 0 ? -sp.file : sp.file - 7) > 4 ? 2 : 1;          // the line near the board, or the one behind it
+    const left = (sp.file < 0) === white;
+    const from = (r.now || r.ask || {}).from === sp.spot;
+    board.append(el('span', { class: `beside${sp.there ? '' : ' empty'}${from ? ' plan' : ''}`, title: `${sp.spot}: ${pieceName(sp.letter)}, ${sp.words}`,
+      style: `top:${((white ? 7 - sp.rank : sp.rank) + 0.5) * 12.5}%;left:${left ? -out * 12 : 100 + out * 12}%` },
+    el('span', { class: `piece ${sp.letter === sp.letter.toUpperCase() ? 'white' : 'black'}` }, GLYPH[sp.letter.toLowerCase()]),
+    el('small', {}, sp.spot.replace('spot ', ''))));
+  }
+  return el('div', { class: 'reset-board' }, frame);
+}
+
+function resetCard(s) {
+  const r = s.reset;
+  const button = (words, path, body, cls = 'quiet') => el('button', { class: cls, disabled: s.busy, onclick: () => act(path, body) }, words);
+  const head = (big) => [el('p', { class: 'eyebrow' }, 'Reset the board'), el('p', { class: 'big' }, big)];
+  const arms = r.todo.filter((c) => !c.aside).length;
+  const made = r.made.length;
+  const progress = () => el('progress', { max: made + r.todo.length, value: made, 'aria-label': `${made} of ${made + r.todo.length} carries made` });
+  const autoWords = inLab(s) ? null : el('p', { class: 'muted' }, s.auto
+    ? 'Auto is on: the arm makes one carry after another, and asks only what it cannot judge itself.'
+    : 'Auto is off: the arm asks before each carry. Switch it on below, and the arm makes them one after another.');
+  if (r.stage === 'planning') {
+    return [...head('Working out what the arm can put back'),
+      el('p', {}, `Found so far: a way for ${many(r.found || 0, 'carry').replace('carrys', 'carries')}. This takes a few minutes. Nothing moves.`)];
+  }
+  if (r.stage === 'setup') {
+    const empty = (r.beside || []).filter((sp) => !sp.there).map((sp) => sp.spot);
+    const now = r.todo.filter((c) => !c.aside && !empty.includes(c.from)).length;
+    const yours = r.pieces - r.at_home - now;
+    return [...head(`The arm can put back ${many(now, 'piece')}`),
+      el('p', {}, `${r.at_home} of ${r.pieces} stand where they start already. The arm needs ${minutes(r.seconds)} for the others it can bring, `
+        + `and ${yours ? `${yours} ${yours === 1 ? 'is' : 'are'} left to you at the end` : 'none is left to you'}.`),
+      r.beside.length && !inLab(s) ? spotList(s) : null,
+      leftList(r, 'Left to you, at the end'), autoWords,
+      el('div', { class: 'row' }, el('button', { class: 'primary', disabled: s.busy || !now, onclick: () => act('/api/reset/go') }, 'Start the reset'),
+        button('No reset', '/api/reset/call-off'))].filter(Boolean);
+  }
+  if (r.stage === 'going') {
+    const c = r.now;
+    return [...head(c ? `The ${pieceName(c.letter)} to ${c.to}` : 'The next carry'),
+      progress(),
+      el('p', {}, `Carry ${made + 1} of ${made + r.todo.length}, ${minutes(r.seconds)} left.${c && c.aside ? ' It stands there only for now, and goes on later.' : ''}`),
+      el('p', {}, openQuestion(s) && !autoGoes(s) ? 'The arm is waiting for you: answer its question at the top of the page.'
+        : inLab(s) ? 'It moves in the lab. Stop (top right) calls this carry off.'
+        : 'Keep your hands clear, and put no piece on the board yourself before the arm is done: it would not know of it. Stop (top right) holds it where it is.')];
+  }
+  if (r.stage === 'paused') {
+    const note = r.note && el('p', { class: 'problem' }, r.note);
+    const held = s.game.held;
+    if (held) {
+      return [...head(`The arm holds the ${held.piece}`), note,
+        el('p', {}, `Hold the arm up with one hand and the ${held.piece} with the other. Press Let it go, then "I am holding it". After that, say where you put it.`),
+        el('div', { class: 'row' }, el('button', { class: 'primary', disabled: s.busy, onclick: () => act('/api/rest') }, 'Let it go'),
+          button('The jaw is empty now', '/api/game/held/clear'))].filter(Boolean);
+    }
+    if (r.ask) {
+      const a = r.ask;
+      return [...head(`Where is the ${pieceName(a.letter)} now?`), note,
+        el('p', {}, `The arm was bringing it from ${a.from} to ${a.to}. Stand it in the middle of one of them, then say which.`),
+        el('div', { class: 'row' }, button(cap(standsAt(a.to)), '/api/reset/where', { at: 'to' }, 'primary'),
+          button(cap(standsAt(a.from)), '/api/reset/where', { at: 'from' }),
+          button('I took it away', '/api/reset/where', { at: 'away' }))].filter(Boolean);
+    }
+    return [...head('Paused'), progress(), note,
+      el('p', {}, `${made ? `${many(made, 'piece')} moved. ` : ''}${many(arms, 'piece')} to go, ${minutes(r.seconds)}.`), autoWords,
+      el('div', { class: 'row' }, button('Go on', '/api/reset/go', {}, 'primary'),
+        made ? button('Leave the rest to me', '/api/reset/end') : button('No reset', '/api/reset/call-off'))].filter(Boolean);
+  }
+  const all = !r.left.length && !r.loose.length;
+  const off = r.loose.filter((at) => r.extra.includes(r.position[at]));
+  return [...head(all ? 'Every piece is back' : 'The rest is yours'),
+    el('p', {}, made ? `The arm made ${many(made, 'carry').replace('carrys', 'carries')}.` : 'The arm has moved nothing.'),
+    r.note ? el('p', { class: 'warn-line' }, r.note) : null,
+    leftList(r, 'Put these on their squares', true),
+    off.length ? el('p', {}, `Not needed at the start: take the ${off.map((at) => `${pieceName(r.position[at])} on ${at}`).join(', ')} off the board.`) : null,
+    el('p', {}, 'Look over the whole board. When every piece stands in the middle of its starting square, begin.'),
+    el('div', { class: 'row' }, button('The board stands: new game', '/api/reset/finish', {}, 'primary'),
+      r.left.length ? button('Let the arm try the rest again', '/api/reset/again') : null,
+      made ? null : button('No reset', '/api/reset/call-off')),
+    r.left.length ? el('p', { class: 'muted' }, 'Try again only before you move a piece yourself: the arm counts on the board as it is drawn here.') : null].filter(Boolean);
+}
+
+// The pieces beside the board: where the arm put them, and where you may set the ones you took.
+function spotList(s) {
+  const r = s.reset;
+  const row = (sp) => el('label', { class: 'check' },
+    el('input', { type: 'checkbox', checked: sp.there, disabled: s.busy, onchange: (e) => act('/api/reset/spot', { spot: sp.spot, there: e.target.checked }) }),
+    el('span', {}, `${cap(pieceName(sp.letter))} on ${sp.spot}`, el('small', {}, sp.words)));
+  const arm = r.beside.filter((sp) => sp.by === 'arm');
+  const you = r.beside.filter((sp) => sp.by !== 'arm');
+  return el('div', { class: 'spots' },
+    arm.length ? [el('h4', {}, 'The arm put these beside the board'), el('p', { class: 'muted' }, 'Untick any that was moved since.'), arm.map(row)] : null,
+    you.length ? [el('h4', {}, 'Pieces you took'), el('p', { class: 'muted' },
+      'Set each on its spot and tick it, if the arm is to bring it. Measure to the middle of its foot: the jaw stops over it and lets you correct it.'), you.map(row)] : null);
+}
+
+// What the arm leaves to you, a square and the reason each; `open`: shown at once.
+function leftList(r, title, open = false) {
+  if (!r.left.length) return null;
+  return el('details', { class: 'left-list', open }, el('summary', {}, `${title} (${r.left.length})`),
+    el('ul', {}, r.left.map((e) => el('li', { title: e.why || null }, el('strong', {}, `${e.square}: ${pieceName(e.letter)}`), el('small', {}, e.short)))));
+}
+
 function logTail(job, n = 5) {
   const lines = (job.log && job.log.length ? job.log : job.output || []).filter((l) => l.trim() && !l.startsWith('>>>'));
   return lines.slice(-n);
@@ -1129,8 +1269,14 @@ function renderArmCard(s) {
   const job = s.job;
   const card = $('#arm-card');
   const parts = [];
-  const running = s.busy && job && ['move', 'look'].includes(job.name);
-  if (running && job.name === 'move') {
+  const running = s.busy && job && ['move', 'look', 'reset', 'reset_plan'].includes(job.name);
+  card.hidden = Boolean(s.reset) && !running;
+  if (card.hidden) return;
+  if (running && job.name === 'reset_plan') {
+    card.replaceChildren(el('h3', {}, 'What it works out'), el('pre', { class: 'tail' }, logTail(job).join('\n')));
+    return;
+  }
+  if (running && job.name !== 'look') {
     parts.push(el('h3', {}, 'Live'), el('pre', { class: 'tail' }, logTail(job).join('\n')));
     if (!inLab(s)) parts.push(s.job_look ? el('figure', { class: 'look' }, picture(s.job_look, 'what the look saw'),
       el('figcaption', {}, 'The look before the grip: the board as the wrist camera found it (the dots: the corners it found).'))
@@ -1314,6 +1460,7 @@ $('#btn-undo').addEventListener('click', () => act('/api/game/undo', {}, (out) =
   say(`Taken back: ${out.taken_back.join(', ')}.${inLab(ui.state) ? '' : ' Put the pieces back on the real board too.'}`);
 }));
 $('#btn-new').addEventListener('click', newGame);
+$('#btn-reset').addEventListener('click', startReset);
 for (const mode of Object.keys(ARMS)) $(`#connect-${mode}`).addEventListener('click', () => connect(mode));
 $('#copy-fen').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(ui.state.game.fen); say('FEN copied.'); } catch (err) { say('Could not copy: select it by hand.'); }

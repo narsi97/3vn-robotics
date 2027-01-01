@@ -5169,7 +5169,7 @@ def plan_first(arm, board, pieces, position, moves, q0, reach, spots, look, wait
             record.update(asked=asked, refused=refused, move=move)
             say(f'\n  INSTEAD of {asked}: {move}')
         return plan
-    if len(refused) > 1:
+    if len(refused) > 1 or isinstance(asked, cb.Carry):
         record['refused'] = refused
     raise MoveRefused(refused[asked] + (f' (nor could it make {", ".join(moves[1:])})' if len(moves) > 1 else ''))
 
