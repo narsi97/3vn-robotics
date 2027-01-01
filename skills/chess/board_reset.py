@@ -57,6 +57,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / 'arm'), str(HERE.parents[1] / 'vision')]
 import chess_board as cb  # noqa: E402
 import chess_mover as cm  # noqa: E402
+import pick_place as pp  # noqa: E402
 import so101_bus as bus  # noqa: E402
 from so101_bus import PlanError, say  # noqa: E402
 
@@ -205,28 +206,57 @@ class Reset:
     def __init__(self, arm, board, pieces, position, goal, say_so=lambda text: None, measured=None):
         self.arm, self.board, self.pieces, self.goal, self.say_so = arm, board, pieces, goal, say_so
         self.now = dict(position)
-        self.asked, self.tried = {}, {}
+        self.asked, self.tried, self.poses = {}, {}, {}
         here = {n: 0.0 for n in arm.names}
         here.update(cm.look_pose(measured or board, dict(here, gripper=cm.WAIT_JAW)))
         self.way = {'tuck': arm.tuck(dict(here, **cm.REST)), 'park': here, 'wait': here, 'start': here}
 
-    # -- a grip on its own: quick, and asked once for the same neighbours
-    def grip(self, square, letter, others, held):
-        """None if the jaws have room to put `letter` down on `square` (`held`), or to pick it up; else why not."""
-        sizes = cb.piece_sizes(self.pieces, letter)
-        near = cb.neighbours(others, square)
-        key = (square, letter.lower(), held, tuple(sorted((s, v.lower()) for s, v in near.items())))
-        if key not in self.asked:
+    # -- a grip on its own: the arm's poses solved once a square, its neighbours looked at each time
+    def alone(self, square, letter, held):
+        """The grips for `letter` on `square` with no other piece near (plan_grip_at's options), or why none."""
+        kind = square, letter.lower(), held
+        if kind not in self.poses:
             (point, up), side = cm.ground(self.board, self.pieces, square)
             rise = RISE - self.board.local(self.board.centre_of(square))[2]
             try:
-                cm.plan_grip_at(self.arm, self.board, self.board.centre_of(square), up, sizes,
-                                cm.obstacles(self.board, self.pieces, near, square) + side, rise, held=held,
-                                table=(point, up))
-                self.asked[key] = None
+                self.poses[kind] = cm.plan_grip_at(
+                    self.arm, self.board, self.board.centre_of(square), up, cb.piece_sizes(self.pieces, letter), side,
+                    rise, held=held, table=(point, up), every=True)['options']
             except kin.Unreachable as exc:
-                self.asked[key] = str(exc)
-        return self.asked[key]
+                self.poses[kind] = str(exc)
+        return self.poses[kind]
+
+    def grip(self, square, letter, others, held):
+        """None if the jaws have room to put `letter` down on `square` (`held`), or to pick it up; else why not."""
+        near = cb.neighbours(others, square)
+        key = (square, letter.lower(), held, tuple(sorted((s, v.lower()) for s, v in near.items())))
+        if key in self.asked:
+            return self.asked[key]
+        grips = self.alone(square, letter, held)
+        if isinstance(grips, str):
+            why = grips
+        else:
+            plane, side = cm.ground(self.board, self.pieces, square)
+            standing = cm.obstacles(self.board, self.pieces, near, square) + side
+            tight = [self.arm.too_close(self.arm.clearance(g['pinch'], g['jaw'], plane, standing)) for g in grips]
+            why = None
+            if all(tight):
+                gap, what = max(tight)
+                why = f'the gripper {gap * 1000:+.0f} mm from {what}'
+                if not held:                # its jaws may go down nearer the piece than midway (chess_mover.settled)
+                    why = self.squeezed(square, letter, standing, plane)
+        self.asked[key] = why
+        return why
+
+    def squeezed(self, square, letter, standing, plane):
+        """None if `letter` can be picked up on `square`, chess_mover trying all it has; else why not."""
+        rise = RISE - self.board.local(self.board.centre_of(square))[2]
+        try:
+            cm.plan_grip_at(self.arm, self.board, self.board.centre_of(square), plane[1],
+                            cb.piece_sizes(self.pieces, letter), standing, rise, held=False, table=plane)
+        except kin.Unreachable as exc:
+            return str(exc)
+        return None
 
     def can_put(self, square, letter, others):
         return self.grip(square, letter, others, held=True)
@@ -243,14 +273,17 @@ class Reset:
             why = self.can_pick(a) or self.can_put(b, letter, {s: v for s, v in self.now.items() if s != a})
             if why is None:
                 moves, after = cb.Carry(a, b).steps(self.now)
-                was, cm.say = cm.say, lambda *_: None
+                was = [(m, m.say) for m in (cm, pp, bus)]
+                for m, _ in was:
+                    m.say = lambda *_: None
                 try:
                     cm.steps_and_back(self.arm, self.board, self.pieces, self.now, moves, after, None, self.way,
                                       self.way['park'])
                 except (PlanError, kin.Unreachable) as exc:
                     why = str(exc)
                 finally:
-                    cm.say = was
+                    for m, said in was:
+                        m.say = said
             self.tried[key] = why
         return self.tried[key]
 
@@ -426,7 +459,7 @@ def work_out(arm, board, pieces, position, goal, beside, offer=True, say_so=say,
     while True:
         here = {**position, **{s['spot']: s['letter'] for s in everything}}
         run = Reset(arm, board, pieces, here, goal, say_so, measured)
-        run.asked, run.tried = reset.asked, reset.tried
+        run.asked, run.tried, run.poses = reset.asked, reset.tried, reset.poses
         plan = run.plan()
         used = {c['from'] for c in plan['carries']}
         useless = [s for s in offered if s['spot'] not in used]
