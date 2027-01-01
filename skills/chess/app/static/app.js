@@ -30,6 +30,8 @@ const ui = {
   view: 'setup', state: null, setup: null, step: null, records: null, picked: null,
   wasBusy: false, lastSetupFetch: 0, error: null, editingPieces: false, cameraOn: false, stopLost: false,
   waitsSince: 0, closed: false,
+  landing: {},                 // the play page's pictures of where pieces landed (renderLandings)
+  opened: new Set(),           // the records whose details are open
 };
 
 // ------------------------------------------------------------------ talking to the app
@@ -272,8 +274,8 @@ const NOTES = {
   release: 'Hold the arm up with one hand first: limp, it falls, and the jaw lets go of anything in it.',
   step: 'The next phase of the move. Stop here leaves the arm holding where it is.',
   confirm: '',
-  click: 'The middle of its top, not of its foot. The ring is as wide as the top is there: click again until it '
-    + 'lies round it (the arrow keys move it a little), then save. The green lines are the square\'s edges.',
+  click: 'The ring is as wide as that is there: click again until it lies round it (the arrow keys move it a little), '
+    + 'then save. The green lines are the square\'s edges.',
   jaw: 'Measuring the board: the wrist camera is found by the gripper\'s two fingers in its picture, and the white one '
     + 'swings out of view when the jaw is wide open.',
   fingers: 'Measuring the board: hold the arm up where the light reaches the fingers, the jaw nearly closed.',
@@ -394,28 +396,28 @@ function handPad(s, q) {
     el('div', { class: 'others' }, sizes, el('div', { class: 'row tight' }, q.pad.filter((way) => !cross[way]).map(button)))];
 }
 
-// The picture the arm took of a piece, to click its middle in: a ring as wide as its top goes where you click,
-// another click or the arrow keys put it right, and nothing is sent before Save.
-function clickPicture(q, buttons) {
-  const img = el('img', { src: q.picture, alt: 'the piece, seen from straight above', draggable: 'false' });
-  const ring = el('span', { class: 'ring', hidden: true });
-  let at = null;                      // in the picture's own pixels, the middle of its first one 0 0
-  const save = el('button', { class: 'primary', disabled: true, onclick: () => {
-    const text = at.map((n) => n.toFixed(1)).join(' ');
-    answer(text, q.id, `its middle at ${text}`);
-  } }, 'Save: this is its middle');
-  const put = (x, y) => {
+// The picture the arm took of a piece from straight above, to click its middle in. Rings go where you click: as wide
+// as what you click is there and, dashed, as its foot, where that then is ({ across_px, from_click }, landings.py).
+// Another click or the arrow keys put them right. Each time `onPut` is told where, in the picture's own pixels, the
+// middle of its first one 0 0, and whether it is only what was `offered`. Nothing is sent from here.
+function clickOn(src, rings, onPut, offered = null) {
+  const drawn = rings.map((_, i) => el('span', { class: i ? 'ring foot' : 'ring', hidden: true }));
+  let at = null;
+  const put = (x, y, only = false) => {
     const [w, h] = [img.naturalWidth, img.naturalHeight];
     at = [Math.min(Math.max(x, 0), w - 1), Math.min(Math.max(y, 0), h - 1)];
-    ring.style.left = `${(100 * (at[0] + 0.5)) / w}%`;
-    ring.style.top = `${(100 * (at[1] + 0.5)) / h}%`;
-    ring.style.width = `${(100 * q.wide) / w}%`;
-    ring.hidden = false;
-    save.disabled = false;
+    rings.forEach(({ across_px: wide, from_click: [[a, b, c], [d, e, f]] }, i) => {
+      drawn[i].style.left = `${(100 * (a * at[0] + b * at[1] + c + 0.5)) / w}%`;
+      drawn[i].style.top = `${(100 * (d * at[0] + e * at[1] + f + 0.5)) / h}%`;
+      drawn[i].style.width = `${(100 * wide) / w}%`;
+      drawn[i].hidden = false;
+    });
+    onPut(at, only);
   };
+  const img = el('img', { src, alt: 'the piece, seen from straight above', draggable: 'false',
+    onload: () => { if (offered && !at) put(...offered, true); } });
   const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-  buttons.append(save);
-  return [el('div', { class: 'click-on', tabindex: '0', onclick: (e) => {
+  return el('div', { class: 'click-on', tabindex: '0', onclick: (e) => {
     const r = img.getBoundingClientRect();
     if (img.naturalWidth) {
       put(((e.clientX - r.left) / r.width) * img.naturalWidth - 0.5, ((e.clientY - r.top) / r.height) * img.naturalHeight - 0.5);
@@ -424,7 +426,18 @@ function clickPicture(q, buttons) {
     if (!step[e.key] || !at) return;
     e.preventDefault();
     put(at[0] + step[e.key][0], at[1] + step[e.key][1]);
-  } }, img, ring)];
+  } }, img, drawn);
+}
+
+// The same as the arm's own question: nothing is sent before Save.
+function clickPicture(q, buttons) {
+  let at = null;
+  const save = el('button', { class: 'primary', disabled: true, onclick: () => {
+    const text = at.map((n) => n.toFixed(1)).join(' ');
+    answer(text, q.id, `its middle at ${text}`);
+  } }, 'Save: this is its middle');
+  buttons.append(save);
+  return [clickOn(q.picture, [{ across_px: q.wide, from_click: [[1, 0, 0], [0, 1, 0]] }], (put) => { at = put; save.disabled = false; })];
 }
 
 async function answer(text, id, label) {
@@ -808,15 +821,17 @@ function renderRecords() {
   const body = $('#records-body');
   body.replaceChildren();
   for (const t of data.trials) {
-    const landing = t.landed.length ? t.landed.map((l) => `${l.off_centre_mm ?? '?'} mm`).join(', ') : '–';
-    const detail = el('tr', { class: 'detail-row', hidden: true }, el('td', { colspan: 6 }, recordDetail(t)));
+    const landing = [...t.landed.map((l) => `${l.off_centre_mm ?? '?'} mm`), ...(t.steps.some((s) => s.to_click) ? ['not clicked yet'] : [])];
+    const open = ui.opened.has(t.file);
+    const detail = el('tr', { class: 'detail-row', hidden: !open }, el('td', { colspan: 6 }, recordDetail(t)));
     body.append(el('tr', { class: t.done ? 'done' : t.planned_only ? 'planned' : 'stopped' },
       el('td', {}, t.when || ''), el('td', {}, el('code', {}, t.move || '')),
       el('td', {}, t.outcome_words), el('td', {}, t.cycle_s ? `${t.cycle_s} s` : t.stopped_after_s ? `stopped after ${t.stopped_after_s} s` : '–'),
-      el('td', {}, landing),
+      el('td', {}, landing.join(', ') || '–'),
       el('td', {}, el('button', { class: 'tiny quiet', onclick: (e) => {
         detail.hidden = !detail.hidden; e.target.textContent = detail.hidden ? 'Details' : 'Hide';
-      } }, 'Details'))), detail);
+        if (detail.hidden) ui.opened.delete(t.file); else ui.opened.add(t.file);
+      } }, open ? 'Hide' : 'Details'))), detail);
   }
   if (!data.trials.length) body.append(el('tr', {}, el('td', { colspan: 6, class: 'muted' }, 'No moves recorded yet.')));
 }
@@ -846,8 +861,100 @@ function recordDetail(t) {
       t.look ? el('figure', {}, t.look.url ? el('img', { src: t.look.url, alt: 'the look before the move', loading: 'lazy' }) : null,
         el('figcaption', {}, `The look: ${t.look.how || ''}${t.look.first ? ' (the first: the reference)' : `, the board ${t.look.moved_mm} mm from the last look`}`)) : null,
       ...t.landed.map((l) => el('figure', {}, l.url ? el('img', { src: l.url, alt: `landing on ${l.square}`, loading: 'lazy' }) : null,
-        el('figcaption', {}, `Landed on ${l.square}: ${l.off_centre_mm} mm from the centre`
-          + `${l.offset_mm ? ` (${l.offset_mm.files > 0 ? '+' : ''}${l.offset_mm.files} toward h, ${l.offset_mm.ranks > 0 ? '+' : ''}${l.offset_mm.ranks} toward 8)` : ''}; ${l.by || ''}`)))));
+        el('figcaption', {}, `Landed on ${l.square}: ${l.off_centre_mm} mm from the centre${toward(l)}; ${l.by || ''}`))),
+      ...t.steps.filter((s) => s.to_click).map((s) => toClick(s))));
+}
+
+// How far off its square's middle a piece landed, and which way.
+function toward(l) {
+  const signed = (mm) => `${mm > 0 ? '+' : ''}${mm}`;
+  return l.offset_mm ? ` (${signed(l.offset_mm.files)} toward h, ${signed(l.offset_mm.ranks)} toward 8)` : '';
+}
+
+// In a record: a picture of a piece the arm put down that nobody has clicked yet, asked for when you want it.
+function toClick(s) {
+  const box = el('div', { class: 'to-click' });
+  const begin = async () => {
+    try {
+      const ld = await get(`/api/landing?picture=${encodeURIComponent(s.to_click)}`);
+      if (ld) box.replaceChildren(...landingForm(ld, () => loadRecords()));
+    } catch (err) { say(err.message); }
+  };
+  box.append(el('p', {}, `Where the ${s.piece} landed on ${s.to} is not measured yet: the arm took a picture of it.`),
+    el('button', { class: 'quiet', onclick: begin }, 'Click it in the picture'));
+  return box;
+}
+
+// ------------------------------------------------------------------ where a piece landed
+
+// A picture a move took of a piece it put down (server.py, landing): what to click, the picture, its buttons. You may
+// answer it while the arm moves, so nothing here opens a window over the page: Stop stays in reach. `done` is told
+// what it came to (null: skipped).
+function landingForm(ld, done) {
+  let at = null, elsewhere = false;
+  const warn = el('p', { class: 'warn-line', hidden: true });
+  // As long in each case: the buttons under it must not move as you go from the picture to them.
+  const ring = el('span', {}, ld.offer ? `The ring is where its ${ld.offer.by} was found. If that is not its middle, click it. `
+    : 'Click it, and a ring shows where. If that is not its middle, click again. ');
+  const send = (answer) => act('/api/landing', { picture: ld.picture, ...answer }, ({ landed }) => {
+    if (!landed || !landed.on) { done(landed); return; }
+    elsewhere = true;
+    warn.hidden = false;
+    warn.textContent = `That is on ${landed.on}, ${Math.round(landed.off_centre_mm)} mm from the middle of ${ld.square}. `
+      + `Is it the ${ld.piece} the arm put down? If not, click that one.`;
+    save.textContent = `Yes, that is the ${ld.piece}`;
+  });
+  const save = el('button', { class: 'primary', disabled: true,
+    onclick: () => send({ click: at, ...(elsewhere ? { anyway: true } : {}) }) }, 'Save: this is its middle');
+  const onPut = (put, offered) => {
+    at = put;
+    elsewhere = false;
+    warn.hidden = true;
+    if (!offered) ring.textContent = 'The ring is where you clicked. If that is not its middle, click again. ';
+    save.disabled = false;
+    save.textContent = offered ? 'Yes, that is its middle' : 'Save: this is its middle';
+  };
+  return [
+    el('p', {}, el('strong', {}, `The ${ld.piece} on ${ld.square}: click the middle of its ${ld.where}.`),
+      ld.piece === 'knight' ? ' Not its head, which leans over one side.' : ''),
+    clickOn(ld.url, ld.rings, onPut, ld.offer && ld.offer.at_px),
+    el('p', { class: 'muted' }, ring, `The ring is as wide as its ${ld.where}${ld.rings.length > 1 ? ', the dashed one as its foot' : ''}; the arrow keys move `
+      + `${ld.rings.length > 1 ? 'them' : 'it'} a little. Green: the edges of ${ld.square}.`),
+    warn,
+    el('div', { class: 'row' }, save, el('button', { class: 'quiet', onclick: () => send({ skip: true }) }, 'Skip')),
+  ];
+}
+
+// The pictures of this game's pieces that wait for your click, the newest first. The one shown stays until you have
+// answered it, your rings with it: another that comes meanwhile would take its place under your finger.
+function renderLandings(s) {
+  const card = $('#landing-card');
+  const waiting = s.landings || [];
+  const now = ui.landing;
+  const show = now.again || waiting.find((l) => now.form && l.picture === now.form.of) || waiting[0] || null;
+  const sig = JSON.stringify([show && show.picture, Boolean(now.again), waiting.length, now.last]);
+  if (now.sig === sig) return;
+  now.sig = sig;
+  if (!show) now.form = null;
+  else if (!now.form || now.form.of !== show.picture) {
+    const answered = (landed) => {
+      Object.assign(now, { again: null, form: null, last: landed ? { ...landed, of: show } : now.again ? now.last : null });
+      ui.state.landings = ui.state.landings.filter((l) => l.picture !== show.picture);     // as the app has it now, and will say
+      renderLandings(ui.state);
+    };
+    now.form = { of: show.picture, nodes: landingForm(show, answered) };
+  }
+  const { last } = now;
+  const more = waiting.filter((l) => l !== show).length;
+  card.hidden = !show && !last;
+  card.replaceChildren(
+    el('h3', {}, 'Where it landed'),
+    ...(last ? [el('p', { class: last.off_centre_mm <= 4 ? 'fine' : 'warn-line' },
+      `The ${last.of.piece} on ${last.of.square}: ${last.off_centre_mm} mm from the middle${toward(last)}. `,
+      now.again ? null : el('button', { class: 'tiny quiet', onclick: () => { now.again = last.of; renderLandings(ui.state); } }, 'Click it again'))] : []),
+    ...(show ? now.form.nodes : []),
+    ...(more ? [el('p', { class: 'muted' }, `${more} more ${more === 1 ? 'picture waits' : 'pictures wait'} after this one.`)] : []),
+  );
 }
 
 // ------------------------------------------------------------------ play
@@ -904,7 +1011,7 @@ function renderPlay(force = false) {
   const g = s.game;
   const job = s.job;
   const sig = JSON.stringify([g, s.busy, job && [job.name, job.question && job.question.id, job.stopping, (job.log || []).length,
-    (job.output || []).length], s.auto, s.reset, s.job_look, s.last, s.arm, ui.picked, ui.promo, ui.choosing, ui.answered]);
+    (job.output || []).length], s.auto, s.reset, s.job_look, s.last, s.arm, s.landings, ui.landing.last, ui.picked, ui.promo, ui.choosing, ui.answered]);
   if (!force && sig === ui.playSig) return;
   ui.playSig = sig;
   if (!g.arm_turn) ui.choosing = false;
@@ -924,6 +1031,7 @@ function renderPlay(force = false) {
   $('.fen').hidden = Boolean(s.reset);
   $('#fen').textContent = g.fen;
   renderTurn(s);
+  renderLandings(s);
   renderArmCard(s);
   renderMoves(g);
   renderPlaySettings(s);
@@ -1183,7 +1291,7 @@ function resetCard(s) {
     : 'Auto is off: the arm asks before each carry. Switch it on below, and the arm makes them one after another.');
   if (r.stage === 'planning') {
     return [...head('Working out what the arm can put back'),
-      el('p', {}, `This takes a few minutes, and nothing moves.${r.found ? ` Found so far: a way for ${many(r.found, 'carry').replace('carrys', 'carries')}.` : ''}`)];
+      el('p', {}, `This takes 5 to 10 minutes, and nothing moves.${r.found ? ` Found so far: a way for ${many(r.found, 'carry').replace('carrys', 'carries')}.` : ''}`)];
   }
   if (r.stage === 'setup') {
     const empty = (r.beside || []).filter((sp) => !sp.there).map((sp) => sp.spot);
@@ -1353,8 +1461,7 @@ function renderArmCard(s) {
     if (t.look && t.look.url) parts.push(lookFigure(t.look));
     for (const l of t.landed) {
       parts.push(el('p', { class: l.off_centre_mm <= 4 ? 'fine' : 'warn-line' },
-        `Landed ${l.off_centre_mm ?? '?'} mm from the centre of ${l.square}`
-        + `${l.offset_mm ? ` (${l.offset_mm.files > 0 ? '+' : ''}${l.offset_mm.files} toward h, ${l.offset_mm.ranks > 0 ? '+' : ''}${l.offset_mm.ranks} toward 8)` : ''}`
+        `Landed ${l.off_centre_mm ?? '?'} mm from the centre of ${l.square}${toward(l)}`
         + `${l.off_centre_mm > 4 ? ': more than the 4 mm it needs beside other pieces' : ''}.`));
       if (l.url) parts.push(el('figure', { class: 'look' }, picture(l.url, `landing on ${l.square}`), el('figcaption', {}, `${l.square}: ${l.by || ''}`)));
     }
@@ -1364,11 +1471,12 @@ function renderArmCard(s) {
   if (stands && !inLab(s) && g.moves.length - last.ply <= 2) {
     const missed = s.last && s.last.name === 'look' && !s.last.ok && s.last.meta.square === to && s.last;
     if (missed) parts.push(el('p', { class: missed.stopped ? 'state-line' : 'problem' }, missed.problem));
+    const pictured = t && t.steps.some((st) => st.to_click && st.to === to);       // its picture waits for your click
     parts.push(el('div', { class: 'row' },
-      el('button', { class: t && t.landed.length ? 'quiet' : 'primary', disabled: s.busy || !t || !t.done,
+      el('button', { class: pictured || (t && t.landed.length) ? 'quiet' : 'primary', disabled: s.busy || !t || !t.done,
         title: t && t.done ? '' : 'Only a move the arm finished has a landing to measure',
         onclick: () => act('/api/game/landing', { square: to }) },
-      t && t.landed.length ? 'Measure it again' : `Measure the landing on ${to}`),
+      t && t.landed.length ? 'Measure it again' : pictured ? 'Take another picture' : `Measure the landing on ${to}`),
       el('span', { class: 'muted' }, 'how far the piece is from its square\'s centre, before you touch it: the arm goes over it '
         + 'and takes a picture, you click the piece')));
   }
@@ -1411,7 +1519,7 @@ function newGame() {
   if (ui.state.game.moves.length && !window.confirm('Start a new game? The moves so far are dropped.')) return;
   const form = ui.newGame || {};
   act('/api/game/new', form, () => {
-    ui.picked = null; ui.choosing = false;
+    ui.picked = null; ui.choosing = false; ui.landing = {};
     say(inLab(ui.state) ? 'New game.' : 'New game: set the pieces up as shown.');
   });
 }
@@ -1453,7 +1561,9 @@ function renderPlaySettings(s, force = false) {
       check('step', 'Ask before each phase of a move', s.auto ? 'Auto is on: nothing waits for you' : 'to the grip, the lift, the put-down: each waits for Go on'),
       check('correct', 'Let me correct the arm', s.auto ? 'Auto is on: it asks only where it could not bring its jaw over the piece'
         : 'over each piece it always asks; with this on, also down at it, before it grips and lets go'),
-      check('look', 'Look for the board before each move', 'in case it was nudged since the last look')]),
+      check('look', 'Look for the board before each move', 'in case it was nudged since the last look'),
+      check('measure', 'Take a picture of each piece it puts down', st.look ? 'on its way back, from straight above: click '
+        + 'the piece in it when you like, and the arm aims by where it landed' : 'only with the look before each move on')]),
     el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: st.wait === 'board',
       onchange: (e) => set({ wait: e.target.checked ? 'board' : 'upright' }) }),
     el('span', {}, 'Wait over the board between moves', el('small', {}, 'quicker; off: it folds itself upright, clear of the board'))),

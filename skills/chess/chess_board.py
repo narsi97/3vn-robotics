@@ -67,6 +67,12 @@ SPOTS = {}
 BASE_HEIGHT_MM = 8
 
 
+def plain_path(path):
+    """A path as the records give it: from the repository's top if it is in it."""
+    path = pathlib.Path(path).resolve()
+    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+
+
 # ------------------------------------------------------------ squares
 
 def parse_square(name):

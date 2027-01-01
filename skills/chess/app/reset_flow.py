@@ -211,7 +211,7 @@ class ResetFlow:
             first, *others = ready[:1 + OTHERS]
             args = ['carry', text(first), '--fen', cb.to_fen(st['position']), '--beside',
                     json.dumps([{k: s[k] for k in ('spot', 'letter', 'file', 'rank', 'by')} for s in st['beside']]),
-                    '--pieces', str(app.paths.pieces), *app._move_options()]
+                    '--pieces', str(app.paths.pieces), *app._move_options(), '--no-measure']
             if others:
                 args += ['--or', ','.join(map(text, others))]
             began = time.time()

@@ -197,6 +197,22 @@ class Planned(unittest.TestCase):
         self.assertEqual(plan['left'], [])
         self.assertEqual([c['aside'] for c in plan['carries']], [True, False, False])
 
+    def test_left_on_anothers_square_it_is_planned_again_with_that_cleared_first(self):
+        # By its turn the queen on d7 had pawns round it (2027-01-01): it and all behind it were left.
+        stuck = {'carries': [], 'left': [{'square': 'd7', 'why': f'the queen {br.STANDS_THERE}'},
+                                         {'square': 'd1', 'why': 'no room'}]}
+        less, more = ({'carries': [1], 'left': [{'square': s, 'why': 'no room'} for s in left]}
+                      for left in (['d1'], ['d1', 'e1']))
+        for second, taken in ((less, less), (more, stuck)):
+            run = br.Reset(self.arm, self.board, self.pieces, {'d7': 'Q'}, {'d1': 'Q'}, measured=self.measured)
+            with mock.patch.object(br.Reset, 'plan', side_effect=[stuck, second]) as plan:
+                self.assertIs(br.best(run, lambda _: None), taken)
+            self.assertEqual(plan.call_args_list, [mock.call(), mock.call(['d7'])])
+        run = br.Reset(self.arm, self.board, self.pieces, {'d4': 'Q'}, {'d1': 'Q'}, measured=self.measured)
+        run.carry = lambda a, b: None
+        run.can_put = lambda *a: None
+        self.assertEqual([c['aside'] for c in run.plan(['d4'])['carries']], [True, False])
+
     def test_two_too_close_together_one_is_yours_to_move_first(self):
         # The king on g1 and the rook on f1 leave the jaws no way down round either (2026-12-31).
         plan = self.plan('8/8/8/8/8/8/8/5RK1', '8/8/8/8/8/8/8/4K2R')

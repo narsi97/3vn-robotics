@@ -93,6 +93,7 @@ KNOTS_MAX = 6
 #: How many carries `help` may plan in full, in all: each takes 2 to 5 s, and a place may be past all help.
 HELP_TRIES = 30
 UNKNOWN = 'no such piece is known to stand on the board or on a spot beside it'
+STANDS_THERE = 'stands there, and the arm cannot take it away'
 #: What the arm needs for a carry, s, beyond its own motion (planning, the looks' programs starting): measured on the
 #: games of 2026-12-31, 82 s from one start to the end against 62 s of motion, without the waits for an answer.
 CARRY_S = 82
@@ -214,6 +215,27 @@ def last_first(targets, standing, can_put):
     return order[::-1], out
 
 
+class Planner(cm.Planner):
+    """
+    chess_mover's, which solves each grip once: what stands beside a square says nothing of the arm's poses over it,
+    and a reset asks for the same ones again and again.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.solved = {}
+
+    def plan_grips(self, target, directions, offset, rise, seed=None, tilts=cm.GRIP_TILTS):
+        key = (*np.round(np.concatenate([np.ravel(target), np.ravel(offset), directions, [rise]]), 9), tuple(tilts),
+               None if seed is None else tuple(sorted((n, float(v)) for n, v in seed.items())))
+        if key not in self.solved:
+            self.solved[key] = super().plan_grips(target, directions, offset, rise, seed, tilts)
+        self.use_grip(offset)
+        found, last = self.solved[key]
+        return {i: [dict(g, pinch=dict(g['pinch']), hover=dict(g['hover'])) for g in grips]
+                for i, grips in found.items()}, last
+
+
 class Reset:
     """
     The carries that bring `position` (squares and spots: letters) to `goal`, each planned in full. `say_so`
@@ -260,17 +282,18 @@ class Reset:
             if all(tight):
                 gap, what = max(tight)
                 why = f'the gripper {gap * 1000:+.0f} mm from {what}'
-                if not held:                # its jaws may go down nearer the piece than midway (chess_mover.settled)
-                    why = self.squeezed(square, letter, standing, plane)
+                # One grip a line was kept, the best with nothing near: here another may do, leaning otherwise, and
+                # jaws that pick may go down nearer the piece than midway (chess_mover.grips_at, settled).
+                why = self.squeezed(square, letter, standing, plane, held)
         self.asked[key] = why
         return why
 
-    def squeezed(self, square, letter, standing, plane):
-        """None if `letter` can be picked up on `square`, chess_mover trying all it has; else why not."""
+    def squeezed(self, square, letter, standing, plane, held):
+        """None if `letter` can be picked up (`held`: put down) on `square`, chess_mover trying all it has; else why not."""
         rise = RISE - self.board.local(self.board.centre_of(square))[2]
         try:
             cm.plan_grip_at(self.arm, self.board, self.board.centre_of(square), plane[1],
-                            cb.piece_sizes(self.pieces, letter), standing, rise, held=False, table=plane)
+                            cb.piece_sizes(self.pieces, letter), standing, rise, held=held, table=plane)
         except kin.Unreachable as exc:
             return str(exc)
         return None
@@ -348,6 +371,16 @@ class Reset:
                 return True
             self.why[whose] = f'{self.what(square)} cannot make room: {why}'
         return False
+
+    def clear(self, squares):
+        """What stands on `squares` and is not at home there steps aside; where it cannot, a piece beside it first."""
+        squares, moved = list(squares), set()
+        while True:
+            squares = [s for s in squares if s in self.now and not self.home(s) and not self.step_aside(s)]
+            beside = [n for s in squares for n in cb.neighbours(self.now, s, 1) if n not in cb.SPOTS
+                      and n not in squares and n not in moved and not self.home(n)]
+            if not any(self.step_aside(n) for n in beside if not moved.add(n)):
+                return
 
     def knots(self):
         """
@@ -431,8 +464,9 @@ class Reset:
     def what(self, at):
         return f'the {"white" if self.now[at].isupper() else "black"} {cb.NAMES[self.now[at].lower()]} from {at}'
 
-    def plan(self):
+    def plan(self, clear=()):
         """
+        `clear`: squares whose pieces step aside before all else, while there is room round them. Returns
         {'carries': [{'from', 'to', 'letter', 'aside'}], 'left': [{'square', 'letter', 'why'}] (each place in
         the starting position that is yours to fill), 'loose': [{'at', 'letter'}] (the pieces to do it with,
         or to take off the board)}.
@@ -454,6 +488,7 @@ class Reset:
         order, crowded = last_first(targets, standing, self.can_put)
         again = list(crowded)
         todo = list(order)
+        self.clear(clear)
         while todo:
             if any(self._one(todo, square) for square in list(todo)):
                 continue
@@ -504,7 +539,7 @@ class Reset:
         if not any(self.now[s] == self.goal[square] for s in self.loose()):
             return UNKNOWN
         if square in self.now:
-            return f'{self.what(square)} stands there, and the arm cannot take it away'
+            return f'{self.what(square)} {STANDS_THERE}'
         why = self.why.get(square) or crowded.get(square) or 'no way to it'
         return why
 
@@ -515,6 +550,7 @@ def short(why):
                          (r'no such piece', 'the arm does not know where such a piece stands'),
                          (r'stands there', 'another piece stands there that the arm cannot take away'),
                          (r'missed|slipped|lost the', 'the arm could not get hold of it'),
+                         (r'no solution found', 'the arm cannot lift it there'),
                          (r'mm from the', 'no room for the jaws beside the other pieces'),
                          (r'camera mount', 'the camera on the wrist would touch the arm'),
                          (r'off upright', 'the jaws would have to lean over too far')):
@@ -563,7 +599,7 @@ def work_out(arm, board, pieces, position, goal, beside, offer=True, say_so=say,
     run = Reset(arm, board, pieces, whole(position, [*beside, *offered]), goal, say_so, measured)
     run.asked, run.poses = reset.asked, reset.poses
     first = run.knots()
-    plan = run.plan()
+    plan = best(run, say_so)
     used = {c['from'] for c in plan['carries']}
     useless = [s['spot'] for s in offered if s['spot'] not in used]
     if useless:
@@ -580,6 +616,23 @@ def work_out(arm, board, pieces, position, goal, beside, offer=True, say_so=say,
                 yours=missing(position, goal, [s['letter'] for s in everything])[0],
                 at_home=at_home, by_arm=sum(not c['aside'] for c in plan['carries']), pieces=len(goal),
                 seconds=CARRY_S * len(plan['carries']))
+
+
+def best(run, say_so):
+    """
+    Reset.plan; and where a piece was left on another's square, as by its turn there was no room round it any more,
+    once more with such pieces out of the way first: the plan that leaves you fewer places to fill.
+    """
+    start = dict(run.now)
+    plan = run.plan()
+    clear = [e['square'] for e in plan['left'] if STANDS_THERE in e['why']]
+    if not clear:
+        return plan
+    say_so(f'  once more, with {" and ".join(clear)} cleared first')
+    other = Reset(run.arm, run.board, run.pieces, start, run.goal, say_so)
+    other.way, other.asked, other.poses, other.tried = run.way, run.asked, run.poses, run.tried
+    second = other.plan(clear)
+    return second if len(second['left']) < len(plan['left']) else plan
 
 
 def whole(position, beside):
@@ -600,7 +653,7 @@ def cmd_plan(args):
         beside = put_by_arm(cm.TRIALS, position, goal, (measured, state))
     say(f'  working out how the arm puts the pieces back, from {cb.to_fen(position)}')
     say(f'  {len(beside)} pieces known to stand beside the board')
-    plan = work_out(cm.Planner(), cm.planning(cm.as_seen(measured, state)), pieces, position, goal, beside,
+    plan = work_out(Planner(), cm.planning(cm.as_seen(measured, state)), pieces, position, goal, beside,
                     offer=args.offer, measured=measured)
     for spot in plan['beside']:
         spot['words'] = spot_words(spot)
@@ -668,6 +721,9 @@ def main(argv=None):
     carry.add_argument('--no-look', action='store_true')
     for option in ('step', 'close-looks', 'aim', 'landings'):
         carry.add_argument(f'--{option}', action=argparse.BooleanOptionalAction, default=True)
+    # A reset's landings teach the arm nothing (RECORDS), and each picture to measure one in takes time.
+    carry.add_argument('--measure', action=argparse.BooleanOptionalAction, default=False,
+                       help='after the carry, a picture of the piece to click where it landed in (default off)')
     # The laptop's camera says where a move's piece landed, by the squares before and after: no such thing here.
     carry.set_defaults(side_camera=False)
     carry.add_argument('--no-side-camera', action='store_false', dest='side_camera', help=argparse.SUPPRESS)

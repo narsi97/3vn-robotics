@@ -65,8 +65,8 @@ KINDS = (
 
 #: The ways a correction by hand may go, as by_hand.PAD has them.
 PAD = re.compile(r'\s*\[by hand: ([^;\]]+), then mm;[^\]]*\]')
-#: What to click, in which picture, how wide its top is there.
-CLICK = re.compile(r'Click the middle of the (.+?) in (.+\.png), its top (\d+) px wide')
+#: What to click, in which picture, how wide it is there.
+CLICK = re.compile(r'Click the middle of the (.+?) in (.+\.png), (\d+) px wide')
 WHITE_PAIR = re.compile(r'seen from the arm: (\w+) or (\w+)')
 
 #: Every run starts as these lines, which give Ctrl-C back its default and then become the mover (exec: the

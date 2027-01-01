@@ -19,7 +19,7 @@ the fake arm was left by the last run (its joints and torque), so one
 run starts where the last ended. The hand-held step (board) finds the
 arm held over the board, as a hand would hold it; measuring a landing
 (look) finds the pieces of its --fen drawn there, each a little off its
-square's middle (Standing).
+square's middle (Standing), and so does a move each piece it has put down.
 
 --lab: a move for the arm drawn in the 3D lab, in step with it (LabRig), in
 a folder whose board is measured already (lab_world). One that is stopped,
@@ -88,12 +88,26 @@ class Standing:
     OFF = {'files': 2.0, 'ranks': -1.5}
 
     def __init__(self, board, pieces, position):
-        off = (board.file_axis * self.OFF['files'] + board.rank_axis * self.OFF['ranks']) / 1000
-        self.men = [(board.centre_of(square) + off, pieces['pieces'][cb.NAMES[letter.lower()]],
-                     tc.Pawns.COLOUR[letter.islower()]) for square, letter in position.items()]
+        self.board, self.pieces, self.men = board, pieces['pieces'], []
+        for square, letter in position.items():
+            self.put(square, letter)
+
+    def put(self, square, letter):
+        off = (self.board.file_axis * self.OFF['files'] + self.board.rank_axis * self.OFF['ranks']) / 1000
+        self.men.append((self.board.centre_of(square) + off, self.pieces[cb.NAMES[letter.lower()]],
+                         tc.Pawns.COLOUR[letter.islower()]))
 
     def seen(self):
         return self.men
+
+    def put_down(self, put_down):
+        """chess_mover.put_down, its piece drawn on its square from then on."""
+        def done(arm, plan, k, p, *args):
+            p = put_down(arm, plan, k, p, *args)
+            if p['to'] != cb.CAPTURED:
+                self.put(p['to'], p['piece'])
+            return p
+        return done
 
 
 class PipedRig(tc.FakeRig):
@@ -271,7 +285,8 @@ def run(world, argv, pace=0.0, lab=False):
     held = rig.arm.jaws.angle_for(pawn['grip_width_mm'] / 1000, cm.grip_offset(pawn, True)[2])
     fa.STOPS[6] = (int(round(sb.count_of(rig.arm.cal['gripper'], held))), None)   # a piece between the jaws
 
-    standing = Standing(truth, pieces, cb.parse_fen(argv[argv.index('--fen') + 1])) if argv[:1] == ['look'] else None
+    standing = Standing(truth, pieces, cb.parse_fen(argv[argv.index('--fen') + 1]) if argv[:1] == ['look'] else {})
+    cm.put_down = standing.put_down(cm.put_down)
 
     def camera(*_args, **_kwargs):
         return tc.FakeCamera(rig, truth, pawns=standing)

@@ -81,6 +81,7 @@
           <label>Auto<input type="checkbox" role="switch" id="auto" aria-describedby="auto-words"></label>
           <p id="auto-words"></p>
         </div>
+        <div id="landing-card" class="card" hidden></div>
         <div id="arm-card" class="card"></div>
         <div class="card">
           <h3>Moves</h3>
@@ -103,7 +104,7 @@
     <div id="records-summary" class="tiles"></div>
     <div class="card">
       <h3>Every move the arm was asked to make</h3>
-      <p class="muted">Each row is a record the arm wrote (datasets/trials/chess-*.yaml): the plan, what happened, how long it took, and where the piece landed when it was measured.</p>
+      <p class="muted">Each row is a record the arm wrote (datasets/trials/chess-*.yaml): the plan, what happened, how long it took, and where the piece landed, once you have clicked it in the picture the arm took of it (Details).</p>
       <table class="records"><thead><tr><th>When</th><th>Move</th><th>Outcome</th><th>Cycle</th><th>Landing</th><th></th></tr></thead><tbody id="records-body"></tbody></table>
     </div>
   </section>

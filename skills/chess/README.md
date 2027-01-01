@@ -20,10 +20,11 @@ and on pictures the tests make, so no arm and no camera.
 
 | File | What |
 |---|---|
-| `chess_mover.py` | The mover: `board`, `reach`, `move`, `look`, `rest`, `landed` (`make chess-board`, `chess-reach`, `chess-move`, `chess-look`, `chess-rest`) |
+| `chess_mover.py` | The mover: `board`, `reach`, `move`, `look`, `landed`, `rest` (`make chess-board`, `chess-reach`, `chess-move`, `chess-look`, `chess-landed`, `chess-rest`) |
 | `board_reset.py` | The board reset after a game: what the arm can put back and in which order (`plan`), and one piece carried (`carry`). The app runs both |
 | `chess_board.py` | The board as the arm sees it: where each square is and what stands on it. No arm, no camera |
 | `board_find.py` | The board found again in a picture, near where it was |
+| `landings.py` | Where a piece landed, from a picture and one click. No arm, no camera |
 | `side_camera.py` | A laptop camera beside the board (`make side-place`, `side-check`, `side-look`) |
 | `wrist_fingers.py` | Where the wrist camera sits against the gripper's fingers (`make chess-fingers`) |
 | `relearn.py` | The trials' close looks at the board, judged again from their saved pictures by the finder as it is now (`make chess-relearn`) |
@@ -81,7 +82,9 @@ move that is not to be made.
 
 It is the mover's own plan, not one made for the lab: before it asks anything,
 `chess_mover.hand_out` writes it to `datasets/chess/plan.json`, every leg with
-its joint angles and its time. What only the way there tells is not in it:
+its joint angles and its time, the stop over each piece put down among them
+(see [Measuring where a piece landed](#measuring-where-a-piece-landed)). What
+only the way there tells is not in it:
 
 - the look at the board. A board found moved is planned on again, and the lab
   then has that plan;
@@ -140,6 +143,20 @@ far as the camera can tell from over it:
   the jaws go over the square's middle. `FOOT_TRUSTED` says which are gone by;
 - for the other light pieces, the square's middle.
 
+Where the board is, the same pictures say, by its light and dark squares and
+then by their corners. Near h8 few squares are in view, 6 to 8 of each shade, and
+with 8 of each wanted the board was not found there in 17 of 34 looks on
+2026-12-31: a knight on g8 was gripped without it, 3 mm off its middle, hung
+aslant and fell. Now 5 of each do where 8 show no board (`CLOSE_SQUARES`), and 30
+of the 34 find it.
+
+What the camera sees moves a grip by up to 8 mm. So the plan takes one from where
+the arm can still go 10 mm further out and 5 mm further in, if the jaw leans no
+more than 5 degrees more for it (`REACH_ROOM`). In the moves of real games 50
+grips come out differently for that: 46 of them can be moved straight to where the
+camera then wanted them, and 38 without it; to most of the others the jaw could
+only go down sideways.
+
 If the jaws cannot be brought within 5 mm of the piece, or would come down on
 one beside it, the arm says so in its question before going down. Run without
 those questions (`--no-step`), it does not go down.
@@ -150,6 +167,40 @@ onto where it stands now. If it does not stand there any more, or too far from
 its square's middle, the arm stops and says so. Another piece, or a king not
 seen surely, is tried once more where it was, moved by what the camera saw of
 the board down there.
+
+## Where a piece comes down
+
+A piece lands where its foot hangs, and that is not always under the jaws. The
+jaws hold it tight, so it turns with the hand; and along the fingers it stays
+where it was gripped. Until 2026-12-31 the arm brought the jaws over the middle
+of the square, within 1 or 2 mm, and the pieces stood up to 10 mm off it.
+
+So the arm now does two things.
+
+**It holds the piece upright.** The jaw leans out no more than it has to, in
+steps of 2.5 degrees (until then from straight down at once to 10), and about as
+much where it lets go as where it gripped, with the wrist at the same roll
+(`held_level`). Where there is no way like that, mostly between other pieces, the
+plan says how far aslant the piece hangs, and it is let go that much higher, its
+low edge as far over the board as a level foot. Castling, the rook goes first if
+it would hang aslant lifted over the king.
+
+**It looks at the piece's foot.** With a dark pawn or the black king in the jaws,
+the wrist camera finds its foot over the square and again down at it, just before
+it is let go (`board_find.find_held`), and the foot is brought over the middle,
+not the jaws. Hanging over 8 degrees aslant, only the look down there counts: the
+board turns such a piece in the jaws as its low edge comes down. A foot that is
+not seen surely is not gone by; then it is the jaws, as before, and the run says
+so. That is also so for the other dark pieces, of which there are next to no
+pictures in the jaws yet (`HELD_SHARES` says which are looked for), and for the
+light ones.
+
+Judged on the pictures kept from 2026-12-22 to 12-31, the 23 pieces whose landing
+is known for sure stood 4.9 mm off the middle of their square on average, 10 of
+them more than 4 mm. They stood 4.3 mm from where the camera had the jaws, and
+2.4 mm from where it now finds their foot, 2 of them more than 4 mm; the 7 that
+were held within 3 degrees of upright, 1.8 mm. None of this has been tried on the
+real arm yet.
 
 ## Which arm: pretend, in the lab, or real
 
@@ -194,7 +245,8 @@ Some questions stay yours, and the page says so:
   piece is yours to say as well;
 - the spots for captured pieces all taken: the arm uses the first one again,
   and cannot see whether you cleared it;
-- a click in a picture, and what measuring the board asks.
+- a click in a picture (the ones of where a piece landed hold nothing up, and
+  can wait), and what measuring the board asks.
 
 The rules are in `app/jobs.py` (`by_itself`, `Auto`).
 
@@ -204,7 +256,8 @@ When a game is over, **Reset the board** on the Play page has the arm put
 the pieces back where they start, those beside the board too. In the middle
 of a game the same button is under Moves.
 
-1. It works out what it can do. This takes a few minutes, and nothing moves.
+1. It works out what it can do. This takes 5 to 10 minutes, and nothing
+   moves.
 2. The page says how many pieces the arm can put back, how long it takes and
    what is left to you, with the reason for each. It may ask two things of
    you before it starts:
@@ -227,11 +280,12 @@ you where it is now, and does not go on before you have said. Closing the app
 loses nothing: it picks up from the last carry's record.
 
 A carry is no move of a game. Its records are `datasets/trials/reset-*.yaml`,
-which the Records page, the site's counts and the arm's aim leave out. The
+which the Records page, the site's counts and the arm's aim leave out. So it
+takes no picture to measure a landing in, whatever the game's setting. The
 game itself is kept in `datasets/chess/games/` when the next one begins.
 
 It works on the pretend arm too: a whole reset was played there from a
-finished game on 2027-01-01, 21 carries, with a Stop on the way. Not tried
+finished game on 2027-01-01, 20 carries, with a Stop on the way. Not tried
 on the real arm yet.
 
 ## Correcting the arm by hand
@@ -267,13 +321,49 @@ The asking and the limits are the arm's own (`arm/by_hand.py`), for any skill.
 
 ## Measuring where a piece landed
 
-**Measure the landing** on the app's page after the arm's move, or `make
-chess-look SQUARE=e4`. The arm goes over the piece by itself, takes a picture
-with the wrist camera straight above it, and goes back to where it waits. You
-click the middle of the piece's top in the picture; in the app a ring shows how
-wide that top is from there, so it can be laid round it before you save. How
-far the piece is from its square's middle goes into the move's trial
-(`landed`), and the next moves near there are aimed by it.
+On its way back from each piece it puts on a square, the arm stops with the
+wrist camera straight above it, stands still, takes a picture and goes on. It is
+one run with the move: no question and no go more, with Auto or without. The way
+there and on is planned and checked with the rest, before the go. Where it is
+not clear of the pieces, or the picture does not show the board, the arm says so
+in one line and goes on without: the move is made either way. Stop works there
+as anywhere else. A captured piece is not measured; castling gives two pictures.
+
+The click is yours, and holds nothing up. The Play page shows the picture
+(**Where it landed**), also while the arm still moves or makes its next move:
+click the piece, lay the ring round it, and save, or skip it. A skipped one, and
+those of older games, are in **Records**, with the move's details. In the
+Terminal `make chess-landed` goes through them, in a window. Where the camera's
+finder is sure of the piece (a pawn's head, the black king's foot), the ring is
+there already, and one press takes it.
+
+Click what stands over the middle of the piece's foot:
+
+| Piece | Click the middle of its |
+|---|---|
+| pawn | round head |
+| rook | round top |
+| bishop | tip |
+| queen | crown |
+| king | top |
+| knight | round foot, not its head: that leans over one side |
+
+How far the piece is from its square's middle goes into the move's trial
+(`landed`), and the next moves near there are aimed by it, if the camera had
+seen how the piece hung in the jaws (see below). Clicked again, in
+Records or with **Click it again**, the last click counts. If it is on another
+square than the move's, the page asks first whether that is the piece.
+
+All that a click needs is kept beside the picture
+(`datasets/chess/look-move-*/0-landed-e5-click.png` and its `.yaml`), so it can
+come days later, with no arm and no camera. **Take a picture of each piece it
+puts down** in Game settings switches it off; in the Terminal `ARGS=--no-measure`.
+Without the look before each move there is no wrist camera, and no picture.
+
+**Measure the landing** on the Play page, or `make chess-look SQUARE=e4`, is the
+same for one piece as it stands now, in a run of its own with its own go: the
+arm goes over the piece, takes its picture and goes back to where it waits, and
+then you click.
 
 From straight above, because on a slant a piece's top is not over its foot: held
 by hand, 18 and 21 degrees off (2026-12-27), the answer could be 1 to 3 mm wrong
@@ -281,21 +371,27 @@ from the piece's height alone. The camera's place over the board is taken from
 the corners in the picture, not from the arm's joints: those had its tilt 3
 degrees wrong in both, and the king 2 mm from where it stood.
 
-The gripper stays 8 mm or more from every piece; where it cannot, the arm says
-so and stays where it is. With all 32 pieces standing that is over c8 and d8, by
-the black queen. `ARGS=--by-hand` is for those: the arm limp, held over the
-piece by you. The app knows where the pieces stand; `make chess-look` takes them
-as the arm's last move left them, so give it `FEN=` once you have moved too.
+The gripper stays 8 mm or more from every piece; where it cannot, there is no
+picture. With all 32 pieces standing that is over c8 and d8, by the black queen.
+`make chess-look SQUARE=c8 ARGS=--by-hand` is for those: the arm limp, held over
+the piece by you. The app knows where the pieces stand; `make chess-look` takes
+them as the arm's last move left them, so give it `FEN=` once you have moved too.
 
 ## What the arm learns from, and judging it again
 
 Each move aims its grips by what the camera's close looks found the moves
-before it needed (`Aim`, from the trials). Every look's picture and joints are
-kept in `datasets/chess/look-move-*/`. When the finder of the board gets
-better, `make chess-relearn` judges the old looks again from those pictures and
-writes `datasets/trials/looks-again.yaml`, which the aim takes in place of the
-trials' own readings. The trials are not changed, and without that file they
-count as they are. It moves nothing and opens no camera; about 20 seconds.
+before it needed (`Aim`, from the trials). Where a piece landed, by your click,
+teaches it too, less how that piece hung in the jaws: only where the camera saw
+that (`hang_mm` in the trial's `aim`). Until 2026-12-31 every landing counted, as
+if each piece hung straight, and that did not help: a7a6 landed 5 mm toward a and
+8 toward 1, and a6a5, aimed by it, 3 mm toward h and 8 toward 8.
+
+Every look's picture and joints are kept in `datasets/chess/look-move-*/`. When
+the finder of the board gets better, `make chess-relearn` judges the old looks
+again from those pictures and writes `datasets/trials/looks-again.yaml`, which
+the aim takes in place of the trials' own readings. The trials are not changed,
+and without that file they count as they are. It moves nothing and opens no
+camera; about 20 seconds.
 
 It was first needed on 2026-12-27: close over a square the finder took marks on
 the wood for the board's corners, and had e7 4 to 7 mm off in four looks of five.

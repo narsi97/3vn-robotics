@@ -88,10 +88,16 @@ main { max-width: 1380px; margin: 0 auto; padding: 20px 20px 40px; display: grid
 .click-on .ring { position: absolute; aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid #ffd400; border-radius: 50%;
   box-shadow: 0 0 0 1px rgba(0,0,0,.55); pointer-events: none;
   background: linear-gradient(#ffd400, #ffd400) center / 11px 1px no-repeat, linear-gradient(#ffd400, #ffd400) center / 1px 11px no-repeat; }
+.click-on .ring.foot { border-style: dashed; border-width: 1px; background: none; }
+/* Where a piece landed, on the play page and in its record: as large as its place there. */
+#landing-card .click-on, .to-click .click-on { width: min(600px, 100%); }
+.to-click .click-on img { border: 0; border-radius: 0; }
+.to-click { padding: 10px 14px 14px; background: var(--3vn-surface-alt); border-radius: 10px; }
+#landing-card p, .to-click p { margin: 8px 0; }
 @media (min-width: 900px) {
   .question[data-kind=click] { column-gap: 24px;
     grid-template: "pad head" auto "pad text" auto "pad note" auto "pad buttons" 1fr / auto minmax(0, 1fr); }
-  .click-on { width: min(600px, 55vw, max(260px, 100vh - 186px)); }
+  .question .click-on { width: min(600px, 55vw, max(260px, 100vh - 186px)); }
 }
 .q-buttons { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .q-buttons button, .q-form button { font-size: 16px; padding: 10px 20px; }

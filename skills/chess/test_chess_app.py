@@ -122,6 +122,26 @@ def reach_record(paths, board, refused=(), stamp='2027-01-01_000000'):
     return path
 
 
+def landing_picture(app, square='d5', piece='pawn', stamp='2026-12-31_200001', offer_mm=None, move='d7d5'):
+    """A picture a move took of a piece it put down, from straight above it, as chess_mover.Landings keeps it."""
+    import chess_mover as cm  # noqa: PLC0415
+    import landings  # noqa: PLC0415
+    import wrist_camera  # noqa: PLC0415
+    board, (_, k, d) = cm.board_at('250,-12,177,25'), wrist_camera.load_lens()
+    camera = np.eye(4)
+    camera[:3, :3] = np.c_[board.file_axis, -board.rank_axis, -board.up]
+    camera[:3, 3] = board.centre_of(square, 0.175)
+    folder = app.paths.out / f'look-move-{stamp}'
+    folder.mkdir(exist_ok=True)
+    view = {'image': np.full((480, 640, 3), 128, np.uint8), 'camera': camera, 'k': k, 'd': d, 'board': board}
+    shown, asked = landings.ask(view, square, piece, cm.load_pieces(app.paths.pieces)['pieces'][piece])
+    asked.update({'from': {'camera_from': 'the arm, from straight above', 'corners_rms_mm': 0.3},
+                  'trial': f'chess-{stamp}.yaml', 'move': move})
+    if offer_mm:
+        asked['offer'] = {'at_px': [round(float(v), 1) for v in landings.click_at(asked, offer_mm)], 'by': 'head'}
+    return app.paths.plain(landings.keep(folder, f'0-landed-{square}', shown, asked))
+
+
 # ------------------------------------------------------------------ the rules
 
 class Rules(unittest.TestCase):
@@ -358,14 +378,14 @@ class Questions(unittest.TestCase):
             self.assertNotIn('(q stops)', shown)
             self.assertNotIn('Enter', shown)
 
-    CLICK = ('Click the middle of the pawn on e4 in datasets/chess/look-2027-01-01_120000/click.png, its top 87 px '
-             'wide: x y in its pixels, or Enter to skip:')
+    CLICK = ('Click the middle of the round head of the pawn on e4 in datasets/chess/look-2027-01-01_120000/click.png, '
+             '87 px wide: x y in its pixels, or Enter to skip:')
 
     def test_a_click_is_asked_for_with_its_picture_until_a_stop(self):
         job = jobs.Job('look', [], None)
         job._take(f'\n>>> {self.CLICK} ')
         asked = job.question
-        self.assertEqual(asked['text'], 'Click the middle of the pawn on e4.')
+        self.assertEqual(asked['text'], 'Click the middle of the round head of the pawn on e4.')
         self.assertEqual((asked['picture'], asked['wide']), ('datasets/chess/look-2027-01-01_120000/click.png', 87))
         late = jobs.only_stops(asked)
         self.assertFalse({'picture', 'wide'} & set(late))
@@ -558,7 +578,7 @@ class Questions(unittest.TestCase):
         self.assertEqual((server.App.auto_wait, server.LabApp.auto_wait), (3.0, 0))
         job = self.mover()
         _, page = self.auto(job, wait=server.LabApp.auto_wait)
-        self.assertEqual(self.question(job)['kind'], 'go')
+        self.question(job)                                  # the go or one after it: it is given too soon to be sure of
         self.assertIsNone(page(), 'nothing to warn of')
         self.assertTrue(job.wait(10), 'the lab may be in front of the page, and the page not heard from')
         self.assertEqual([a['answer'] for a in job.answers], ['go', 'y', 'y', 'y'])
@@ -1718,6 +1738,99 @@ class Server(unittest.TestCase):
                     self.app.measure_landing(square)
         self.assertEqual(len(started), 1)
 
+    # -- where pieces landed, clicked when you like
+    def landing(self, body):
+        status, out = self.call('/api/landing', body)
+        return status, json.loads(out)
+
+    def waits(self):
+        return [ld['picture'] for ld in json.loads(self.call('/api/state')[1])['landings']]
+
+    def test_where_a_piece_landed_is_clicked_on_the_page_while_the_arm_still_moves(self):
+        picture = landing_picture(self.app)
+        job = jobs.Job('move', [PYTHON, '-c', 'import sys; print(sys.argv[1]); input(">>> What now? ")',
+                                f'  the picture to measure where the pawn landed on d5: {picture}'], cwd=str(ROOT))
+        self.app.runner.start(job)
+        end = time.monotonic() + 20
+        while not self.waits() and time.monotonic() < end:
+            time.sleep(0.05)
+        asked, = json.loads(self.call('/api/state')[1])['landings']
+        self.assertEqual({k: asked[k] for k in ('picture', 'piece', 'square', 'where', 'offer')},
+                         {'picture': picture, 'piece': 'pawn', 'square': 'd5', 'where': 'round head', 'offer': None})
+        self.assertEqual(self.call(asked['url'])[0], 200)
+        import landings as ld  # noqa: PLC0415
+        click = ld.click_at(ld.read(ROOT / picture), (3.0, -4.0)).tolist()
+        status, out = self.landing({'picture': picture, 'click': click})
+        self.assertEqual((status, out['landed']['offset_mm']), (200, {'files': 3.0, 'ranks': -4.0}))
+        self.assertTrue(job.running, 'the arm goes on meanwhile')
+        self.assertEqual(self.waits(), [], 'and its words, read again, do not bring it back')
+        # The move's record is written once it is over: the mover takes the click into it then.
+        self.assertFalse(list(self.app.paths.trials.glob('*.yaml')))
+        trial = self.app.paths.trials / 'chess-2026-12-31_200001.yaml'
+        ld.save_trial(trial, {'move': 'd7d5', 'steps': [{'landing': {'picture': picture}}]}, self.app.paths.out,
+                      (ROOT / picture).parent)
+        self.assertEqual(yaml.safe_load(trial.read_text())['landed'], [out['landed']])
+        job.answer('')
+        self.assertTrue(job.wait(20))
+
+    def test_a_click_on_another_square_is_kept_only_if_you_say_so_and_a_skip_is_left_in_the_records(self):
+        import landings as ld  # noqa: PLC0415
+        pictures = [landing_picture(self.app, stamp=f'2026-12-31_20000{n}') for n in (1, 2)]
+        for n, picture in enumerate(pictures, 1):
+            (self.app.paths.trials / f'chess-2026-12-31_20000{n}.yaml').write_text(yaml.safe_dump({
+                'move': 'd7d5', 'outcome': 'done', 'steps': [{'piece': 'pawn', 'from': 'd7', 'to': 'd5', 'placed': True,
+                                                              'landing': {'picture': picture}}]}))
+        self.app.landings = list(reversed(pictures))
+
+        def to_click():
+            return [t['steps'][0]['to_click'] for t in records.listing(self.app.paths)['trials']]
+        self.assertEqual((self.waits(), to_click()), (self.app.landings, self.app.landings))
+        click = ld.click_at(ld.read(ROOT / pictures[0]), (0.0, 20.0)).tolist()
+        status, out = self.landing({'picture': pictures[0], 'click': click})
+        self.assertEqual((status, out['landed']['on'], len(self.waits())), (200, 'd6', 2), 'asked first')
+        self.assertEqual(to_click(), self.app.landings)
+        status, out = self.landing({'picture': pictures[0], 'click': click, 'anyway': True})
+        self.assertEqual((status, out['landed']['offset_mm']['ranks']), (200, 20.0))
+        self.assertEqual((self.waits(), to_click()), ([pictures[1]], [pictures[1], None]))
+        self.assertEqual(self.landing({'picture': pictures[1], 'skip': True}), (200, {'landed': None}))
+        self.assertEqual((self.waits(), to_click()), ([], [pictures[1], None]), 'off the page, and still in Records')
+        status, asked = self.call(f'/api/landing?picture={pictures[1]}')
+        self.assertEqual((status, json.loads(asked)['square']), (200, 'd5'))
+        self.assertEqual(self.landing({'picture': pictures[1], 'click': [299.5, 299.5]})[0], 200)
+        self.assertEqual(to_click(), [None, None])
+        listed = records.listing(self.app.paths)
+        self.assertEqual(listed['summary']['landings'], 2)
+        self.assertTrue(listed['trials'][0]['landed'][0]['url'].endswith('/0-landed-d5-marked.png'))
+
+    def test_only_a_picture_of_a_landing_is_clicked_and_only_in_the_picture(self):
+        picture = landing_picture(self.app)
+        outside = self.app.paths.plain(self.app.paths.trials / '0-landed-d5-click.png')
+        for other in (outside, '../../etc/passwd', picture.replace('-click', '-other'), '', None):
+            self.assertEqual(self.landing({'picture': other, 'click': [1, 1]})[0], 400, other)
+            self.assertEqual(self.call(f'/api/landing?picture={other}')[0], 404, other)
+        for click in (None, [1], ['1', '2'], [1, 2, 3], [700, 10], [-5, 10]):
+            self.assertEqual(self.landing({'picture': picture, 'click': click})[0], 400, click)
+        import landings as ld  # noqa: PLC0415
+        self.assertNotIn('answer', ld.read(ROOT / picture))
+        with mock.patch.object(ld, 'answer', side_effect=OSError(28, 'No space left on device')):
+            status, out = self.landing({'picture': picture, 'skip': True})
+        self.assertEqual((status, out['error']), (400, 'Your click could not be saved: No space left on device.'))
+
+    def test_the_newest_pictures_of_a_game_wait_through_a_restart_and_a_new_game_starts_without(self):
+        pictures = [landing_picture(self.app, stamp=f'2026-12-31_2000{n:02}') for n in range(server.PICTURES_KEPT + 2)]
+        job = mock.Mock()
+        job.output.return_value = [f'  the picture to measure where the pawn landed on d5: {p}' for p in pictures]
+        self.app._take_pictures(job)
+        newest = pictures[:-server.PICTURES_KEPT - 1:-1]
+        self.assertEqual(self.waits(), newest)
+        again = server.App(self.app.paths, fake_world=self.app.fake_world, seed=1)
+        self.addCleanup(again.close)
+        shutil.rmtree((ROOT / newest[0]).parent)                     # cleared away to make room
+        self.assertEqual([ld['picture'] for ld in again.state()['landings']], newest[1:])
+        self.app.new_game()
+        self.app._take_pictures(job)
+        self.assertEqual(self.waits(), [])
+
     # -- a capture stopped part way
     TAKES = '4k3/pppp1ppp/8/4p3/4PP2/8/PPPP2PP/4K3'
 
@@ -1753,6 +1866,12 @@ class Server(unittest.TestCase):
                 mock.patch.object(self.app, 'start', side_effect=lambda *a, **kw: started.append(a)):
             self.app.arm_go()
         return started[0][1]
+
+    def test_the_arm_takes_its_pictures_unless_you_switch_them_off(self):
+        self.takes()
+        self.assertNotIn('--no-measure', self.goes())
+        self.assertEqual(self.call('/api/settings', {'measure': False})[0], 200)
+        self.assertIn('--no-measure', self.goes())
 
     def test_try_again_goes_on_with_the_pawn_it_had_not_moved(self):
         # 2026-12-23 22:01: the pawn on f4 taken off, the one on e5 missed; Try again went to lift the one on f4.
@@ -1917,7 +2036,7 @@ document.body = document.querySelector('body');
 document.activeElement = document.body;
 const tabStops = (root) => root.querySelectorAll('button').concat(root.querySelectorAll('a'))
   .filter((n) => !('disabled' in n.attrs));
-Object.assign(globalThis, { document, posted, tabStops, Node: Element, location: { hash: `#${view}` },
+Object.assign(globalThis, { document, posted, gives, tabStops, Node: Element, location: { hash: `#${view}` },
   window: { addEventListener() {}, confirm: () => true },
   fetch: async (path, how) => {
     if (how && how.method === 'POST') posted.push([path, JSON.parse(how.body)]);
@@ -1959,9 +2078,12 @@ class Page(unittest.TestCase):
         self.app.set_settings({'opponent': 'random', 'kinds': ['p', 'k']})
         self.app.new_game()
 
-    def page(self, view, look, **changes):
-        """What `look` (the body of an async function) returns, on the page as drawn from the app's own state."""
-        gives = {'/api/state': dict(self.app.state(), **changes), '/api/setup': self.app.setup_state()}
+    def page(self, view, look, answers=None, **changes):
+        """
+        What `look` (the body of an async function) returns, on the page as drawn from the app's own state, with
+        `changes`; `answers`: what the app gives for other addresses.
+        """
+        gives = {'/api/state': dict(self.app.state(), **changes), '/api/setup': self.app.setup_state(), **(answers or {})}
         ran = subprocess.run([NODE, '-e', BROWSER], capture_output=True, text=True, timeout=60,
                              input=json.dumps({'folder': str(HERE / 'app/static'), 'view': view, 'gives': gives,
                                                'look': look}, default=str))
@@ -2496,9 +2618,136 @@ class Page(unittest.TestCase):
         self.assertEqual(posted, [['/api/answer', {'text': '300.0 299.0', 'id': 4}]])
         self.assertEqual(left, 0, 'sent once')
 
+    # -- the pictures the moves took, clicked when you like
+    #: The card with its picture as a browser has it, 600 px shown at half their size, and what stands on it.
+    CARD = '''const card = $('#landing-card'), on = () => card.querySelector('.click-on');
+              const shown = () => { const img = on().querySelector('img');
+                Object.assign(img, { naturalWidth: 600, naturalHeight: 600,
+                  getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 300 }) });
+                if (img.on.load) img.on.load(); return img.attrs.src; };
+              const buttons = () => card.querySelectorAll('button').map((b) => [b.textContent, b.disabled]);
+              const press = async (words) => { card.querySelectorAll('button').find((b) => b.textContent === words).click(); await settle(); };
+              const poll = async (landings) => { gives['/api/state'].landings = landings; await refresh(); };
+              '''
+    LANDED = {'square': 'd5', 'off_centre_mm': 8.3, 'offset_mm': {'files': 2.7, 'ranks': -7.8}}
+
+    def asks(self, **given):
+        """The page's own ask for a click, as server.App.landing gives it."""
+        return self.app.landing(landing_picture(self.app, **given))
+
+    def test_where_a_piece_landed_is_clicked_while_the_game_goes_on(self):
+        first, second = self.asks(), self.asks(square='e5', stamp='2026-12-31_200002')
+        job = {'name': 'move', 'title': 'The arm\'s move d5', 'meta': {'move': 'd7d5'}, 'question': None, 'stopping': None,
+               'stopped': False, 'started': 1.0, 'log': [], 'output': []}
+        look = self.CARD + '''
+            const [d5] = ui.state.landings, e5 = JSON.parse(%s), out = [card.hidden, shown(), buttons(), card.textContent];
+            const first = on();
+            await poll([e5, d5]);                                           // another piece put down meanwhile
+            out.push(on() === first);
+            first.on.click({ clientX: 150.25, clientY: 100.25 });
+            out.push(first.querySelectorAll('.ring').map((r) => [r.className, r.hidden, r.style.left, r.style.top, r.style.width]));
+            await poll([e5, d5]);
+            out.push(on() === first, buttons(), card.textContent.includes('1 more picture waits'));
+            gives['/api/state'].landings = [e5];
+            await press('Save: this is its middle');
+            out.push(posted, shown(), card.textContent);
+            await poll([]);
+            out.push(card.hidden, buttons());
+            return out;''' % json.dumps(json.dumps(second, default=str))
+        hidden, src, buttons, text, stays, rings, kept, after, waits, posted, then, said, empty, last = self.page(
+            'play', look, {'/api/landing': {'landed': self.LANDED}}, busy=True, job=job, landings=[first])
+        self.assertEqual((hidden, src), (False, first['url']))
+        self.assertEqual(buttons, [['Save: this is its middle', True], ['Skip', False]], 'nothing to save before a click')
+        self.assertIn('The pawn on d5: click the middle of its round head.', text)
+        (head, _, x, y, wide), (foot, _, u, v, across) = rings
+        self.assertEqual((head, foot), ('ring', 'ring foot'))
+        self.assertAlmostEqual(float(x.rstrip('%')), 100 * 300.5 / 600, places=3)
+        self.assertAlmostEqual(float(y.rstrip('%')), 100 * 200.5 / 600, places=3)
+        # The head, 20 mm up, is seen larger than it is, and further out than the foot under it.
+        self.assertAlmostEqual(float(wide.rstrip('%')), 100 * first['rings'][0]['across_px'] / 600, places=3)
+        self.assertGreater(float(across.rstrip('%')), float(wide.rstrip('%')))
+        self.assertGreater(float(v.rstrip('%')), float(y.rstrip('%')))
+        self.assertTrue(stays, 'the picture shown stays until it is answered: the next would come under your finger')
+        self.assertTrue(kept, 'and its rings with it')
+        self.assertEqual((after[0], waits), (['Save: this is its middle', False], True))
+        path, sent = posted[-1]
+        self.assertEqual((path, sent['picture']), ('/api/landing', first['picture']))
+        self.assertEqual(sent['click'], [300.0, 200.0])
+        self.assertEqual(then, second['url'], 'then the next one')
+        self.assertIn('The pawn on d5: 8.3 mm from the middle (+2.7 toward h, -7.8 toward 8).', said)
+        self.assertEqual((empty, last), (False, [['Click it again', False]]))
+
+    def test_an_offered_middle_takes_one_press_and_a_click_on_another_square_is_asked_about_in_the_page(self):
+        offered = self.asks(offer_mm=(2.0, -1.0))
+        look = self.CARD + '''shown(); const out = [buttons(), card.textContent];
+            await press('Yes, that is its middle'); out.push(posted); return out;'''
+        buttons, text, posted = self.page('play', look, {'/api/landing': {'landed': self.LANDED}}, landings=[offered])
+        self.assertEqual(buttons[0], ['Yes, that is its middle', False])
+        self.assertIn('The ring is where its head was found.', text)
+        self.assertEqual(posted, [['/api/landing', {'picture': offered['picture'], 'click': offered['offer']['at_px']}]])
+        # No window over the page: the arm may be moving, and Stop has to stay in reach.
+        look = self.CARD + '''shown(); window.confirm = () => wrong('a window over the page');
+            const ring = card.querySelectorAll('span').find((n) => n.textContent.includes('was found'));
+            const before = ring.textContent;
+            on().on.click({ clientX: 150, clientY: 2 });
+            const out = [buttons()[0], before, ring.textContent];
+            await press('Save: this is its middle');
+            out.push(card.querySelector('.warn-line').textContent, buttons()[0]);
+            await press('Yes, that is the pawn');
+            on().on.click({ clientX: 150, clientY: 150 });
+            out.push(posted.map(([, sent]) => Boolean(sent.anyway)), card.querySelector('.warn-line').hidden, buttons()[0]);
+            await press('Skip');
+            out.push(posted[posted.length - 1][1], card.hidden);
+            return out;'''
+        there = dict(self.LANDED, on='d6', off_centre_mm=25.4)
+        mine, before, after, asked, button, anyway, gone, again, skip, hidden = self.page(
+            'play', look, {'/api/landing': {'landed': there}}, landings=[offered])
+        self.assertEqual(mine, ['Save: this is its middle', False], 'your click, not what was offered')
+        self.assertIn('where you clicked', after, 'the ring is not where the finder had it any more')
+        self.assertLess(abs(len(before) - len(after)), 5, 'the buttons under it stay where they are')
+        self.assertEqual(asked, 'That is on d6, 25 mm from the middle of d5. Is it the pawn the arm put down? If not, '
+                                'click that one.')
+        self.assertEqual((button[0], anyway), ('Yes, that is the pawn', [False, True]))
+        self.assertEqual((gone, again[0]), (True, 'Save: this is its middle'))
+        self.assertEqual(skip, {'picture': offered['picture'], 'skip': True})
+        self.assertFalse(hidden, 'the app did not take the skip here: it still waits')
+
+    def test_of_a_knight_the_foot_is_clicked(self):
+        knight = self.asks(piece='knight', square='f6', move='g8f6')
+        text, rings = self.page('play', self.CARD + 'return [card.textContent, card.querySelectorAll(".ring").length];',
+                                landings=[knight])
+        self.assertIn('The knight on f6: click the middle of its round foot. Not its head, which leans over one side.', text)
+        self.assertEqual(rings, 1)
+
+    def test_a_picture_not_clicked_yet_is_clicked_from_its_record(self):
+        ld = self.asks()
+        (self.app.paths.trials / 'chess-2026-12-31_200001.yaml').write_text(yaml.safe_dump({
+            'move': 'd7d5', 'outcome': 'done', 'steps': [{'piece': 'pawn', 'from': 'd7', 'to': 'd5', 'placed': True,
+                                                          'landing': {'picture': ld['picture']}}]}))
+        look = '''const body = $('#records-body');
+            const button = (words) => body.querySelectorAll('button').find((b) => b.textContent === words);
+            const out = [body.querySelectorAll('tr')[0].textContent];
+            button('Details').click(); button('Click it in the picture').click(); await settle();
+            out.push(body.querySelector('.to-click').textContent);
+            const on = body.querySelector('.click-on');
+            Object.assign(on.querySelector('img'), { naturalWidth: 600, naturalHeight: 600,
+              getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 600 }) });
+            on.on.click({ clientX: 300.5, clientY: 300.5 });
+            button('Save: this is its middle').click(); await settle();
+            out.push(posted, body.querySelectorAll('tr')[1].hidden);                 // drawn again, still open
+            return out;'''
+        from urllib.parse import quote  # noqa: PLC0415
+        row, asked, posted, hidden = self.page('records', look, {
+            '/api/records': records.listing(self.app.paths), '/api/landing': {'landed': self.LANDED},
+            f'/api/landing?picture={quote(ld["picture"], safe="")}': ld})
+        self.assertIn('not clicked yet', row)
+        self.assertIn('click the middle of its round head', asked)
+        self.assertEqual(posted, [['/api/landing', {'picture': ld['picture'], 'click': [300, 300]}]])
+        self.assertFalse(hidden)
+
     def test_a_landing_is_offered_while_the_piece_stands_there_and_says_why_it_was_not_measured(self):
         look = '''return [$('#arm-card').textContent, tabStops($('#arm-card')).map((b) => b.textContent)];'''
-        done = {'done': True, 'landed': [], 'look': None, 'cycle_s': 70, 'path': 'datasets/trials/x.yaml'}
+        done = {'done': True, 'landed': [], 'steps': [], 'look': None, 'cycle_s': 70, 'path': 'datasets/trials/x.yaml'}
         self.app.game.push('e2e4', 'you')
         self.app.game.push('d7d5', 'arm')
         missed = {'name': 'look', 'title': '', 'ok': False, 'stopped': False, 'meta': {'square': 'd5'},
@@ -2895,6 +3144,8 @@ class ResetTheBoard(unittest.TestCase):
         args = self.carried(cycle_s=60)
         self.assertEqual(args[1:3], ['d5-d7', '--fen'])
         self.assertEqual(args[args.index('--or') + 1], 'e4-e2', 'if it cannot make that one')
+        self.assertTrue(self.app.settings['measure'])
+        self.assertIn('--no-measure', args, 'no picture to click after each of them')
         self.assertEqual(self.app.state()['reset']['position'], {'e8': 'k', 'd7': 'p', 'e4': 'P', 'e1': 'K'})
         self.carried(cycle_s=60)
         shown = self.app.state()['reset']
@@ -3077,6 +3328,7 @@ class ResetOnTheFakes(unittest.TestCase):
         self.assertEqual((shown['stage'], shown['left'], shown['loose'], shown['beside']), ('done', [], [], []), shown['note'])
         records = [yaml.safe_load(p.read_text()) for p in sorted((world / 'trials').glob('*.yaml'))]
         self.assertEqual({r['outcome'] for r in records}, {'done'})
+        self.assertFalse([s for r in records for s in r['steps'] if s.get('landing')] or app.state()['landings'])
         self.assertEqual(sorted(p.name[:6] for p in (world / 'trials').glob('*.yaml')), ['reset-'] * 3)
         app.reset.finish()
         self.assertEqual(app.game.position.placement(), app.game_start_placement())
@@ -3217,20 +3469,32 @@ class OnTheFakes(unittest.TestCase):
         self.assertTrue(last['trial']['look']['url'].endswith('seen.png'))
         self.assertIsNone(app.live_look(), 'no move running')
 
-        # Where it landed: the arm goes over the piece by itself, and you click its middle in the picture.
+        def middle(picture):
+            image = cv2.imread(str(ROOT / picture)).astype(int)
+            _, parts, _, middles = cv2.connectedComponentsWithStats((image[:, :, 2] - image[:, :, 0] > 30).astype('uint8'))
+            return middles[parts[300, 300]].tolist()
+
+        # Where it landed, from the picture the arm took of it on its way back: it stands 2 mm toward h and 1.5
+        # toward 1 (fake_mover.Standing).
+        waits, = app.state()['landings']
+        self.assertEqual((waits['square'], waits['move']), (move[2:4], move))
+        app.click_landing({'picture': waits['picture'], 'click': middle(waits['picture'])})
+        self.assertEqual(app.state()['landings'], [])
+        landed, = app.game_state()['arm_last']['trial']['landed']
+        self.assertAlmostEqual(landed['offset_mm']['files'], 2.0, delta=1.0)
+        self.assertAlmostEqual(landed['offset_mm']['ranks'], -1.5, delta=1.0)
+
+        # Measured once more: the arm goes over the piece by itself, and you click its middle in the picture.
         def click(q):
             url = app.state()['job']['question']['picture']
             self.assertRegex(url, r'^/files/.+/look-[^/]+/click\.png$')
-            image = cv2.imread(str(ROOT / q['picture'])).astype(int)
-            _, parts, _, middles = cv2.connectedComponentsWithStats((image[:, :, 2] - image[:, :, 0] > 30).astype('uint8'))
-            return '{:.1f} {:.1f}'.format(*middles[parts[300, 300]])
+            return '{:.1f} {:.1f}'.format(*middle(q['picture']))
         app.measure_landing()
         self.assertEqual(wait_for(self, app, {'go': 'go', 'click': click}), ['go', 'click'], 'no hand on the arm asked for')
         self.assertTrue(app.last['ok'], '\n'.join(app.runner.job.output()[-15:]))
         self.assertEqual(app.arm['state'], 'waiting over the board')
-        landed, = app.game_state()['arm_last']['trial']['landed']
-        self.assertAlmostEqual(landed['offset_mm']['files'], 2.0, delta=1.0)
-        self.assertAlmostEqual(landed['offset_mm']['ranks'], -1.5, delta=1.0)
+        first, landed = app.game_state()['arm_last']['trial']['landed']
+        self.assertLess(math.dist(first['offset_mm'].values(), landed['offset_mm'].values()), 1.0)
         self.assertTrue(landed['url'].endswith('marked.png'))
 
     def test_with_auto_on_a_capture_is_made_from_your_move_on_with_nothing_to_press(self):

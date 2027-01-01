@@ -650,10 +650,13 @@ arm-test: camera-host
 #                                    it (no laptop camera, no wrist camera): ARGS='--no-side-camera'
 #                                    (no laptop camera pictures or landing), --no-landings (the aim
 #                                    learns from the wrist camera's looks alone), --no-aim (as
-#                                    planned), --no-close-looks (the first look only), --no-look
-#                                    (no wrist camera at all)
-#   make chess-look SQUARE=e4        where the piece landed: the arm goes over it, takes a picture
-#                                    from straight above and goes back; you click its middle
+#                                    planned), --no-close-looks (the first look only), --no-measure
+#                                    (no picture of where each piece landed), --no-look (no wrist
+#                                    camera at all)
+#   make chess-landed                where the pieces landed: you click the middle of each in the
+#                                    picture its move took from straight above it (no arm, no camera)
+#   make chess-look SQUARE=e4        the same of one piece as it stands now: the arm goes over it,
+#                                    takes a picture and goes back; you click its middle
 #                                    (FEN=... if a piece was moved since the arm's move;
 #                                    ARGS=--by-hand: you hold the arm over it, limp)
 #   make chess-rest                  let the arm down from where it waits, into a hand
@@ -663,7 +666,8 @@ arm-test: camera-host
 # WRIST_CAMERA: chess-board finds it, the camera whose picture shows the gripper's
 # fingers (numbers change as cameras come and go); chess-move and chess-look then use
 # the camera the board was measured with.
-.PHONY: chess-board chess-reach chess-fingers chess-relearn chess-move chess-look chess-rest chess-test
+.PHONY: chess-board chess-reach chess-fingers chess-relearn chess-move chess-landed chess-look chess-rest \
+        chess-test
 chess-board: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
 	@f=$${TMPDIR:-/tmp}/3vn-chess-board-$$$$.command; \
@@ -687,6 +691,9 @@ chess-move: camera-host
 	  printf '#!/bin/sh\ncd "%s" && %s -I skills/chess/chess_mover.py move %s %s %s %s %s\necho; echo Press Enter to close.; read _\n' \
 	    "$(CURDIR)" "$(HOST_PY)" "$(MOVE)" "$(if $(FEN),--fen '$(FEN)')" "$(if $(PORT),--port $(PORT))" "$(if $(WRIST_CAMERA),--camera $(WRIST_CAMERA))" "$(ARGS)" > $$f; \
 	  chmod +x $$f; $(IN_TERMINAL)
+
+chess-landed: camera-host
+	$(HOST_PY) -I skills/chess/chess_mover.py landed
 
 chess-look: camera-host
 	@$(HOST_PY) -c "import serial" 2>/dev/null || .venv-host/bin/pip -q install pyserial
