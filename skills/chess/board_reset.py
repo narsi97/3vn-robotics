@@ -91,7 +91,7 @@ ASIDE_RANKS = '3456'
 #: The most pieces you are asked to move before the arm starts.
 KNOTS_MAX = 6
 #: How many carries `help` may plan in full, in all: each takes 2 to 5 s, and a place may be past all help.
-HELP_TRIES = 60
+HELP_TRIES = 30
 UNKNOWN = 'no such piece is known to stand on the board or on a spot beside it'
 #: What the arm needs for a carry, s, beyond its own motion (planning, the looks' programs starting): measured on the
 #: games of 2026-12-31, 82 s from one start to the end against 62 s of motion, without the waits for an answer.

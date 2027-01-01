@@ -189,6 +189,7 @@ table.sizes tbody, table.sizes thead { white-space: nowrap; }
 .reset-board { padding-inline: 16%; }
 .reset-board .board { position: relative; }
 .beside { position: absolute; transform: translate(-50%, -50%); display: grid; justify-items: center; }
+.beside .piece { padding: 2px; border-radius: 50%; background: var(--dark-sq); }
 .beside small { font-size: 11px; line-height: 1; color: var(--3vn-subtitle); }
 .beside.empty .piece { opacity: .3; }
 .beside.plan { outline: 3px dashed rgba(var(--mark), .95); outline-offset: 2px; border-radius: 6px; }

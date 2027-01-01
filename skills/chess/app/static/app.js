@@ -349,7 +349,8 @@ function renderQuestion(s) {
     return;
   }
   $('#q-text').textContent = q.text;
-  $('#q-note').textContent = NOTES[q.kind] || '';
+  $('#q-note').textContent = (NOTES[q.kind] || '').replace(', and the arm aims its next moves near here by what you change',
+    (said) => (s.reset ? '' : said)); // the aim reads a game's records only
   const form = $('#q-form');
   form.hidden = !!q.buttons;
   $('#q-pad').replaceChildren(...(q.pad ? handPad(s, q) : q.picture ? clickPicture(q, buttons) : []));
@@ -463,6 +464,8 @@ function renderAuto(s) {
   $('#chip-auto').hidden = !s.auto;
   $('#auto-words').textContent = inLab(s)
     ? (s.auto ? 'On: the arm makes its moves without waiting for your go. Stop switches Auto off.' : 'Off: the arm waits for your go before each move.')
+    : s.auto && s.reset ? 'On: the arm makes one carry after another without asking, except what it cannot judge itself. Keep the board '
+      + 'and the table round it clear. Stop or Rest switches Auto off.'
     : s.auto ? 'On: once you click your move, the arm makes its own without asking, except what it cannot judge itself. So move your '
       + 'piece on the board first, take your hand away, then click. Keep the table round the arm clear. Stop or Rest switches Auto off.'
     : `Off: the arm asks before it moves${s.settings.step ? ', and at each step on the way' : ''}.`;
@@ -1180,17 +1183,19 @@ function resetCard(s) {
     : 'Auto is off: the arm asks before each carry. Switch it on below, and the arm makes them one after another.');
   if (r.stage === 'planning') {
     return [...head('Working out what the arm can put back'),
-      el('p', {}, `Found so far: a way for ${many(r.found || 0, 'carry').replace('carrys', 'carries')}. This takes a few minutes. Nothing moves.`)];
+      el('p', {}, `This takes a few minutes, and nothing moves.${r.found ? ` Found so far: a way for ${many(r.found, 'carry').replace('carrys', 'carries')}.` : ''}`)];
   }
   if (r.stage === 'setup') {
     const empty = (r.beside || []).filter((sp) => !sp.there).map((sp) => sp.spot);
     const now = r.todo.filter((c) => !c.aside && !empty.includes(c.from)).length;
     const hand = inLab(s) ? [] : r.first || [];
-    const yours = r.pieces - r.at_home - now - (r.first || []).length;
+    const more = inLab(s) ? 0 : r.todo.filter((c) => !c.aside && empty.includes(c.from)).length;
+    const yours = r.pieces - r.at_home - now - more - (r.first || []).length;
     const firstDone = hand.every((c) => ui.resetFirst && ui.resetFirst[c.from + c.to]);
     return [...head(`The arm can put back ${many(now, 'piece')}`),
       el('p', {}, `${r.at_home} of ${r.pieces} stand where they start already. The arm needs ${minutes(r.seconds)} for the others it can bring, `
-        + `and ${yours ? `${yours} ${yours === 1 ? 'is' : 'are'} left to you at the end` : 'none is left to you'}.`),
+        + `and ${yours ? `${yours} ${yours === 1 ? 'is' : 'are'} left to you at the end` : 'none is left to you'}.`
+        + `${more ? ` It can bring ${more} more, if you set ${more === 1 ? 'it' : 'them'} on the spots below.` : ''}`),
       hand.length ? firstList(s, hand) : null,
       r.beside.length && !inLab(s) ? spotList(s) : null,
       leftList(r, 'Left to you, at the end'), autoWords,
@@ -1208,7 +1213,7 @@ function resetCard(s) {
         : 'Keep your hands clear, and put no piece on the board yourself before the arm is done: it would not know of it. Stop (top right) holds it where it is.')];
   }
   if (r.stage === 'paused') {
-    const note = r.note && el('p', { class: 'problem' }, r.note);
+    const note = r.note && el('p', { class: r.note.startsWith('Stopped') ? 'state-line' : 'problem' }, r.note);
     const held = s.game.held;
     if (held) {
       return [...head(`The arm holds the ${held.piece}`), note,
@@ -1262,9 +1267,9 @@ function spotList(s) {
   const arm = r.beside.filter((sp) => sp.by === 'arm');
   const you = r.beside.filter((sp) => sp.by !== 'arm');
   return el('div', { class: 'spots' },
-    arm.length ? [el('h4', {}, 'The arm put these beside the board'), el('p', { class: 'muted' }, 'Untick any that was moved since.'), arm.map(row)] : null,
+    arm.length ? [el('h4', {}, 'The arm put these beside the board'), el('p', { class: 'muted' }, 'Untick any that was moved since.'), ...arm.map(row)] : null,
     you.length ? [el('h4', {}, 'Pieces you took'), el('p', { class: 'muted' },
-      'Set each on its spot and tick it, if the arm is to bring it. Measure to the middle of its foot: the jaw stops over it and lets you correct it.'), you.map(row)] : null);
+      'Set each on its spot and tick it, if the arm is to bring it. Measure to the middle of its foot: the jaw stops over it and lets you correct it.'), ...you.map(row)] : null);
 }
 
 // What the arm leaves to you, a square and the reason each; `open`: shown at once.

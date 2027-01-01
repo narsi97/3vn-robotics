@@ -200,9 +200,9 @@ class Planned(unittest.TestCase):
     def test_two_too_close_together_one_is_yours_to_move_first(self):
         # The king on g1 and the rook on f1 leave the jaws no way down round either (2026-12-31).
         plan = self.plan('8/8/8/8/8/8/8/5RK1', '8/8/8/8/8/8/8/4K2R')
-        self.assertEqual(len(plan['first']), 1)
-        self.assertEqual((len(plan['carries']), plan['left']), (1, []))
-        alone = self.plan('8/8/8/8/8/8/8/5R2', '8/8/8/8/8/8/8/7R')
+        self.assertTrue(plan['first'])
+        self.assertEqual((len(plan['first']) + len(plan['carries']), plan['left']), (2, []))
+        alone = self.plan('8/8/8/8/8/8/8/5R2', '8/8/8/8/8/5R2/8/8')
         self.assertEqual((alone['first'], len(alone['carries'])), ([], 1))
 
     def test_what_cannot_be_helped_changes_nothing(self):

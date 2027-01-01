@@ -1985,6 +1985,7 @@ class Page(unittest.TestCase):
                   return [card.textContent, buttons.map((b) => b.textContent), posted];'''
         king = {'from': 'g1', 'to': 'e1', 'letter': 'K'}
         words, buttons, posted = self.page('play', look, reset=self.reset('setup'))
+        self.assertIn('Black knight on spot 1', words)
         self.assertIn('The arm can put back 1 piece', words)
         self.assertIn('about 10 minutes', words)
         self.assertIn('26 are left to you at the end', words)
@@ -3057,10 +3058,10 @@ class ResetOnTheFakes(unittest.TestCase):
         self.addCleanup(app.close)
         app.set_settings({'kinds': ['p', 'k'], 'step': False, 'look': False})
         everything = cb_pieces(app.game_start_placement())
-        for square in ('d7', 'e7', 'a2'):
+        for square in ('c7', 'h7', 'a2'):
             del everything[square]
         import chess_board as cb  # noqa: PLC0415
-        app.game = server.chess.Game(cb.to_fen({**everything, 'd5': 'p', 'e5': 'p'}).split()[0] + ' w - - 0 1')
+        app.game = server.chess.Game(cb.to_fen({**everything, 'c5': 'p', 'h5': 'p'}).split()[0] + ' w - - 0 1')
         app.reset.start()
         wait_for(self, app, {})
         shown = app.state()['reset']

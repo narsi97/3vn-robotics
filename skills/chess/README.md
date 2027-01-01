@@ -230,8 +230,9 @@ A carry is no move of a game. Its records are `datasets/trials/reset-*.yaml`,
 which the Records page, the site's counts and the arm's aim leave out. The
 game itself is kept in `datasets/chess/games/` when the next one begins.
 
-It works on the pretend arm too. Not tried on the real arm yet
-(2027-01-01).
+It works on the pretend arm too: a whole reset was played there from a
+finished game on 2027-01-01, 21 carries, with a Stop on the way. Not tried
+on the real arm yet.
 
 ## Correcting the arm by hand
 
