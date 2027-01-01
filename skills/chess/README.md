@@ -153,6 +153,39 @@ its square's middle, the arm stops and says so. Another piece, or a king not
 seen surely, is tried once more where it was, moved by what the camera saw of
 the board down there.
 
+## Where a piece comes down
+
+A piece lands where its foot hangs, and that is not always under the jaws. The
+jaws hold it tight, so it turns with the hand; and along the fingers it stays
+where it was gripped. Until 2026-12-31 the arm brought the jaws over the middle
+of the square, within 1 or 2 mm, and the pieces stood up to 10 mm off it.
+
+So the arm now does two things.
+
+**It holds the piece upright.** The jaw leans out no more than it has to, in
+steps of 2.5 degrees (until then from straight down at once to 10), and about as
+much where it lets go as where it gripped, with the wrist at the same roll
+(`held_level`). Where there is no way like that, mostly between other pieces, the
+plan says how far aslant the piece hangs, and it is let go that much higher, its
+low edge as far over the board as a level foot. Castling, the rook goes first if
+it would hang aslant lifted over the king.
+
+**It looks at the piece's foot.** With a dark pawn or the black king in the jaws,
+the wrist camera finds its foot over the square and again down at it, just before
+it is let go (`board_find.find_held`), and the foot is brought over the middle,
+not the jaws. Hanging over 8 degrees aslant, only the look down there counts: the
+board turns such a piece in the jaws as its low edge comes down. A foot that is
+not seen surely is not gone by; then it is the jaws, as before. That is also so
+for the other dark pieces, of which there are next to no pictures in the jaws yet
+(`HELD_SHARES` says which are looked for), and for the light ones.
+
+Judged on the pictures kept from 2026-12-22 to 12-31, the 22 pieces whose landing
+is known for sure stood 4.9 mm off the middle of their square on average, 10 of
+them more than 4 mm. They stood 4.5 mm from where the camera had the jaws, and
+2.5 mm from where it now finds their foot, 2 of them more than 4 mm; the 7 that
+were held within 3 degrees of upright, 1.8 mm. None of this has been tried on the
+real arm yet.
+
 ## Which arm: pretend, in the lab, or real
 
 The strip under the app's header says which arm the page is connected to, on
@@ -262,7 +295,8 @@ Click what stands over the middle of the piece's foot:
 | knight | round foot, not its head: that leans over one side |
 
 How far the piece is from its square's middle goes into the move's trial
-(`landed`), and the next moves near there are aimed by it. Clicked again, in
+(`landed`), and the next moves near there are aimed by it, if the camera had
+seen how the piece hung in the jaws (see below). Clicked again, in
 Records or with **Click it again**, the last click counts. If it is on another
 square than the move's, the page asks first whether that is the piece.
 
@@ -292,12 +326,18 @@ them as the arm's last move left them, so give it `FEN=` once you have moved too
 ## What the arm learns from, and judging it again
 
 Each move aims its grips by what the camera's close looks found the moves
-before it needed (`Aim`, from the trials). Every look's picture and joints are
-kept in `datasets/chess/look-move-*/`. When the finder of the board gets
-better, `make chess-relearn` judges the old looks again from those pictures and
-writes `datasets/trials/looks-again.yaml`, which the aim takes in place of the
-trials' own readings. The trials are not changed, and without that file they
-count as they are. It moves nothing and opens no camera; about 20 seconds.
+before it needed (`Aim`, from the trials). Where a piece landed, by your click,
+teaches it too, less how that piece hung in the jaws: only where the camera saw
+that (`hang_mm` in the trial's `aim`). Until 2026-12-31 every landing counted, as
+if each piece hung straight, and that did not help: a7a6 landed 5 mm toward a and
+8 toward 1, and a6a5, aimed by it, 3 mm toward h and 8 toward 8.
+
+Every look's picture and joints are kept in `datasets/chess/look-move-*/`. When
+the finder of the board gets better, `make chess-relearn` judges the old looks
+again from those pictures and writes `datasets/trials/looks-again.yaml`, which
+the aim takes in place of the trials' own readings. The trials are not changed,
+and without that file they count as they are. It moves nothing and opens no
+camera; about 20 seconds.
 
 It was first needed on 2026-12-27: close over a square the finder took marks on
 the wood for the board's corners, and had e7 4 to 7 mm off in four looks of five.

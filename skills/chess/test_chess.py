@@ -156,7 +156,8 @@ def draw_board(camera_in_base, corner0, truth, light=205, dark=70, wood=60, inla
     (so a board partly under or behind the camera, close by, comes out
     right too). `balls`: (centre, radius m, shade) standing over it.
     `pawns`: (middle at the board's top, sizes, colour BGR), each whole:
-    foot, stem and ball. Returns a BGR picture.
+    foot, stem and ball; one in the jaws with how it is turned too (3 x 3).
+    Returns a BGR picture.
     """
     s = cb.SQUARE
     lo, hi = -s, 7 * s
@@ -195,16 +196,17 @@ def draw_board(camera_in_base, corner0, truth, light=205, dark=70, wood=60, inla
         image = cv2.resize(image.reshape(h * over, w * over).astype(np.float32), (w, h), interpolation=cv2.INTER_AREA)
         return cv2.cvtColor(np.clip(image + noise, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
     colour = np.repeat(image[:, None], 3, 1)
-    for middle, sizes, bgr in pawns:
+    for middle, sizes, bgr, *turned in pawns:
         foot, ball = sizes['base_mm'] / 2000, sizes['body_mm'] / 2000
         top = sizes['height_mm'] / 1000 - ball
-        to = np.asarray(middle, float) + (0.0, 0.0, sizes['height_mm'] / 2000) - origin
+        turned = np.asarray(turned[0] if turned else np.eye(3), float)
+        to = np.asarray(middle, float) + turned @ (0.0, 0.0, sizes['height_mm'] / 2000) - origin
         far, reach = np.linalg.norm(to), sizes['height_mm'] / 2000 + foot
         toward = dirs @ to / (np.linalg.norm(dirs, axis=1) * far)
         rays = np.flatnonzero(toward > (math.sqrt(1 - (reach / far) ** 2) if far > reach else 0.0))
         for radius, low, high in ((foot, 0.0, 0.0035), (0.62 * foot, 0.0035, 0.007), (0.55 * ball, 0.007, top),
                                   (ball, top, None)):
-            t, facing = _hits(origin - np.asarray(middle, float), dirs[rays], radius, low, high)
+            t, facing = _hits((origin - np.asarray(middle, float)) @ turned, dirs[rays] @ turned, radius, low, high)
             seen = t < near[rays]
             colour[rays[seen]] = np.asarray(bgr, float) * (0.5 + 0.5 * facing[seen])[:, None]    # darker round its edge
             near[rays[seen]] = t[seen]
@@ -706,6 +708,56 @@ class CloseOver(unittest.TestCase):
             self.assertEqual(yaml.safe_load((out / f'look{n}-raw.yaml').read_text()),
                              {'joints_rad': {'gripper': n / 10}, 'why_not': why})
 
+    def test_it_is_looked_for_where_the_look_before_found_it_first_then_where_the_arm_goes_by(self):
+        camera, image = self.over('e7')
+        out = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_look_'))
+        self.addCleanup(shutil.rmtree, out, True)
+        eye = types.SimpleNamespace(k=self.k, d=self.d, camera_in_base=lambda q: camera,
+                                    pictures=lambda arm, least: [(image, {'gripper': 0.0})])
+        aimed, last, find, tried = self.near('e7', 0.004, 0.0), self.near('e7', 0.0, 0.002), bf.find_close, []
+
+        def found_from(here, window_wanted):
+            def look(image, prior, cib, k, d, rms, corners, window):
+                tried.append(('last' if np.allclose(prior.centre, last.centre) else 'aimed', window))
+                if tried[-1] != (here, window_wanted):
+                    raise bf.NotFound(f'not near the one {tried[-1][0]}')
+                return find(image, prior, cib, k, d, rms, corners, window)
+            tried.clear()
+            with mock.patch.object(bf, 'find_close', look):
+                return cm.near_look(None, eye, cm.planning(aimed), 'e7', out, 'look', windows=(0.01, 0.015),
+                                    last=cm.planning(last))
+        seen, _, _ = found_from('last', 0.01)
+        self.assertEqual(tried, [('last', 0.01)])
+        self.assertLess(np.linalg.norm(cm.lowered(seen).centre_of('e7') - self.truth.centre_of('e7')) * 1000, 0.5)
+        self.assertIsNotNone(found_from('aimed', 0.015)[0])
+        self.assertEqual(tried, [('last', 0.01), ('last', 0.015), ('aimed', 0.01), ('aimed', 0.015)])
+        self.assertEqual(found_from('nowhere', 0)[:2], (None, 'not near the one aimed'))
+
+    def test_the_second_real_look_over_a6_of_2026_12_31_is_found_from_the_first(self):
+        # Aimed by the looks before, it was looked for turned as the look over the whole board had it, 3 deg from how
+        # the first had it: "the squares go on past where the board's edge should be: it has moved by whole squares".
+        folder, path = cm.OUT / 'look-move-2026-12-31_180116', cm.TRIALS / 'chess-2026-12-31_180111.yaml'
+        if not (folder / '0-place-a6-1-raw.png').exists() or not path.exists():
+            self.skipTest('the real looks over a6 are not in this checkout')
+        trial = yaml.safe_load(path.read_text())
+        aim, board = trial['steps'][0]['aim']['place'], cb.Board.from_record(trial['board_seen']['state']['last'])
+        out = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_look_'))
+        self.addCleanup(shutil.rmtree, out, True)
+
+        def look(n, shift, last=None):
+            image = cv2.imread(str(folder / f'0-place-a6-{n}-raw.png'))
+            q = yaml.safe_load((folder / f'0-place-a6-{n}-raw.yaml').read_text())['joints_rad']
+            aimed = cm.translated(cm.planning(board), np.append(shift, 0) / 1000)
+            with mock.patch.object(cm.WristCamera, 'pictures', lambda *a, **k: [(image, q)]):
+                return cm.near_look(None, cm.WristCamera(0), aimed, 'a6', out, 'look', last=last)
+        first, found, _ = look(0, aim['aimed_mm'])
+        self.assertIsNotNone(first, found)
+        went = np.array(aim['hover_mm']) + aim['expect_mm']
+        self.assertIn('the squares go on past', look(1, went)[1])
+        second, found, _ = look(1, went, first)
+        self.assertIsNotNone(second, found)
+        self.assertLess(np.linalg.norm(second.centre_of('a6') - first.centre_of('a6')) * 1000, 1.0)
+
     def test_the_five_real_looks_over_e7_of_2026_12_27_agree(self):
         # Then four of them had the square 4 to 7 mm off, and the two pictures of the fifth 3 mm apart.
         looks = [cm.OUT / f'look-move-2026-12-27_{t}/0-pick-e7-0-raw.png' for t in
@@ -850,6 +902,128 @@ class Foot(unittest.TestCase):
                 self.assertTrue(got.get('unsure'), (at, got))
             else:
                 self.assertLess(math.dist(got['off_mm'], off), 1.5, (at, got))
+
+
+class Held(unittest.TestCase):
+    """Where the foot of a dark piece in the jaws is over a square, by the picture (board_find.find_held)."""
+
+    @classmethod
+    def setUpClass(cls):
+        Foot.setUpClass.__func__(cls)
+        cls.pieces = pieces()
+
+    def held(self, letter, square, which, along=0.0, leans=0.0, toward=0.0, shown=True):
+        """
+        The arm over `square` ('hover') or down at it ('pinch') with a piece in its jaws: `along` mm aside along the
+        fingers, its foot swung out by `leans` deg `toward` (deg in the table) from hanging straight. Keeps the camera,
+        the picture, the hand and the grip point; returns where its foot is, mm from the square's middle.
+        """
+        arm, flat, sizes = planner(), cm.planning(self.truth), cb.piece_sizes(self.pieces, letter)
+        g = cm.plan_grip_at(arm, flat, flat.centre_of(square), flat.up, sizes, [], cm.MIN_RISE, held=True)
+        arm.use_grip(cm.grip_offset(sizes, True))
+        pose = arm.pose(g[which])
+        grip, lever = arm.pinch_at(g[which]), sizes['grip_height_mm'] / 1000 + cm.ARM_LOW
+        axis = np.array([-math.sin(math.radians(toward)), math.cos(math.radians(toward)), 0.0])
+        turned = cv2.Rodrigues(-axis * math.radians(leans))[0]
+        foot = grip - lever * turned[:, 2] + pose[:3, 1] * (1, 1, 0) * along / 1000
+        camera = self.warm.link_pose(dict(g[which], gripper=0.2)) @ cm.camera_on_link(self.warm)
+        shows = dict(sizes, base_mm=sizes['base_mm'] * np.mean(cm.HELD_SHARES[letter]))      # rounded under
+        image = draw_board(camera, board_frame(self.truth), self.truth, k=self.k, d=self.d,
+                           size=(self.model.width, self.model.height),
+                           pawns=[(foot, shows, Foot.DARK_WOOD, turned)] if shown else ())
+        self.now = {'camera': camera, 'image': image, 'grip': grip, 'lever': lever, 'sizes': sizes, 'letter': letter,
+                    'square': square, 'hang': foot - grip}
+        return np.array(self.truth.offset_mm(square, foot))
+
+    def find(self, hang=None, off=np.eye(4)):
+        """The foot by the last picture, the arm's joints having the camera and the hand `off` (4 x 4) from there."""
+        now = self.now
+        camera, grip = off @ now['camera'], off[:3, :3] @ now['grip'] + off[:3, 3]
+        found = bf.find_close(now['image'], self.truth, camera, self.k, self.d, cm.NEAR_RMS, cm.NEAR_CORNERS,
+                              cm.NEAR_SLIDE_MAX)
+        return bf.find_held(now['image'], found, now['square'], now['sizes'], cm.HELD_SHARES[now['letter']], grip,
+                            now['lever'], camera, self.k, self.d, hang=hang)
+
+    def test_its_foot_is_found_hanging_straight_aside_or_aslant_over_the_square_and_down_at_it(self):
+        for letter, square, which, along, leans, toward in (
+                ('p', 'e5', 'hover', 0.0, 0.0, 0.0), ('p', 'e5', 'hover', 4.0, 0.0, 0.0),
+                ('p', 'e5', 'pinch', -3.0, 0.0, 0.0), ('p', 'd6', 'hover', 0.0, 10.0, 0.0),
+                ('p', 'd6', 'pinch', 2.0, 8.0, 180.0), ('k', 'd6', 'hover', 3.0, 0.0, 0.0),
+                ('k', 'e5', 'pinch', -2.0, 6.0, 90.0)):
+            at = self.held(letter, square, which, along, leans, toward)
+            got = self.find()
+            case = (letter, square, which, along, leans, toward, got['off_mm'], at)
+            self.assertLess(math.dist(got['off_mm'], at), 1.2, case)
+            self.assertLess(np.linalg.norm(got['hang'] - self.now['hang']) * 1000, 1.5, case)
+
+    def test_the_hand_a_little_off_where_the_joints_have_it_does_not_matter(self):
+        at = self.held('p', 'e5', 'pinch', 3.0)
+        off = np.eye(4)
+        off[:3, :3] = cv2.Rodrigues(np.radians([1.0, -1.0, 0.5]))[0]
+        off[:3, 3] = self.now['grip'] - off[:3, :3] @ self.now['grip'] + (0.003, -0.002, 0.002)
+        self.assertLess(math.dist(self.find(off=off)['off_mm'], at), 1.2)
+
+    def test_an_empty_jaw_has_no_foot_and_one_seen_before_is_looked_for_near_there(self):
+        self.held('p', 'e5', 'hover', shown=False)
+        with self.assertRaisesRegex(bf.NotFound, 'its foot hardly shows'):
+            self.find()
+        at = self.held('p', 'e5', 'pinch', 4.0)
+        self.assertLess(math.dist(self.find(hang=self.now['hang'])['off_mm'], at), 1.0)
+        aside = self.now['hang'] + 0.011 * self.truth.file_axis
+        try:
+            far = math.dist(self.find(hang=aside)['off_mm'], at + (11.0, 0.0))
+        except bf.NotFound:
+            far = 0.0
+        self.assertLessEqual(far, bf.HELD_TURNED * 1000 + 0.8, 'no further from where it hung than it turns on the way')
+
+    def test_not_surely_where_it_is_not_gone_by_and_less_will_do_where_it_hung_before(self):
+        self.held('p', 'e5', 'hover')
+
+        def seen(top, fall, hang=None):
+            def score(held, tries, expected, _against):
+                return top - fall * np.linalg.norm(tries[:, :2] - expected, axis=1) * 1000
+            with mock.patch.object(bf._Held, 'score', score):
+                return self.find(hang)
+        self.assertEqual(seen(1.6, 0.2)['score'], 1.6)
+        with self.assertRaisesRegex(bf.NotFound, r'its foot hardly shows \(1.40, 1.5 wanted\)'):
+            seen(1.4, 0.2)
+        with self.assertRaisesRegex(bf.Unsure, 'its foot does not stand out: 3 mm aside or more'):
+            seen(1.6, 0.14)
+        self.assertEqual(seen(1.4, 0.14, self.now['hang'])['score'], 1.4)
+
+    def test_the_real_ones_landed_where_their_foot_was_seen_not_where_the_jaws_were(self):
+        # Clicked from straight above (g6, c2), or seen from above before the next move, which pushed none of them
+        # that far aside. The jaws were 3.7 to 9.1 mm from there.
+        landed = {'2026-12-31_175610': ('p', 'g6', 1, (2.7, -7.8)), '2026-12-27_193317': ('p', 'c2', 0, (5.3, -8.4)),
+                  '2026-12-27_204924': ('k', 'e4', 1, (4.8, -1.1)), '2026-12-31_164513': ('k', 'd7', 1, (3.7, 1.0)),
+                  '2026-12-31_164917': ('k', 'c6', 1, (3.5, -0.5))}
+        looks = {at: cm.OUT / f'look-move-{at}' for at in landed}
+        looks = {at: folder for at, folder in looks.items() if folder.is_dir()}
+        if len(looks) < 3:
+            self.skipTest('the real looks down at where pieces were put are not in this checkout')
+        arm, eye = planner(), cm.WristCamera(0)
+        near = cm.NearLooks(eye, None, None, None)
+        for at, folder in looks.items():
+            letter, square, n, stood = landed[at]
+            trial = max((t for t in cm.TRIALS.glob('chess-*.yaml') if t.stem.removeprefix('chess-') <= at),
+                        key=lambda t: t.stem)
+            trial = yaml.safe_load(trial.read_text())
+            board, aim = cb.Board.from_record(trial['board_seen']['state']['last']), trial['steps'][0]['aim']['place']
+            there = (np.array(aim['at_mm']) + aim['shift_mm']) / 1000
+            prior = cm.translated(board, np.append(there - board.centre_of(square)[:2], 0.0))
+            sizes, hang, got = cb.piece_sizes(cm.load_pieces(), letter), None, None
+            for name in ('0', f'down{n or ""}'):
+                path = folder / f'0-place-{square}-{name}-raw.png'
+                image, q = cv2.imread(str(path)), yaml.safe_load(path.with_suffix('.yaml').read_text())['joints_rad']
+                cib = eye.camera_in_base(q)
+                found = bf.find_close(image, prior, cib, eye.k, eye.d, cm.NEAR_RMS, cm.NEAR_GRIP_CORNERS,
+                                      cm.NEAR_SLIDE_MAX)
+                got = cm.hangs_at(arm, eye, [(found, image, cib)], [q], square, sizes, cm.HELD_SHARES[letter],
+                                  near.clear_of_fingers(q['gripper']), hang)
+                hang = got.get('hang', hang)
+            jaw = found['board'].offset_mm(square, arm.pinch_at(q))
+            self.assertLess(math.dist(got['off_mm'], stood), 3.0, (at, got['off_mm']))
+            self.assertLess(math.dist(got['off_mm'], stood), math.dist(jaw, stood) - 2.0, (at, got['off_mm'], jaw))
 
 
 # ------------------------------------------------------------ the position
@@ -1025,8 +1199,51 @@ class Plans(unittest.TestCase):
     def test_a_knight_jumps_and_castling_is_two_steps(self):
         self.assertEqual(len(self.plan('g1f3')['steps']), 1)
         plan = self.plan('e1g1', 'r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R')
-        # The rook first: lifted over the king on g1 the arm would have to lean into it.
+        # The rook first: lifted over the king on g1 the arm has to lean into it, and it would hang 10 deg aslant.
         self.assertEqual([(p['from'], p['to']) for p in plan['steps']], [('h1', 'f1'), ('e1', 'g1')])
+        self.assertLessEqual(max(p['aslant'] for p in plan['steps']), cm.ASLANT_KEEP)
+
+    def test_castling_goes_king_first_unless_the_rook_first_hangs_straighter_or_is_the_only_way(self):
+        king, rook = ('e1', 'g1', 'K'), ('h1', 'f1', 'R')
+        for first, second, goes in ((0.02, None, 'K'), (0.16, 0.01, 'R'), (0.16, 0.2, 'K'), (0.16, 'no way', 'K'),
+                                    ('no way', 0.2, 'R'), ('no way', 'no way', None)):
+            def steps(_arm, _board, _pieces, _position, moves, *_, first=first, second=second):
+                lean = first if moves[0] == king else second
+                self.assertIsNotNone(lean, 'not planned the other way without need')
+                if isinstance(lean, str):
+                    raise cm.PlanError(f'{moves[0][2]}: {lean}')
+                return [{'aslant': lean if m[2] == 'R' else 0.0, 'from': m[0], 'to': m[1], 'piece': m[2],
+                         'place': {'jaw': 0.3}} for m in moves], 'there'
+            with mock.patch.object(cm, 'plan_steps', steps), mock.patch.object(cm, 'way_back'), \
+                    mock.patch.object(cm, 'missed_leg'):
+                def go(plan={'tuck': None, 'park': dict(cm.PARK, gripper=0.0)}):
+                    return cm.steps_and_back(self.arm, self.board, pieces(), {}, [king, rook], {}, None, plan, 'here')
+                if goes is None:
+                    with self.assertRaisesRegex(cm.PlanError, 'K: no way; the rook first: R: no way'):
+                        go()
+                else:
+                    self.assertEqual(go()[0]['piece'], goes, (first, second))
+
+    def test_all_the_pieces_at_once_are_as_far_as_one_at_a_time(self):
+        board, position = self.board, cb.parse_fen(cb.START)
+        standing = [cm.Block(board, 0.02), *cm.obstacles(board, pieces(), position)]
+        sizes, plane = pieces()['pieces']['pawn'], (board.centre, board.up)
+        plan = self.plan('e2e4')
+        for q, held in ((plan['steps'][0]['pick']['pinch'], None), (plan['steps'][0]['place']['hover'], sizes)):
+            together = self.arm.clearance(q, 0.4, plane, standing, held)
+            self.assertEqual([w for _, w in together], ['the board', "the board's edge", *(o[4] for o in standing[1:])])
+            for (gap, _), one in zip(together[1:], standing):
+                self.assertAlmostEqual(gap, self.arm.clearance(q, 0.4, plane, [one], held)[1][0], places=9)
+            # ... and as far as the piece nearest the jaws is by hand: across its axis, and over its top.
+            points = np.vstack([self.arm.gripper_points(q, 0.4)]
+                               + ([] if held is None else [self.arm.held_points(q, held, board.up)]))
+            gap, n = min((g, i) for i, (g, _) in enumerate(together[2:], 1))
+            centre, radius, low, high, _ = standing[n]
+            up = (points - centre) @ board.up
+            beside = np.linalg.norm(points - centre - np.outer(up, board.up), axis=1) - radius
+            out = np.maximum(np.maximum(up - high, low - up), 0.0)
+            by_hand = np.where(out > 0, np.hypot(np.maximum(beside, 0.0), out), beside).min()
+            self.assertAlmostEqual(gap, float(by_hand), places=9)
 
     def test_a_capture_puts_the_piece_off_the_board_first(self):
         plan = self.plan('e4d5', '8/8/8/3p4/4P3/8/8/8')
@@ -1269,7 +1486,9 @@ class Crowded(unittest.TestCase):
               'e7e5': ((0.26313, 0.00878), (0.02171, 0.99976), '4k3/pppppppp/8/8/4P3/8/PPPP1PPP/4K3'),
               'd7d6': ((0.26344, 0.00851), (0.01865, 0.99983), '8/p1pp1ppp/1p2k3/4p1P1/4P2P/3P4/PPP1KP2/8'),
               'f7f5': ((0.26358, 0.00907), (0.02172, 0.99976), '8/p1p2pp1/1p1pk2p/4p1P1/4PP1P/3PK3/PPP5/8'),
-              'f7f6': ((0.26358, 0.00907), (0.02172, 0.99976), '8/p1p2pp1/1p1pk2p/4p1P1/4PP1P/3PK3/PPP5/8')}
+              'f7f6': ((0.26358, 0.00907), (0.02172, 0.99976), '8/p1p2pp1/1p1pk2p/4p1P1/4PP1P/3PK3/PPP5/8'),
+              # Not one of them: back onto its first row, between two queens and three pawns.
+              'd6b8 shut': ((0.26358, 0.00907), (0.02172, 0.99976), 'q1q5/ppp5/3b4/8/8/8/8/4K3')}
 
     def setUp(self):
         self.said, self.arm, self.pieces = quiet(self), planner(), cm.load_pieces()
@@ -1281,7 +1500,7 @@ class Crowded(unittest.TestCase):
                                      np.array([0.0, 0.0, 1.0]), 0.0254))
         start = dict({n: 0.0 for n in self.arm.names}, **cm.PARK)
         look = cm.look_pose(board, start)
-        return cm.plan_move(self.arm, board, self.pieces, cb.parse_fen(fen), move,
+        return cm.plan_move(self.arm, board, self.pieces, cb.parse_fen(fen), move.split()[0],
                             dict(look, **{self.arm.gripper: start[self.arm.gripper]}), look=look)
 
     def test_f7f5_is_carried_lower_where_the_jaws_have_room_to_go_down_beside_the_others(self):
@@ -1291,9 +1510,60 @@ class Crowded(unittest.TestCase):
         self.assertGreaterEqual(step['rise_mm'], cm.MIN_RISE * 1000)
         self.assertGreater(step['clear_m'], cm.CLEAR_MIN)
 
-    def test_a_square_with_the_king_beside_it_and_no_line_in_is_refused_by_name(self):
-        with self.assertRaisesRegex(cm.MoveRefused, 'cannot put the pawn down on f6.*king on e6'):
-            self.plan('f7f6')
+    def test_a_piece_hangs_as_upright_as_it_stood_where_there_are_grips_for_it(self):
+        # Until 2026-12-31 the jaw leaned 0 or at once 10 deg: gripped upright, let go leaning, the pawns of these moves
+        # hung 10 deg aslant and landed up to 9 mm off. f7f6, the king beside it, was refused with no line in.
+        for move in ('e7e5', 'd7d6', 'f7f5', 'f7f6'):
+            step, = self.plan(move)['steps']
+            self.assertLessEqual(step['aslant'], cm.ASLANT_KEEP, move)
+            self.assertAlmostEqual(step['aslant'], cm.aslant(self.arm, step['pick'], step['place']), places=9)
+            a, b = (self.arm.pose(step[w]['pinch'])[:3, :3] for w in ('pick', 'place'))
+            up = b @ a.T @ (0.0, 0.0, 1.0)                 # upright in the jaws at the pick: how it is turned there
+            self.assertAlmostEqual(math.acos(min(1.0, up[2])), step['aslant'], delta=1e-6, msg=move)
+            self.assertGreaterEqual(min(step['pick']['clear_m'], step['place']['clear_m']), cm.CLEAR_MIN, move)
+            self.assertLessEqual(step['place']['turn'], cm.CARRY_TURN, move)
+            self.assertNotIn('instead', step)
+
+    def test_one_that_must_hang_aslant_is_let_go_higher_and_said_to(self):
+        # 2026-12-27 21:05, the king from e4 to e3 between the pawns: one way in.
+        step, = self.plan('e4e3')['steps']
+        self.assertGreater(step['aslant'], cm.ASLANT_KEEP)
+        self.assertRegex('\n'.join(self.said), r'e3: jaw .* deg, .*the piece \d+ deg aslant')
+        sizes, board = step['sizes'], cm.cb.Board(*(np.array(v, float) for v in (
+            (0.25227, 0.00728, 0.025), (0.03104, 0.99952, 0.0), (-0.99952, 0.03104, 0.0), (0, 0, 1))), 0.0254)
+        self.arm.use_grip(cm.grip_offset(sizes, True))
+        high = float((self.arm.pinch_at(step['place']['pinch']) - cm.planning(board).centre_of('e3')) @ board.up)
+        up = high - sizes['grip_height_mm'] / 1000 - cm.DROP
+        lift = cm.aslant_lift(sizes, step['aslant'])
+        self.assertTrue(abs(up - lift) < 0.0006 or abs(up) < 0.0006, (up, lift))
+
+    def test_how_much_higher_one_hanging_aslant_is_let_go(self):
+        sizes = self.pieces['pieces']['pawn']
+        half, high = sizes['base_mm'] / 2000, sizes['grip_height_mm'] / 1000
+        for deg in (3, 10, 25):
+            lean = math.radians(deg)
+            # Its foot hangs on the grip, turned about it: the low edge, against the level foot's.
+            low = high - high * math.cos(lean) - half * math.sin(lean)
+            self.assertAlmostEqual(cm.aslant_lift(sizes, lean), max(0.0, -low), places=9)
+        self.assertEqual(cm.aslant_lift(sizes, 0.0), 0.0)
+
+    def test_a_way_that_is_not_clear_held_upright_is_gone_aslant_as_before(self):
+        check, tried = cm.check_step, []
+
+        def refuse_level(arm, board, pieces, occupied, p, here, tuck, board_b=None):
+            tried.append(round(math.degrees(p['aslant']), 1))
+            if p.get('instead') is not None:
+                raise cm.PlanError('the way is not clear')
+            return check(arm, board, pieces, occupied, p, here, tuck, board_b)
+        with mock.patch.object(cm, 'check_step', refuse_level):
+            step, = self.plan('f7f5')['steps']
+        self.assertEqual(len(tried), 2, tried)
+        self.assertLess(tried[0], tried[1])
+        self.assertEqual(round(math.degrees(step['aslant']), 1), tried[1])
+
+    def test_a_square_with_no_line_in_is_refused_naming_what_is_in_the_way(self):
+        with self.assertRaisesRegex(cm.MoveRefused, 'cannot put the bishop down on b8.*mm from the queen on c8'):
+            self.plan('d6b8 shut')
 
     def test_a_grip_is_aimed_though_the_square_it_goes_to_is_not_yet(self):
         # 2026-12-23 19:57: the aim of the pick was dropped, "over d6 -> down: the gripper or the piece it holds
@@ -2222,7 +2492,7 @@ class FakeCamera:
         q = self.rig.arm.positions()
         camera = self.error_at(q) @ self.warm.link_pose(q) @ self.cam
         pawns = [] if self.pawns is None else self.pawns.seen()
-        of = (camera.tobytes(), [(tuple(m), bgr) for m, _, bgr in pawns])
+        of = (camera.tobytes(), [(tuple(m), bgr, np.array(turned).tobytes()) for m, _, bgr, *turned in pawns])
         if self.last[0] != of:
             self.last = of, draw_board(camera, board_frame(self.board), self.board, k=self.k, d=self.d,
                                        size=(self.model.width, self.model.height), pawns=pawns)
@@ -2243,13 +2513,15 @@ class Pawns:
     camera sees them whole, and the pretend jaw holds one only where the real one does, the arm's error
     and all: its head (another's body) no further than HOLDS along the fingers from where it is held
     best, and between the jaws. Closed on nothing, the jaw goes all the way; a head it only caught the
-    side of is pushed on, `push` mm.
+    side of is pushed on, `push` mm. One it holds is let go under the jaw and not seen there; with `hangs`
+    (mm), as the real ones: it turns with the hand from where it stood, that far along the fingers from where
+    it was gripped, is seen so, and lands where its foot is.
     """
     HOLDS = 0.0036               # m: held -1.2 to +3.5 mm along the fingers in the real ones, missed at -3.9, +4.8
     COLOUR = {True: (32, 40, 78), False: (92, 138, 196)}      # BGR: a dark one, a light one
 
-    def __init__(self, test, dark=(), kind='pawn', **at):
-        self.test, self.sizes = test, pieces()['pieces'][kind]
+    def __init__(self, test, dark=(), kind='pawn', hangs=None, **at):
+        self.test, self.sizes, self.hangs = test, pieces()['pieces'][kind], hangs
         # Where the jaws hold one, and how far along the fingers best: a pawn by the ball on its top.
         up = self.sizes['height_mm'] - self.sizes['body_mm'] / 2 if kind == 'pawn' else self.sizes['grip_height_mm']
         self.up, self.along = np.array([0.0, 0.0, up / 1000]), cm.GRIP_ALONG if kind == 'pawn' else 0.0
@@ -2288,7 +2560,16 @@ class Pawns:
         return next((m for m in self.men if m['held']), None)
 
     def seen(self):
-        return [(m['middle'], self.sizes, self.COLOUR[m['dark']]) for m in self.men if not (m['held'] or m['down'])]
+        standing = [(m['middle'], self.sizes, self.COLOUR[m['dark']]) for m in self.men if not (m['held'] or m['down'])]
+        man = self.held()
+        if man is None or self.hangs is None:
+            return standing
+        at = self.hanging(self.test.rig.arm)
+        return [*standing, (at[:3, 3], self.sizes, self.COLOUR[man['dark']], at[:3, :3])]
+
+    def hanging(self, arm):
+        """Where the one in the jaws is now (4 x 4, its foot and which way it is up): turned with the hand."""
+        return self.jaw(arm, True)[0] @ self.held()['in_hand']
 
     def jaw(self, arm, held):
         """The jaw as it really is: its pose, and its grip point."""
@@ -2314,6 +2595,11 @@ class Pawns:
         self.closed.append((round(along * 1000, 1), round(across * 1000, 1)))
         if abs(along - self.along) <= self.HOLDS and abs(across) <= cm.GAP_FIXED and not self.refuse:
             m['held'] = True
+            stands = np.eye(4)
+            slid = cm.grip_offset(self.sizes, True)[0] - cm.grip_offset(self.sizes, False)[0] - across
+            stands[:3, 3] = m['middle'] + pose[:3, 0] * (1, 1, 0) * slid       # by the jaw closing, onto the fixed one
+            m['in_hand'] = np.linalg.inv(pose) @ stands
+            m['in_hand'][1, 3] += (self.hangs or 0.0) / 1000
             fa.STOPS[6] = self.stop
             return
         self.refuse = max(0, self.refuse - 1)
@@ -2329,7 +2615,8 @@ class Pawns:
     def open(self, arm):
         """Let go: standing under where the jaw really is."""
         m, (_, grip) = self.held(), self.jaw(arm, True)
-        m['middle'] = np.array([grip[0], grip[1], self.test.truth.centre[2]])
+        x, y = grip[:2] if self.hangs is None else self.hanging(arm)[:2, 3]
+        m['middle'] = np.array([x, y, self.test.truth.centre[2]])
         m['held'] = False
         fa.STOPS.pop(6, None)
 
@@ -2445,26 +2732,50 @@ class AimLearned(unittest.TestCase):
             {'square': 'e4', 'offset_mm': {'files': 3.0, 'ranks': 0.0}}]}
         np.testing.assert_allclose(cm.landed_offset(trial, 'b5'), (-1.3, -0.3), atol=1e-9)
         self.assertIsNone(cm.landed_offset(trial, 'c5'))
-        board = cb.Board((0.25, 0, 0.03), (1, 0, 0), (0, 1, 0), (0, 0, 1))
-        step = {'near_place': {'tries': [{'jaw_off_mm': [5.6, 6.4]}, {'jaw_off_mm': [3.4, -2.4]}]},
-                'down_place': {'tries': [{'jaw_off_mm': [5.6, -1.3]}, {'jaw_off_mm': [0.5, 0.1]}]}}
-        # Moved for the first look over it and the first down: where the jaw let go.
-        np.testing.assert_allclose(cm.looks_moved(step, 'place', board) * 1000, (-11.2, -5.1), atol=1e-9)
 
-    def test_the_real_landings_are_kept_as_where_the_place_needed_the_grip(self):
+    def places(self, **step):
+        """The one place learned from a trial of a7a6 on a board facing the arm, its step as given."""
+        folder = pathlib.Path(tempfile.mkdtemp(prefix='test_chess_landed_'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        board = cb.Board((0.25, 0, 0.03), (0, -1, 0), (1, 0, 0), (0, 0, 1))
+        (folder / 'board.yaml').write_text(yaml.safe_dump({'board': board.as_record()}))
+        (folder / 'chess-2026-12-31_200000.yaml').write_text(yaml.safe_dump({
+            'board': 'board.yaml', 'outcome': 'done',
+            'landed': [{'square': 'a6', 'offset_mm': {'files': -5.0, 'ranks': 2.0}}],
+            'steps': [{'from': 'a7', 'to': 'a6', 'placed': True, **step}]}))
+        with mock.patch.object(cb, 'RECORDS', folder):
+            return [s for s in cm.aim_samples(folder) if s['which'] == 'place']
+
+    def test_a_landing_teaches_where_a_piece_hanging_straight_would_have_needed_the_grip(self):
+        # Let go (1, -8) aside of the plan, its foot seen (-2, 4) from under the jaws, and it stood 5 mm toward a
+        # (+y here) and 2 toward 8 (+x). Hanging straight it would have stood (-2, 4) less far: (4, 1) off.
+        aim = {'at_mm': [300.0, 80.0], 'shift_mm': [1.0, -8.0], 'pinch_mm': [0.5, -7.0]}
+        (place,) = self.places(aim={'place': {**aim, 'hang_mm': [-2.0, 4.0]}})
+        np.testing.assert_allclose(place['landed'] * 1000, (1 - 2 - 2, -8 + 4 - 5), atol=1e-6)
+        self.assertFalse(place['by_hand'])
+        # Nobody saw how it hung: it says nothing of the arm.
+        (place,) = self.places(aim={'place': aim})
+        self.assertIsNone(place['landed'])
+        np.testing.assert_allclose(place['pinch'] * 1000, (0.5, -7.0))
+
+    def test_where_a_hand_put_it_down_is_learned_less_how_it_hung(self):
+        aim = {'at_mm': [300.0, 80.0], 'shift_mm': [1.0, -8.0], 'pinch_mm': [0.5, -7.0]}
+        for hang, learned in ((None, (1.0, -8.0)), ([-2.0, 4.0], (-1.0, -4.0))):
+            kept = aim if hang is None else {**aim, 'hang_mm': hang}
+            with mock.patch.object(cm, 'landed_offset', return_value=None):
+                (place,) = self.places(aim={'place': kept}, by_hand={'place': {'moves': [['h', 2.0]]}})
+            self.assertTrue(place['by_hand'])
+            np.testing.assert_allclose(place['landed'] * 1000, learned, atol=1e-6, err_msg=str(hang))
+
+    def test_the_real_landings_of_before_it_saw_how_a_piece_hung_teach_nothing(self):
         record = 'chess-board-2026-12-21_213657.yaml'
-        trials = [cm.TRIALS / f'chess-2026-12-21_{t}.yaml' for t in ('215721', '230011', '214211', '185434')]
+        trials = [cm.TRIALS / f'chess-2026-12-21_{t}.yaml' for t in ('215721', '230011')]
         if not (cb.RECORDS / record).exists() or not all(t.exists() for t in trials):
-            self.skipTest('the real trials of 18:54-23:00 are not in this checkout')
+            self.skipTest('the real trials of 21:57 and 23:00 are not in this checkout')
         places = {s['trial']: s for s in cm.aim_samples() if s['which'] == 'place'}
-        # 21:57: let go where its looks moved it (over b5 once, down once), landed -1.3, -0.3.
-        np.testing.assert_allclose(places['chess-2026-12-21_215721']['landed'] * 1000, (3.9, -10.3), atol=0.1)
-        # 23:00: let go where it was aimed, (2.6, -11.2); the laptop camera: landed +2.6, +2.1.
-        np.testing.assert_allclose(places['chess-2026-12-21_230011']['landed'] * 1000, (4.5, -14.0), atol=0.1)
+        self.assertEqual([places[t.stem]['landed'] for t in trials], [None, None])
         self.assertIsNone(places['chess-2026-12-21_230011']['pinch'])         # the look down saw no corners
-        # The looks at another pawn are no landing.
-        self.assertIsNone(places['chess-2026-12-21_214211']['landed'])
-        self.assertIsNone(places.get('chess-2026-12-21_185434', {}).get('landed'))
+        self.assertIsNotNone(places['chess-2026-12-21_230011']['hover'], 'its looks teach all the same')
 
     def test_a_shift_across_the_reach_turns_with_the_arm_round_its_pan_axis(self):
         aim = cm.Aim([self.sample(self.AXIS + (0.200, 0.0), (0, -10))], self.AXIS)
@@ -3256,6 +3567,8 @@ class LookFirst(OnTheBoard):
                             'offset_mm': {'files': round(float(off @ self.measured.file_axis) * 1000, 2),
                                           'ranks': round(float(off @ self.measured.rank_axis) * 1000, 2)},
                             'camera_from': 'the laptop camera (the test says)'}]
+        # Seen to hang straight under the jaws (the pretend camera draws none in them): else nothing is learned.
+        trial['steps'][0]['aim']['place']['hang_mm'] = [0.0, 0.0]
         path.write_text(yaml.safe_dump(trial, sort_keys=False))
         second = self.move('e2e4', fen)
         sizes, arm = pieces()['pieces']['pawn'], self.rig.arm
@@ -3376,6 +3689,68 @@ class LookFirst(OnTheBoard):
                 self.assertEqual(len(down), 2, 'moved by what it saw, and looked again')
                 self.assertLess(math.hypot(*down[-1]['jaw_off_mm']), 1.0)
                 self.assertLess(really, 1.2)
+
+    def put_by_its_foot(self, hangs=4.0, **patches):
+        """e7e5, the dark pawn `hangs` mm aside in the jaws: (the trial's step, how far off e5 it landed, mm)."""
+        self.pawns = Pawns(self, dark=('e7',), hangs=hangs, e7=(0.0, 0.0))
+        with contextlib.ExitStack() as patched:
+            for name, value in patches.items():
+                patched.enter_context(mock.patch.object(cm, name, value))
+            trial = self.move('e7e5', '8/4p3/8/8/8/8/8/8 b - - 0 1')
+        self.assertEqual(trial['outcome'], 'done')
+        off = (self.pawns.men[0]['middle'] - self.middle_of('e5')) * 1000
+        return trial['steps'][0], math.hypot(off @ self.truth.file_axis, off @ self.truth.rank_axis)
+
+    def test_a_dark_pawn_hanging_aside_in_the_jaws_is_put_down_with_its_foot_on_the_middle(self):
+        # 2026-12-31: the jaw within 2 mm of g6 and a6 by the camera, and the pawns 8 and 9 mm off. They land
+        # where their foot hangs, and the camera sees it there.
+        step, off = self.put_by_its_foot()
+        self.assertLess(off, 1.5)
+        over, down = step['near_place']['tries'][-1], step['down_place']['tries']
+        self.assertAlmostEqual(math.hypot(*over['held']['off_mm']), 4.0, delta=1.5)
+        self.assertAlmostEqual(over['foot_moved_mm'], 4.0, delta=1.5, msg='the grip as far the other way, in the air')
+        self.assertLess(math.hypot(*down[-1]['held']['off_mm']), 1.5)
+        self.assertGreater(math.hypot(*down[-1]['jaw_off_mm']), 2.5, 'the jaw aside, for the foot to be right')
+        aim = step['aim']['place']
+        self.assertAlmostEqual(math.hypot(*aim['hang_mm']), 4.0, delta=1.5)
+        self.assertRegex('\n'.join(self.rig.said),
+                         r'the pawn hangs \d\.\d mm aside in the jaws, .*: the grip goes as far')
+        # Not looked for: as it was until then.
+        step, off = self.put_by_its_foot(HELD_SHARES={})
+        self.assertAlmostEqual(off, 4.0, delta=1.2)
+        self.assertNotIn('held', step['near_place']['tries'][-1])
+        self.assertNotIn('hang_mm', step['aim']['place'])
+
+    def test_hanging_too_far_aslant_it_is_not_moved_for_in_the_air_but_down_there_by_its_foot(self):
+        # Its low edge meets the board first and turns it in the jaws: only what is seen down there counts.
+        step, off = self.put_by_its_foot(HANG_STAYS=-1.0)
+        over, down = step['near_place']['tries'][-1], step['down_place']['tries']
+        self.assertIn('hang_mm', over['held'])
+        self.assertNotIn('foot_moved_mm', over)
+        self.assertEqual(len(down), 2, 'moved down there by its foot, and looked at again')
+        self.assertGreater(math.hypot(*down[0]['held']['off_mm']), 2.5)
+        self.assertLess(off, 1.5)
+
+    def test_its_foot_not_seen_down_there_it_goes_by_how_it_hung_over_the_square_if_it_stays_so(self):
+        find = bf.find_held
+
+        def over_only(*seen):
+            if seen[-1] is not None:                 # how it hung before, if known: down at the square
+                raise bf.NotFound('its foot hardly shows (1.00, 1.3 wanted)')
+            return find(*seen)
+        with mock.patch.object(bf, 'find_held', over_only):
+            step, off = self.put_by_its_foot()
+            held = step['down_place']['tries'][-1]['held']
+            self.assertIn('hardly shows', held['not_found'])
+            self.assertLess(math.hypot(*held['off_mm']), 1.5)
+            self.assertLess(off, 1.5)
+            self.assertIn('if it hangs as over the square', '\n'.join(self.rig.said))
+            # Aslant it may have turned on the board: nothing is known then, and the jaw is gone by.
+            step, off = self.put_by_its_foot(HANG_STAYS=-1.0)
+        held = step['down_place']['tries'][-1]['held']
+        self.assertNotIn('off_mm', held)
+        self.assertNotIn('hang_mm', step['aim']['place'])
+        self.assertAlmostEqual(off, 4.0, delta=1.5)
 
     def test_a_pawn_set_down_off_its_square_is_gripped_where_it_is_by_its_head(self):
         # The arm 7 mm and 4 mm from where its joints say (as low over the board on 2026-12-21),
@@ -3970,6 +4345,32 @@ class OverAPiece(unittest.TestCase):
         np.testing.assert_allclose(self.went(first, p), (0.0, 0.0), atol=0.05)
         self.assertNotIn('piece', p['aim']['pick'])
 
+    def test_each_look_at_a_square_goes_on_from_where_the_one_before_found_the_board_turned_as_it_was(self):
+        for which, square in (('pick', 'e7'), ('place', 'e6')):
+            plan, looks = self.plan('e7e6'), []
+            near = cm.NearLooks(types.SimpleNamespace(), self.pieces, None, cm.Aim([]))
+            p = near.aim(self.arm, plan, 0, plan['steps'][0])
+            turned = cv2.Rodrigues(np.array([0.0, 0.0, math.radians(3)]))[0]
+
+            def look(_arm, _eye, _board, at, _folder, name, *_, last=None, board=self.board, square=square, **how):
+                self.assertEqual(at, square)
+                # Turned 3 deg about that square, and 6 mm aside: where the arm is brought to by the first look.
+                middle = board.centre_of(square) + self.off(6.0, 0.0)
+                seen = cb.Board(middle + turned @ (board.centre - board.centre_of(square)), turned @ board.file_axis,
+                                turned @ board.rank_axis, board.up, board.square)
+                looks.append((name, last, seen))
+                return seen, {'how': 'as the test says', 'rms_mm': 0.2}, pathlib.Path('look.png')
+            with (mock.patch.object(cm, 'near_look', look), mock.patch.object(cm, 'nudge', lambda *a, **k: 0.0),
+                  mock.patch.object(self.arm, 'positions', lambda: dict(plan['steps'][0][which]['pinch'], gripper=0.2))):
+                p, _ = near.over(self.arm, plan, 0, p, which)
+                near.board_down(self.arm, plan, 0, p, which)
+            self.assertEqual([name for name, _, _ in looks],
+                             [f'0-{which}-{square}-0', f'0-{which}-{square}-1', f'0-{which}-{square}-down'])
+            self.assertIsNone(looks[0][1])
+            for (_, _, before), (name, last, _) in zip(looks, looks[1:]):
+                self.assertIs(last, before, name)
+            self.assertIs(plan['steps'][0][f'seen_{which}'], looks[-1][2], 'for the picture of where it landed too')
+
     def test_with_no_way_to_move_it_the_pieces_beside_it_are_still_where_the_camera_saw_them(self):
         plan = self.plan('e7e6')
         with mock.patch.object(cm.NearLooks, 'moved', lambda _l, _a, _p, _k, p, *a, **k: (p, None, 'no way')):
@@ -4177,13 +4578,16 @@ class Gripping(OnTheBoard):
         self.assertAlmostEqual(self.landed('e4')[0], 4.0, delta=1.5)
         (sample,) = [s for s in cm.aim_samples() if s['by_hand']]
         self.assertEqual(sample['which'], 'place')
-        # Not asked now: it goes most of the way there by itself, the camera's look down not undoing it.
+        # Not asked now: it goes there by itself as far as one hand's 4 mm a square away count, the camera's look down
+        # not undoing it.
         self.rig.answers.pop()
         after = self.move('e4e5', '8/8/8/8/4P3/8/8/8 w - - 0 1')
         self.assertEqual(after['outcome'], 'done')
         self.assertNotIn('by_hand', after['steps'][0])
-        self.assertGreater(self.landed('e5')[0], 1.8)
-        self.assertLess(abs(self.landed('e5')[1]), 2.0)
+        share = after['steps'][0]['aim']['place']['down_share']
+        self.assertAlmostEqual(share, 0.41, delta=0.05)
+        self.assertAlmostEqual(self.landed('e5')[0], 4.0 * share, delta=cm.DOWN_KEEP * 1000)
+        self.assertLess(abs(self.landed('e5')[1]), cm.DOWN_KEEP * 1000)
 
     def test_a_grip_moved_by_hand_is_learned_too_and_a_move_into_the_board_refused(self):
         self.pawns = Pawns(self, e2=(0.0, 0.0))
