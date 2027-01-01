@@ -1968,6 +1968,40 @@ class Page(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         return json.loads(ran.stdout)
 
+    def reset(self, stage, **changes):
+        """The app's state with a reset at `stage`, as reset_flow.ResetFlow.shown gives it."""
+        carry = {'from': 'e4', 'to': 'e2', 'letter': 'P', 'aside': False}
+        return dict({'stage': stage, 'note': None, 'position': {'e4': 'P', 'e8': 'k', 'g1': 'K', 'd5': 'Q'}, 'made': [],
+                     'beside': [{'spot': 'spot 1', 'letter': 'n', 'file': 10.4, 'rank': 7, 'by': 'you', 'there': False,
+                                 'words': '45 mm from the board\'s edge'}], 'first': [],
+                     'left': [{'square': 'b8', 'letter': 'n', 'short': 'no room for the jaws', 'why': '-4 mm'}],
+                     'extra': ['Q'], 'yours': [], 'pieces': 32, 'at_home': 5, 'ask': None, 'now': None, 'todo': [carry],
+                     'seconds': 600, 'goal': {}, 'loose': ['d5']}, **changes)
+
+    def test_the_reset_shows_each_stage_and_its_buttons_post_what_they_say(self):
+        look = '''const card = $('#turn-card');
+                  const buttons = card.querySelectorAll('button').filter((b) => !b.disabled);
+                  for (const b of buttons) { b.click(); await settle(); }
+                  return [card.textContent, buttons.map((b) => b.textContent), posted];'''
+        king = {'from': 'g1', 'to': 'e1', 'letter': 'K'}
+        words, buttons, posted = self.page('play', look, reset=self.reset('setup'))
+        self.assertIn('The arm can put back 1 piece', words)
+        self.assertIn('about 10 minutes', words)
+        self.assertIn('26 are left to you at the end', words)
+        self.assertEqual(buttons, ['Start the reset', 'No reset'])
+        self.assertEqual([p[0] for p in posted], ['/api/reset/go', '/api/reset/call-off'])
+        words, buttons, _ = self.page('play', look, reset=self.reset('setup', first=[king]))
+        self.assertIn('White king from g1 to e1', words)
+        self.assertEqual(buttons, ['No reset'], 'not before the king is moved')
+        ask = {'from': 'e4', 'to': 'e2', 'letter': 'P', 'aside': False}
+        words, buttons, posted = self.page('play', look, reset=self.reset('paused', ask=ask, note='It fell.'))
+        self.assertIn('Where is the white pawn now?', words)
+        self.assertEqual([p[1] for p in posted], [{'at': 'to'}, {'at': 'from'}, {'at': 'away'}])
+        words, buttons, posted = self.page('play', look, reset=self.reset('done'))
+        self.assertIn('take the white queen on d5 off the board', words)
+        self.assertIn('b8: black knight', words)
+        self.assertIn(['/api/reset/finish', {}], [p[:2] for p in posted])
+
     def test_the_page_says_which_arm_it_has_and_changes_it(self):
         look = '''const [strip, words, arms] = [$('#connection'), $('#connection-words'), ['fake', 'lab', 'real']];
                   const pressed = arms.map((m) => $(`#connect-${m}`).attrs['aria-pressed']);
@@ -2824,7 +2858,7 @@ class ResetTheBoard(unittest.TestCase):
         self.app.start = lambda name, args, title, program, meta=None, on_end=None: self.runs.append(
             (name, args, program, on_end))
 
-    def planned(self, carries=(('d5', 'd7', 'p'), ('e4', 'e2', 'P')), beside=(), left=()):
+    def planned(self, carries=(('d5', 'd7', 'p'), ('e4', 'e2', 'P')), beside=(), left=(), first=()):
         """The reset asked for, and what the planner made of it."""
         self.app.reset.start()
         name, args, program, ended = self.runs.pop()
@@ -2833,7 +2867,7 @@ class ResetTheBoard(unittest.TestCase):
             'carries': [{'from': a, 'to': b, 'letter': v, 'aside': False} for a, b, v in carries],
             'beside': [dict(b, words='45 mm from the board') for b in beside],
             'left': [{'square': sq, 'letter': v, 'short': 'no room', 'why': 'no room'} for sq, v in left],
-            'extra': [], 'yours': [], 'pieces': 32, 'at_home': 2, 'seconds': 82 * len(carries)}))
+            'first': list(first), 'extra': [], 'yours': [], 'pieces': 32, 'at_home': 2, 'seconds': 82 * len(carries)}))
         ended(self.job())
         return self.app.reset
 
@@ -2894,6 +2928,14 @@ class ResetTheBoard(unittest.TestCase):
         self.assertEqual([e['square'] for e in self.app.state()['reset']['left']], ['a8'])
         self.carried()
         self.assertEqual(self.app.reset.state['beside'], [])
+
+    def test_pieces_too_close_together_are_yours_to_move_before_it_starts(self):
+        reset = self.planned([('d5', 'd7', 'p')], first=[{'from': 'e4', 'to': 'e2', 'letter': 'P'}])
+        with self.assertRaisesRegex(ValueError, 'white pawn from e4 to e2 first'):
+            reset.go()
+        reset.go(first_done=True)
+        self.assertIn('4P3/4K3', self.runs[-1][1][3], 'the mover hears where it stands now')
+        self.assertEqual([m['by'] for m in self.app.state()['reset']['made']], ['hand'])
 
     def test_a_refused_carry_waits_and_the_rest_goes_on(self):
         reset = self.planned()

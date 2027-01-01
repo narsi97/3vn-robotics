@@ -37,7 +37,8 @@ class WhatGoesWhere(unittest.TestCase):
         goal = br.goal_of()
         position = {**goal, 'd5': 'Q'}
         del position['a2'], position['b8']
-        self.assertEqual(br.missing(position, goal), (['P', 'n'], ['Q']))
+        lacks, extra = br.missing(position, goal)
+        self.assertEqual((sorted(lacks), extra), (['P', 'n'], ['Q']))
         self.assertEqual(br.missing(position, goal, ['P', 'n']), ([], ['Q']))
         self.assertEqual(br.missing(goal, goal), ([], []))
 
@@ -99,13 +100,15 @@ class WhatTheArmPutBeside(unittest.TestCase):
         self.trial('2026-01-02_101000', '3qk3/8/8/8/8/5p2/8/R3K3', 'd8a1', spots[2], placed=False)
         position = cb.parse_fen('4k3/8/8/8/8/5p2/8/q3K3')
         found = br.put_by_arm(self.trials, position, br.goal_of(), (self.board, None))
-        self.assertEqual([(s['letter'], s['spot'], s['by']) for s in found], [('P', 'spot 1', 'arm'), ('N', 'spot 2', 'arm')])
+        self.assertEqual([(s['letter'], s['spot'], s['by']) for s in found],
+                         [('P', 'spot 1', 'arm'), ('N', 'spot 2', 'arm')])
         for s, rank in zip(found, (6, 4)):
             self.assertAlmostEqual(s['rank'], rank, places=2)
             self.assertAlmostEqual(s['file'], -4.3, places=2)
 
     def test_not_where_it_put_them_when_the_board_lay_elsewhere_then(self):
-        self.trial('2026-01-02_100000', '4k3/8/8/3p4/4P3/8/8/4K3', 'd5e4', cm.planning(self.board).point(-4.3, 6, -0.025))
+        self.trial('2026-01-02_100000', '4k3/8/8/3p4/4P3/8/8/4K3', 'd5e4',
+                   cm.planning(self.board).point(-4.3, 6, -0.025))
         position, moved = cb.parse_fen('4k3/8/8/8/4p3/8/8/4K3'), cm.board_at('262,-12,177,25')
         then = br.cm.as_seen
         with mock.patch.object(cm, 'as_seen', lambda board, state: moved if state else then(board, None)):
@@ -134,6 +137,9 @@ class Planned(unittest.TestCase):
     def replay(self, plan, position, goal):
         """The carries made one after another: each from where a piece stands to where none does."""
         here = br.whole(position, plan['beside'])
+        for c in plan['first']:
+            self.assertEqual(here.pop(c['from']), c['letter'])
+            here[c['to']] = c['letter']
         for c in plan['carries']:
             self.assertEqual(here.get(c['from']), c['letter'], c)
             self.assertNotIn(c['to'], here, c)
@@ -161,17 +167,24 @@ class Planned(unittest.TestCase):
                          [('e7', 'the arm does not know where such a piece stands')])
 
     def test_from_the_table_beside_the_board_and_clear_of_its_side(self):
-        arms = {'spot': 'spot 1', 'letter': 'N', 'file': -4.34, 'rank': 5.0, 'by': 'arm'}
-        plan = self.plan('8/8/8/8/8/8/8/8', '8/8/8/8/8/5N2/8/4R3', [arms], offer=True)
-        self.assertEqual({(c['from'], c['to']) for c in plan['carries']}, {('spot 1', 'f3'), ('spot 2', 'e1')})
+        arms = {'spot': 'spot 1', 'letter': 'P', 'file': -4.34, 'rank': 5.0, 'by': 'arm'}
+        plan = self.plan('8/8/8/8/8/8/8/8', '8/4p3/8/8/8/8/5P2/8', [arms], offer=True)
+        self.assertEqual({(c['from'], c['to']) for c in plan['carries']}, {('spot 1', 'f2'), ('spot 2', 'e7')})
         yours = plan['beside'][1]
-        self.assertEqual((yours['letter'], yours['by']), ('R', 'you'))
+        self.assertEqual((yours['letter'], yours['by']), ('p', 'you'))
         # The gripper goes down to the table there, and not through the board's side.
         for spot in plan['beside']:
             self.assertAlmostEqual(self.board.local(self.board.centre_of(spot['spot']))[2], -0.025, places=4)
         br.name_spots([dict(arms, file=-0.5 - cm.BORDER / cb.SQUARE - 0.1)], 0.025)
-        run = br.Reset(self.arm, self.board, self.pieces, {'spot 1': 'N'}, {}, measured=self.measured)
+        run = br.Reset(self.arm, self.board, self.pieces, {'spot 1': 'P'}, {}, measured=self.measured)
         self.assertIsNotNone(run.can_pick('spot 1'), 'against the board\'s edge the jaws have no way down')
+
+    def test_a_spot_out_of_reach_is_passed_over_for_the_next(self):
+        run = br.Reset(self.arm, self.board, self.pieces, {}, {}, measured=self.measured)
+        places = [(-4.34, -9.0), (-4.34, 5.0)]
+        with mock.patch.object(br, 'free_places', lambda beside: places):
+            out = br.suggest(run, ['P'], [], 1)
+        self.assertEqual([(s['spot'], s['rank']) for s in out], [('spot 1', 5.0)])
 
     def test_a_piece_in_the_way_steps_aside_for_another(self):
         # The king's place is free, but the rook beside it, on its way home too, leaves the jaws no room.
@@ -183,6 +196,14 @@ class Planned(unittest.TestCase):
             plan = run.plan()
         self.assertEqual(plan['left'], [])
         self.assertEqual([c['aside'] for c in plan['carries']], [True, False, False])
+
+    def test_two_too_close_together_one_is_yours_to_move_first(self):
+        # The king on g1 and the rook on f1 leave the jaws no way down round either (2026-12-31).
+        plan = self.plan('8/8/8/8/8/8/8/5RK1', '8/8/8/8/8/8/8/4K2R')
+        self.assertEqual(len(plan['first']), 1)
+        self.assertEqual((len(plan['carries']), plan['left']), (1, []))
+        alone = self.plan('8/8/8/8/8/8/8/5R2', '8/8/8/8/8/8/8/7R')
+        self.assertEqual((alone['first'], len(alone['carries'])), ([], 1))
 
     def test_what_cannot_be_helped_changes_nothing(self):
         run = br.Reset(self.arm, self.board, self.pieces, {'g1': 'K', 'f1': 'R'}, {'e1': 'K'}, measured=self.measured)

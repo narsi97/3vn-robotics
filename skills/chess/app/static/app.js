@@ -1142,6 +1142,7 @@ const minutes = (sec) => (sec < 90 ? 'about a minute' : `about ${Math.round(sec 
 
 function startReset() {
   const s = ui.state;
+  ui.resetFirst = {};
   if (!s.game.status && s.game.moves.length
     && !window.confirm('This game is not over. Reset the board all the same? Once the arm has moved a piece, the game cannot go on.')) return;
   act('/api/reset/start');
@@ -1172,7 +1173,7 @@ function resetCard(s) {
   const button = (words, path, body, cls = 'quiet') => el('button', { class: cls, disabled: s.busy, onclick: () => act(path, body) }, words);
   const head = (big) => [el('p', { class: 'eyebrow' }, 'Reset the board'), el('p', { class: 'big' }, big)];
   const arms = r.todo.filter((c) => !c.aside).length;
-  const made = r.made.length;
+  const made = r.made.filter((c) => c.by === 'arm').length;
   const progress = () => el('progress', { max: made + r.todo.length, value: made, 'aria-label': `${made} of ${made + r.todo.length} carries made` });
   const autoWords = inLab(s) ? null : el('p', { class: 'muted' }, s.auto
     ? 'Auto is on: the arm makes one carry after another, and asks only what it cannot judge itself.'
@@ -1184,13 +1185,17 @@ function resetCard(s) {
   if (r.stage === 'setup') {
     const empty = (r.beside || []).filter((sp) => !sp.there).map((sp) => sp.spot);
     const now = r.todo.filter((c) => !c.aside && !empty.includes(c.from)).length;
-    const yours = r.pieces - r.at_home - now;
+    const hand = inLab(s) ? [] : r.first || [];
+    const yours = r.pieces - r.at_home - now - (r.first || []).length;
+    const firstDone = hand.every((c) => ui.resetFirst && ui.resetFirst[c.from + c.to]);
     return [...head(`The arm can put back ${many(now, 'piece')}`),
       el('p', {}, `${r.at_home} of ${r.pieces} stand where they start already. The arm needs ${minutes(r.seconds)} for the others it can bring, `
         + `and ${yours ? `${yours} ${yours === 1 ? 'is' : 'are'} left to you at the end` : 'none is left to you'}.`),
+      hand.length ? firstList(s, hand) : null,
       r.beside.length && !inLab(s) ? spotList(s) : null,
       leftList(r, 'Left to you, at the end'), autoWords,
-      el('div', { class: 'row' }, el('button', { class: 'primary', disabled: s.busy || !now, onclick: () => act('/api/reset/go') }, 'Start the reset'),
+      el('div', { class: 'row' }, el('button', { class: 'primary', disabled: s.busy || !now || !firstDone,
+        title: firstDone ? null : 'Move the pieces named first, and tick them', onclick: () => act('/api/reset/go', { first: true }) }, 'Start the reset'),
         button('No reset', '/api/reset/call-off'))].filter(Boolean);
   }
   if (r.stage === 'going') {
@@ -1236,6 +1241,16 @@ function resetCard(s) {
       r.left.length ? button('Let the arm try the rest again', '/api/reset/again') : null,
       made ? null : button('No reset', '/api/reset/call-off')),
     r.left.length ? el('p', { class: 'muted' }, 'Try again only before you move a piece yourself: the arm counts on the board as it is drawn here.') : null].filter(Boolean);
+}
+
+// What stands too close together for the jaws: yours to move before the arm starts.
+function firstList(s, hand) {
+  return el('div', { class: 'spots' }, el('h4', {}, 'Move these yourself first'),
+    el('p', { class: 'muted' }, 'They stand too close together for the jaws to go down round any of them.'),
+    hand.map((c) => el('label', { class: 'check' },
+      el('input', { type: 'checkbox', checked: Boolean(ui.resetFirst && ui.resetFirst[c.from + c.to]), disabled: s.busy,
+        onchange: (e) => { ui.resetFirst = { ...ui.resetFirst, [c.from + c.to]: e.target.checked }; renderPlay(true); } }),
+      el('span', {}, `${cap(pieceName(c.letter))} from ${c.from} to ${c.to}`))));
 }
 
 // The pieces beside the board: where the arm put them, and where you may set the ones you took.

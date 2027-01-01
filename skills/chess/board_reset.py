@@ -34,6 +34,14 @@ helps (`help`): a piece not at home that stands in the way steps aside
 first, or the piece itself goes by way of a free square, where the arm takes
 hold of it anew, leaning as its place needs it to.
 
+Too close together
+------------------
+Two tall pieces side by side can leave the jaws no way down round either,
+whatever else is taken away first (2026-12-31: the king on g1 and the rook
+on f1). Nothing the arm does undoes that, and the pieces round them stay
+blocked too. Those few are named first (`knots`), for you to put on their
+squares before the arm starts.
+
 Beside the board
 ----------------
 What the arm took, it put down itself: its trials say where
@@ -80,6 +88,8 @@ SPOT_LINES = (0.0, 0.05)
 SPOT_MOVED_MAX = 0.005
 #: Squares a piece may step aside onto: no piece starts there.
 ASIDE_RANKS = '3456'
+#: The most pieces you are asked to move before the arm starts.
+KNOTS_MAX = 6
 #: How many carries `help` may plan in full, in all: each takes 2 to 5 s, and a place may be past all help.
 HELP_TRIES = 60
 UNKNOWN = 'no such piece is known to stand on the board or on a spot beside it'
@@ -170,7 +180,8 @@ def spot_words(spot):
     edge = 0.5 + cm.BORDER / cb.SQUARE
     side = 'a' if spot['file'] < 0 else 'h'
     out = (-spot['file'] if side == 'a' else spot['file'] - 7) - edge
-    return f'{out * cb.SQUARE * 1000:.0f} mm from the board\'s edge, on the {side} side, level with row {round(spot["rank"] + 1, 1):g}'
+    return (f'{out * cb.SQUARE * 1000:.0f} mm from the board\'s edge, on the {side} side, '
+            f'level with row {round(spot["rank"] + 1, 1):g}')
 
 
 # ------------------------------------------------------------------ the plan
@@ -323,7 +334,7 @@ class Reset:
         return False
 
     def step_aside(self, square, whose=None, tries=6, quiet=False):
-        """What stands on `square` put on a free square, out of the way of `whose` (default: its own): whether it was."""
+        """What stands on `square` put on a free square, for `whose` (default: its own). Whether it was."""
         free, whose = self.free(), whose or square
         f0, r0 = cb.parse_square(square)
 
@@ -337,6 +348,43 @@ class Reset:
                 return True
             self.why[whose] = f'{self.what(square)} cannot make room: {why}'
         return False
+
+    def knots(self):
+        """
+        What you have to move before the arm can go on: [{'from', 'to', 'letter'}], made in `now`. Every piece
+        not at home that can be picked up is thought away, again and again; of those that are left the one that
+        frees the most, standing on its square, is yours, until none is left.
+        """
+        out = []
+        while len(out) < KNOTS_MAX:
+            board = {s: v for s, v in self.now.items() if s not in cb.SPOTS}
+
+            def stuck(here):
+                here, free = dict(here), True
+                while free:
+                    free = [s for s in here if not self.home(s)
+                            and self.grip(s, here[s], {o: v for o, v in here.items() if o != s}, held=False) is None]
+                    for s in free:
+                        del here[s]
+                return [s for s in here if not self.home(s)]
+            left = stuck(board)
+            if not left:
+                break
+
+            ways = []
+            for at in left:
+                homes = [s for s, v in self.goal.items() if v == self.now[at] and s not in self.now]
+                for to in homes or self.stops(at)[:1]:
+                    rest = {**{s: v for s, v in board.items() if s != at}, to: self.now[at]}
+                    ways.append((len(stuck(rest)), at, to))
+            if not ways:
+                break
+            _, first, to = min(ways)
+            letter = self.now.pop(first)
+            self.now[to] = letter
+            out.append({'from': first, 'to': to, 'letter': letter})
+            self.say_so(f'  yours, before the arm starts: the {cb.NAMES[letter.lower()]} from {first} to {to}')
+        return out
 
     def help(self, square):
         """
@@ -487,6 +535,9 @@ def suggest(reset, letters, beside, spots_from):
             name_spots([*beside, *out, spot], reset.pieces.get('board_thickness_mm', 0) / 1000)
             reset.now = {**{s: v for s, v in reset.now.items() if s not in cb.SPOTS},
                          **{s['spot']: s['letter'] for s in [*beside, *out, spot]}}
+            for known in (reset.asked, reset.poses):              # of the place tried before, by the same name
+                for key in [k for k in known if k[0] == spot['spot']]:
+                    del known[key]
             if reset.can_pick(spot['spot']) is None:
                 out.append(spot)
                 places.remove((file, rank))
@@ -504,34 +555,28 @@ def work_out(arm, board, pieces, position, goal, beside, offer=True, say_so=say,
     thickness = pieces.get('board_thickness_mm', 0) / 1000
     name_spots(beside, thickness)
     lacks, extra = missing(position, goal, [s['letter'] for s in beside])
-    here = {**position, **{s['spot']: s['letter'] for s in beside}}
-    reset = Reset(arm, board, pieces, here, goal, measured=measured)
+    reset = Reset(arm, board, pieces, whole(position, beside), goal, measured=measured)
     offered = []
     if offer and lacks:
         numbers = [int(s['spot'].split()[-1]) for s in beside]
         offered = suggest(reset, lacks, beside, max(numbers, default=0) + 1)
-    everything, before = [*beside, *offered], {}
-    while True:
-        here = {**position, **{s['spot']: s['letter'] for s in everything}}
-        run = Reset(arm, board, pieces, here, goal, say_so, measured)
-        run.asked, run.tried, run.poses = reset.asked, reset.tried, reset.poses
-        plan = run.plan()
-        used = {c['from'] for c in plan['carries']}
-        useless = [s for s in offered if s['spot'] not in used]
-        if not useless:
-            break
-        # A piece you would set down for nothing: it goes straight to its square, and the plan is made without it.
-        say_so(f'  {len(useless)} of the pieces you took are better put back by hand: planned again without them')
-        before.update({e['square']: e['why'] for e in plan['left']})
-        offered = [s for s in offered if s['spot'] in used]
-        everything = [*beside, *offered]
-        name_spots(everything, thickness)
+    run = Reset(arm, board, pieces, whole(position, [*beside, *offered]), goal, say_so, measured)
+    run.asked, run.poses = reset.asked, reset.poses
+    first = run.knots()
+    plan = run.plan()
+    used = {c['from'] for c in plan['carries']}
+    useless = [s['spot'] for s in offered if s['spot'] not in used]
+    if useless:
+        # You would set them down for nothing: they go straight to their squares. The carries stay as they are,
+        # with a few pieces less to keep clear of.
+        say_so(f'  {len(useless)} of the pieces you took are better put back by hand')
+        plan['loose'] = [p for p in plan['loose'] if p['at'] not in useless]
+    everything = [*beside, *(s for s in offered if s['spot'] not in useless)]
+    name_spots(everything, thickness)
     for entry in plan['left']:
-        if entry['why'] == UNKNOWN:            # not offered a spot any more: why it was no use
-            entry['why'] = before.get(entry['square'], UNKNOWN)
         entry['short'] = short(entry['why'])
     at_home = sum(position.get(s) == v for s, v in goal.items())
-    return dict(plan, beside=everything, extra=extra,
+    return dict(plan, first=first, beside=everything, extra=extra,
                 yours=missing(position, goal, [s['letter'] for s in everything])[0],
                 at_home=at_home, by_arm=sum(not c['aside'] for c in plan['carries']), pieces=len(goal),
                 seconds=CARRY_S * len(plan['carries']))
@@ -567,6 +612,8 @@ def cmd_plan(args):
     part.replace(cm.OUT / PLAN)
     say(f'\n  {plan["pieces"]} pieces: {plan["at_home"]} stand where they start, the arm brings {plan["by_arm"]} '
         f'in {len(plan["carries"])} carries (about {plan["seconds"] / 60:.0f} min), {len(plan["left"])} are yours')
+    for c in plan['first']:
+        say(f'  first, by hand: the {words(c["letter"])} from {c["from"]} to {c["to"]}')
     for spot in plan['beside']:
         if spot['by'] == 'you':
             say(f'  set the {words(spot["letter"])} on {spot["spot"]}: {spot_words(spot)}')

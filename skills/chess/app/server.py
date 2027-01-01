@@ -1395,7 +1395,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         routes = {
             '/api/reset/start': lambda: (app.reset.start(), app.state())[1],
             '/api/reset/spot': lambda: (app.reset.spot(body.get('spot'), body.get('there') is True), app.state())[1],
-            '/api/reset/go': lambda: (app.reset.go(), app.state())[1],
+            '/api/reset/go': lambda: (app.reset.go(body.get('first') is True), app.state())[1],
             '/api/reset/where': lambda: (app.reset.where(body.get('at')), app.state())[1],
             '/api/reset/again': lambda: (app.reset.again(), app.state())[1],
             '/api/reset/end': lambda: (app.reset.end(), app.state())[1],

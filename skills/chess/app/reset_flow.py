@@ -120,9 +120,10 @@ class ResetFlow:
                 return app.save()
             sure = app.spots_sure
             st.update(beside=[dict(s, there=sure or s['by'] == 'arm') for s in plan['beside']], todo=plan['carries'],
-                      later=[], tries={}, left=plan['left'], extra=plan['extra'], yours=plan['yours'],
-                      pieces=plan['pieces'], at_home=plan['at_home'], each_s=plan['seconds'] / max(1, len(plan['carries'])))
+                      later=[], tries={}, each_s=plan['seconds'] / max(1, len(plan['carries'])),
+                      **{k: plan[k] for k in ('first', 'left', 'extra', 'yours', 'pieces', 'at_home')})
             if not st['todo']:
+                st['first'] = []
                 return self._stage('done', 'There is nothing the arm can put back from here.')
             return self._stage('setup')
 
@@ -146,14 +147,15 @@ class ResetFlow:
         empty = {s['spot'] for s in st['beside'] if not s['there']}
         out = [c for c in st['todo'] if c['from'] in empty]
         gone = {c['to'] for c in out}
-        follow = [c for c in st['todo'] if c not in out and c['from'] in gone]       # gone on with from a stop on its way
+        follow = [c for c in st['todo'] if c not in out and c['from'] in gone]       # from a stop on its way
         st['todo'] = [c for c in st['todo'] if c not in out and c not in follow]
         st['left'] += [{'square': c['to'], 'letter': c['letter'], 'short': 'the piece is not on a spot', 'why': ''}
                        for c in [*out, *follow] if not c['aside']]
         st['beside'] = [s for s in st['beside'] if s['there']]
 
     # -- one carry after another
-    def go(self):
+    def go(self, first_done=False):
+        """`first_done`: you say that you moved the pieces standing too close together (board_reset, knots)."""
         app, st = self.app, self.state
         with app.lock:
             self._idle('setup', 'paused')
@@ -163,6 +165,13 @@ class ResetFlow:
                 raise ValueError(f'Say first where the {name(st["ask"]["letter"])} stands now.')
             if app.settings['plan_only']:
                 raise ValueError('Plan only is on (Game settings), so the arm would move nothing. Switch it off first.')
+            if st['stage'] == 'setup' and st['first']:
+                if not (first_done or app.spots_sure):
+                    c = st['first'][0]
+                    raise ValueError(f'Move the {name(c["letter"])} from {c["from"]} to {c["to"]} first, and tick it.')
+                for c in st['first']:
+                    self._moved(dict(c, aside=False), 'hand')
+                st['first'] = []
             if st['stage'] == 'setup':
                 self._without_empty_spots()
         self._next()
@@ -287,8 +296,8 @@ class ResetFlow:
             self._put_off(carry, 'the arm could not get hold of it')
             if carry['letter'].lower() == 'p' and not stopped:      # the camera looked, and it stands
                 return True
-            self._stage('paused', f'{words} See that the {name(carry["letter"])} still stands upright {place(carry["from"])}; '
-                                  'the arm tries it again after the others.')
+            self._stage('paused', f'{words} See that the {name(carry["letter"])} still stands upright '
+                                  f'{place(carry["from"])}; the arm tries it again after the others.')
             return False
         if refused and not record.get('plan') and not stopped:       # none of those asked for: nothing has moved
             return True
@@ -327,8 +336,8 @@ class ResetFlow:
                 st['position'].pop(carry['from'], None)
                 st['beside'] = [s for s in st['beside'] if s['spot'] != carry['from']]
                 # Where it was to go, now or after a stop on its way, is yours.
-                for c in [c for part in ('todo', 'later') for c in st[part] if c['from'] in (carry['from'], carry['to'])
-                          and c['letter'] == carry['letter']]:
+                for c in [c for c in [*st['todo'], *st['later']] if c['letter'] == carry['letter']
+                          and c['from'] in (carry['from'], carry['to'])]:
                     st['tries'][text(c)] = TRIES
                     self._put_off(c, 'you have the piece')
                     st['later'] = [x for x in st['later'] if text(x) != text(c)]
@@ -354,7 +363,8 @@ class ResetFlow:
             st = self.state
             for c in [*st['todo'], *st['later']]:
                 if not c['aside']:
-                    st['left'].append({'square': c['to'], 'letter': c['letter'], 'short': 'you ended it here', 'why': ''})
+                    st['left'].append({'square': c['to'], 'letter': c['letter'], 'why': '',
+                                       'short': 'you ended it here'})
             st.update(todo=[], later=[])
             st.pop('ask', None)
             self._stage('done')
@@ -411,7 +421,7 @@ class ResetFlow:
         times = [m['cycle_s'] + 20 for m in st['made'] if m.get('cycle_s')]
         each = sum(times) / len(times) if len(times) >= 3 else st.get('each_s')
         out = {k: st.get(k) for k in ('stage', 'note', 'position', 'beside', 'made', 'left', 'extra', 'yours', 'pieces',
-                                      'at_home', 'ask', 'now')}
+                                      'at_home', 'ask', 'now', 'first')}
         out.update(todo=todo, seconds=round(each * len(todo)) if each else None, goal=cb.parse_fen(
             self.app.game_start_placement()))
         if st.get('left'):
