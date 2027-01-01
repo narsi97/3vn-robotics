@@ -142,6 +142,20 @@ far as the camera can tell from over it:
   the jaws go over the square's middle. `FOOT_TRUSTED` says which are gone by;
 - for the other light pieces, the square's middle.
 
+Where the board is, the same pictures say, by its light and dark squares and
+then by their corners. Near h8 few squares are in view, 6 to 8 of each shade, and
+with 8 of each wanted the board was not found there in 17 of 34 looks on
+2026-12-31: a knight on g8 was gripped without it, 3 mm off its middle, hung
+aslant and fell. Now 5 of each do where 8 show no board (`CLOSE_SQUARES`), and 30
+of the 34 find it.
+
+What the camera sees moves a grip by up to 8 mm. So the plan takes one from where
+the arm can still go 10 mm further out and 5 mm further in, if the jaw leans no
+more than 5 degrees more for it (`REACH_ROOM`). In the moves of real games 50
+grips come out differently for that: 46 of them can be moved straight to where the
+camera then wanted them, and 38 without it; to most of the others the jaw could
+only go down sideways.
+
 If the jaws cannot be brought within 5 mm of the piece, or would come down on
 one beside it, the arm says so in its question before going down. Run without
 those questions (`--no-step`), it does not go down.
@@ -175,14 +189,15 @@ the wrist camera finds its foot over the square and again down at it, just befor
 it is let go (`board_find.find_held`), and the foot is brought over the middle,
 not the jaws. Hanging over 8 degrees aslant, only the look down there counts: the
 board turns such a piece in the jaws as its low edge comes down. A foot that is
-not seen surely is not gone by; then it is the jaws, as before. That is also so
-for the other dark pieces, of which there are next to no pictures in the jaws yet
-(`HELD_SHARES` says which are looked for), and for the light ones.
+not seen surely is not gone by; then it is the jaws, as before, and the run says
+so. That is also so for the other dark pieces, of which there are next to no
+pictures in the jaws yet (`HELD_SHARES` says which are looked for), and for the
+light ones.
 
-Judged on the pictures kept from 2026-12-22 to 12-31, the 22 pieces whose landing
+Judged on the pictures kept from 2026-12-22 to 12-31, the 23 pieces whose landing
 is known for sure stood 4.9 mm off the middle of their square on average, 10 of
-them more than 4 mm. They stood 4.5 mm from where the camera had the jaws, and
-2.5 mm from where it now finds their foot, 2 of them more than 4 mm; the 7 that
+them more than 4 mm. They stood 4.3 mm from where the camera had the jaws, and
+2.4 mm from where it now finds their foot, 2 of them more than 4 mm; the 7 that
 were held within 3 degrees of upright, 1.8 mm. None of this has been tried on the
 real arm yet.
 

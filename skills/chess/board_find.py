@@ -83,6 +83,11 @@ MEET_AT = 0.08
 MEET_SEARCH_AT = 0.10    # the same, looking for the board: a little further out, so a step past it still shows
 MEET_TURN = math.radians(4)    # the turns tried: from how the look over the whole board saw it, 0.6 to 3.2 deg
 CLOSE_FIRST = 4          # corners enough the first time over, to look for the rest from
+#: To tell light from dark by, this many squares of each must be in view; fewer only where so many show no board.
+#: Near h8 there are fewer: 2026-12-31, over g8 and down at it 6 to 8 of each. With 8 wanted only places a square off
+#: counted, the board was not found, and a knight was gripped off its middle and fell as it was put down. Of the 515
+#: saved looks (2026-12-21 to 12-31) 475 are found with 8, 490 so. Named a square off along a side, no board is taken.
+CLOSE_SQUARES = (8, 5)
 #: Past the board's edge only a few would-be squares are in view from so close, and the middles of their shades go
 #: with what hides two or three of them: there the darkest light one is held against the lightest dark one
 #: (edge_apart). 2026-12-28, the king held over d3: of the seven in view one lay on the gripper's white finger, two
@@ -241,13 +246,13 @@ def _shades(grey, boards_xy, board, spots, at, camera_in_base, k, d, offsets=Non
     return means
 
 
-def _contrast(means, dark):
-    """Light squares' median over the dark ones', for each board tried (NaN: too few seen)."""
+def _contrast(means, dark, least=None):
+    """Light squares' median over the dark ones', for each board tried (NaN: fewer than `least` of either seen)."""
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)
         light = np.nanmedian(np.where(dark, np.nan, means), axis=1)
         darks = np.nanmedian(np.where(dark, means, np.nan), axis=1)
-    least = min(8, max(3, dark.shape[-1] // 8))
+    least = min(8, max(3, dark.shape[-1] // 8)) if least is None else least
     enough = ((np.sum(~np.isnan(means) & dark, axis=1) >= least)
               & (np.sum(~np.isnan(means) & ~dark, axis=1) >= least))
     out = light - darks
@@ -276,7 +281,7 @@ def _island(good, start):
     return seen
 
 
-def _best(grey, board, trials, camera_in_base, k, d, offsets=None, shape=None, radius=None):
+def _best(grey, board, trials, camera_in_base, k, d, offsets=None, shape=None, radius=None, least=None):
     """
     The middle of the boards tried that fit about as well as the best, the best contrast,
     the worst (the most negative: dark and light the wrong way round, a board slid by one
@@ -287,7 +292,7 @@ def _best(grey, board, trials, camera_in_base, k, d, offsets=None, shape=None, r
     the one whose middle is the least slide. With `radius`, slides only up to that far are
     tried, a disc (a square's corners would reach a diagonal neighbour's top sooner).
     """
-    score = _contrast(_shades(grey, trials, board, SQUARES, SAMPLE_AT, camera_in_base, k, d, offsets), DARK)
+    score = _contrast(_shades(grey, trials, board, SQUARES, SAMPLE_AT, camera_in_base, k, d, offsets), DARK, least)
     slide = np.hypot(trials[:, 0], trials[:, 1])
     if radius is not None:
         score = np.where(slide <= radius + 1e-9, score, np.nan)
@@ -323,7 +328,7 @@ def _grid(span, step, turn_span, turn_step, around=(0.0, 0.0, 0.0)):
     return g + np.asarray(around), (len(ax), len(ax), len(turns))
 
 
-def by_shades(grey, board, camera_in_base, k, d, offsets=None, slide_max=SLIDE_MAX, turns=True):
+def by_shades(grey, board, camera_in_base, k, d, offsets=None, slide_max=SLIDE_MAX, turns=True, least=None):
     """
     (dx, dy, turn), contrast, worst, at the edge: the slide and turn whose squares' shades
     fit best, to a few mm. Without `turns`, slides only: seen close by, a few squares
@@ -331,7 +336,7 @@ def by_shades(grey, board, camera_in_base, k, d, offsets=None, slide_max=SLIDE_M
     """
     trials, shape = _grid(slide_max + SEARCH_PAST, SLIDE_STEP, (TURN_MAX + TURN_PAST) if turns else 0.0,
                           TURN_STEP)
-    return _best(grey, board, trials, camera_in_base, k, d, offsets, shape, radius=slide_max + SEARCH_PAST)
+    return _best(grey, board, trials, camera_in_base, k, d, offsets, shape, slide_max + SEARCH_PAST, least)
 
 
 def wide_shades(grey, board, camera_in_base, k, d, offsets, wide):
@@ -745,8 +750,7 @@ def find_close(image, board, camera_in_base, k, d, rms_max, corners_min, slide_m
     """
     level(board)
     grey = _grey(image)
-    _, contrast, worst, _ = by_shades(grey, board, camera_in_base, k, d, None, slide_max, turns=False)
-    _board_there(contrast, worst)
+    contrast = _close_contrast(grey, board, camera_in_base, k, d, slide_max)
     dx, dy, turn = by_corners(grey, board, camera_in_base, k, d, contrast, slide_max)
     for least in (min(CLOSE_FIRST, corners_min), corners_min):
         found = corners_near(grey, slid(board, dx, dy, turn), camera_in_base, k, d, contrast, None, least, MEET_AT)
@@ -770,6 +774,18 @@ def _board_there(contrast, worst):
     if contrast < CONTRAST_MIN:
         raise NotFound(f'no board in the picture: its light and dark squares differ by only '
                        f'{contrast:.0f} grey levels (is it the wrist camera?)')
+
+
+def _close_contrast(grey, board, camera_in_base, k, d, slide_max):
+    """The light squares' shade over the dark ones', the camera close over one; NotFound where they show no board."""
+    for squares in CLOSE_SQUARES:
+        try:
+            _, contrast, worst, _ = by_shades(grey, board, camera_in_base, k, d, None, slide_max, False, squares)
+            _board_there(contrast, worst)
+            return contrast
+        except NotFound as e:
+            why = e
+    raise why
 
 
 def _edge_there(edge, most):
@@ -1399,7 +1415,7 @@ def find_foot(image, found, square, sizes, camera_in_base, k, d, keep=None):
 #: A dark piece in the jaws, over its square or just above it, by its foot (find_held). Where the foot is from
 #: under the jaws is not what the plans have: the piece turns with the hand from the pick on, and the jaws close
 #: on it a few mm off their middle along the fingers. In the last picture before the jaws opened, 2026-12-22 to
-#: 12-31, the 22 pieces whose landing is known for sure came down 2.5 mm from where their foot is found here, and 4.5
+#: 12-31, the 23 pieces whose landing is known for sure came down 2.4 mm from where their foot is found here, and 4.3
 #: from where the jaws were; the 7 held within 3 deg of upright 1.8, and 3.5.
 HELD_SEARCH = 0.012         # m round where it is expected
 HELD_TURNED = 0.006         # m: ... once it was seen: it may turn in the jaws on the way down

@@ -444,10 +444,11 @@ COARSE = 0.003           # m: the gripper's points thinned to this, for the chec
 #: How far the jaw may lean out from straight down, deg: no farther than it has to. Until 2026-12-31 from 0 straight to
 #: 10, though 2.5 were enough to reach most squares that 0 does not: the pieces put down there hung 10 deg aslant.
 GRIP_TILTS = (0, 2.5, 5, 7.5, 10, 15, 20, 25, 30)
-#: Straight over a grip the arm should be able to go this much further out, m, and the jaw may lean so much more for it,
-#: deg: what the camera sees moves a grip up to 8 mm out (95 of 100, 2026-12-21 to 12-31), and at the edge of the
-#: arm's reach the jaw can then only go down to it sideways, or not at all.
-REACH_ROOM = 0.010
+#: Straight over a grip the arm should be able to go this much further out and this much further in, m, and the jaw may
+#: lean so much more for it, deg: what the camera sees moves a grip up to 8 mm out and 5 mm in (19 of 20, 2026-12-21 to
+#: 12-31). At the edge of the arm's reach, or close to its base, where the wrist meets its own stop, the jaw can then
+#: only go down to it sideways, or not at all.
+REACH_ROOM = (0.010, -0.005)
 REACH_LEAN = 5
 JAW_TURN = math.radians(10)    # the jaws may close this far off the line asked for
 #: A piece held along one line only (a knight, across its head) may be held this far off it:
@@ -972,7 +973,7 @@ class Grips:
         straight down, each solved once and then rolled round to every line still
         wanting one. Returns ({index: [{'tilt', 'pinch', 'hover', 'misalign',
         'edge'}]}, why the last one failed): for each the grip that leans least and is not at the
-        'edge' of the arm's reach (can_go_out), unless that takes REACH_LEAN more; and the one
+        'edge' of the arm's reach (can_be_moved), unless that takes REACH_LEAN more; and the one
         that leans least of all, where that is at the edge.
         """
         self.use_grip(offset)
@@ -983,7 +984,7 @@ class Grips:
                       and not (i in edge and tilt > edge[i]['tilt'] + REACH_LEAN)]
             if not wanted:
                 break
-            pointing, far = self.pointing(target, tilt), None
+            pointing, moves = self.pointing(target, tilt), None
             try:
                 first = self.solve_any_roll(target, seed, pointing)
             except kin.Unreachable as exc:
@@ -1002,22 +1003,24 @@ class Grips:
                 if abs(hover['wrist_roll'] - q['wrist_roll']) > 0.5:
                     last = 'the wrist would spin on the way down'
                     continue
-                if far is None:                       # the same for every line: only the wrist rolls
-                    far = self.can_go_out(hover, pointing)
+                if moves is None:                     # the same for every line: only the wrist rolls
+                    moves = self.can_be_moved(hover, pointing)
                 grip = {'tilt': tilt, 'pinch': q, 'hover': hover, 'misalign': self.misalign(q, directions[i]),
-                        'edge': not far}
-                if far:
+                        'edge': not moves}
+                if moves:
                     found[i] = grip
                 else:
                     edge.setdefault(i, grip)
         return {i: [g[i] for g in (found, edge) if i in g] for i in {**found, **edge}}, last
 
-    def can_go_out(self, hover, pointing):
-        """Whether the jaw can go REACH_ROOM further out from over a grip, pointing as it does."""
+    def can_be_moved(self, hover, pointing):
+        """Whether the jaw can go REACH_ROOM further out, and in, from over a grip, pointing as it does."""
         at = self.tool_at(hover)
         out = at[:2] - pan_axis()[:2]
+        out = np.append(out / np.linalg.norm(out), 0.0)
         try:
-            self.quick_solve(at + np.append(out * (REACH_ROOM / np.linalg.norm(out)), 0.0), hover, pointing, grip=False)
+            for room in REACH_ROOM:
+                self.quick_solve(at + out * room, hover, pointing, grip=False)
         except kin.Unreachable:
             return False
         return True
@@ -4584,6 +4587,9 @@ class NearLooks:
         """How step p's piece was seen to hang in the jaws (hangs_at), kept in the look's record and for the grip."""
         look['held'] = {n: v for n, v in held.items() if n not in ('rim', 'hang')}
         if 'hang' not in held:
+            if 'off_mm' not in held:             # nor by an earlier look
+                say(f"    the camera does not see the {cb.NAMES[p['piece'].lower()]}'s foot in the jaws "
+                    f"({held['not_found']}): it goes by the jaws")
             return
         self.hang = held['hang']
         look['held']['hang_mm'] = [round(float(v) * 1000, 1) for v in self.hang]
