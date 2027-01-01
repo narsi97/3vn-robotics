@@ -58,6 +58,11 @@ NAMES = {'p': 'pawn', 'n': 'knight', 'b': 'bishop', 'r': 'rook', 'q': 'queen', '
 SIDES = ('near', 'far', 'left', 'right')
 #: The spot a captured piece is put down on, off the board.
 CAPTURED = 'off'
+#: Spots on the table beside the board that the board's reset (board_reset.py) takes pieces from: their
+#: name, as 'spot 3' -> (file, rank, height, by): squares from a1's centre, as `Board.local` has them, m
+#: over the board's top, and who put the piece there, 'arm' or 'you'. In a position they stand beside the
+#: squares, and FEN leaves them out.
+SPOTS = {}
 #: A piece's base, the wide disc it stands on, when the pieces file does not say.
 BASE_HEIGHT_MM = 8
 
@@ -67,6 +72,8 @@ BASE_HEIGHT_MM = 8
 def parse_square(name):
     """'e2' -> (4, 1): file and rank from 0."""
     name = str(name).strip().lower()
+    if name in SPOTS:
+        return SPOTS[name][:2]
     if len(name) != 2 or name[0] not in FILES or name[1] not in '12345678':
         raise ValueError(f'{name!r} is not a square (a1 to h8)')
     return FILES.index(name[0]), int(name[1]) - 1
@@ -122,9 +129,16 @@ class Board:
                 + (rank - 3.5) * self.square * self.rank_axis + height * self.up)
 
     def centre_of(self, name, height=0.0):
-        """A square's centre on the top face, or `height` above it."""
+        """A square's centre on the top face, or `height` above it; a spot's (SPOTS), on the table."""
         f, r = parse_square(name)
+        if name in SPOTS:
+            height += SPOTS[name][2]
         return self.point(f, r, height)
+
+    def nearest_to(self, name):
+        """A square's centre; for a spot beside the board, that of the square nearest to it."""
+        f, r = (min(max(v, 0), 7) for v in parse_square(name))
+        return self.point(f, r)
 
     def local(self, xyz):
         """A point in the base frame -> (file, rank, height): squares from a1's centre, m up."""
@@ -280,6 +294,29 @@ def white_piece(letter):
     return letter.isupper()
 
 
+class Carry(str):
+    """
+    One piece taken from a square, or a spot beside the board (SPOTS), to a free square: what the board's
+    reset makes of moves, no rule of chess in it. As a text, its name: 'e4-e2', 'spot 3-d1'.
+    """
+
+    def __new__(cls, a, b):
+        new = super().__new__(cls, f'{a}-{b}')
+        new.a, new.b = a, b
+        return new
+
+    def steps(self, position):
+        if position.get(self.a) is None:
+            raise ValueError(f'{self}: no piece on {self.a}')
+        if position.get(self.b) is not None:
+            raise ValueError(f'{self}: a piece stands on {self.b}')
+        parse_square(self.b)
+        after = dict(position)
+        letter = after.pop(self.a)
+        after[self.b] = letter
+        return [(self.a, self.b, letter)], after
+
+
 def steps(position, move):
     """
     What the arm does for a move, one piece at a time: [(from, to, letter)],
@@ -287,6 +324,8 @@ def steps(position, move):
     Checks only what the arm needs: a piece on the from-square, not one of
     its own colour on the to-square.
     """
+    if isinstance(move, Carry):
+        return move.steps(position)
     a, b, promo = parse_move(move)
     piece = position.get(a)
     if piece is None:

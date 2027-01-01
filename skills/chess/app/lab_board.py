@@ -99,7 +99,7 @@ def scene(paths, board_path, position, plan=None, beside=()):
     last = (state or {}).get('last') or {}
     stand = [(square, letter, board.centre_of(square))
              for square, letter in sorted((plan['position'] if plan else position).items())]
-    stand += [(None, piece['piece'], piece['stands']) for piece in (plan or {}).get('off') or beside]
+    stand += [(piece.get('square'), piece['piece'], piece['stands']) for piece in (plan or {}).get('off') or beside]
     return {
         'board': {'centre': numbers(board.centre), 'file_axis': numbers(board.file_axis),
                   'rank_axis': numbers(board.rank_axis), 'up': numbers(board.up), 'square': board.square,

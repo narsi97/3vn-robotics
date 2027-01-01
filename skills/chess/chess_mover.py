@@ -1140,6 +1140,16 @@ def obstacles(board, pieces, position, near=None, reach=2):
     return out
 
 
+def ground(board, pieces, square):
+    """
+    What the jaws work over at `square`, (point, up), and what else is in their way there: on the board its
+    top, and nothing; at a spot beside it (cb.SPOTS) the table, and the board's own side.
+    """
+    if square in cb.SPOTS:
+        return (board.centre_of(square), board.up), board_block(board, pieces)
+    return (board.centre, board.up), []
+
+
 def standing_off(pieces):
     """The captured pieces standing on the table beside the board, as `obstacles` gives those on it."""
     out = []
@@ -1496,7 +1506,7 @@ def plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise):
     """One piece from square a to square b (or the capture spot) at a given lift: both grips."""
     sizes = cb.piece_sizes(pieces, letter)
     name = cb.NAMES[letter.lower()]
-    near_a = obstacles(board, pieces, occupied, a)
+    near_a = obstacles(board, pieces, occupied, a) + ground(board, pieces, a)[1]
     try:
         pick = plan_grip_at(arm, board, board.centre_of(a), board.up, sizes, near_a, rise, held=False, every=True)
     except kin.Unreachable as exc:
@@ -1555,6 +1565,8 @@ def check_step(arm, board, pieces, occupied, p, here, tuck, board_b=None):
                    + obstacles(board_b, pieces, {sq: v for sq, v in occupied.items() if sq in far}))
     # Down to the table beside a thick board, and up again: its side is in the way too.
     at_b = near_b + (board_block(board, pieces) if p['to'] == cb.CAPTURED else [])
+    under_a, side = ground(board, pieces, a)
+    at_a, between = others + side, between + side
     open_a, open_b = (p['pick']['jaw'], None), (p['place']['jaw'], None)
     held = (p['held_jaw'], p['sizes'])
     # Over the piece, before the jaws go down round it and once they have let go of it, they clear
@@ -1574,8 +1586,8 @@ def check_step(arm, board, pieces, occupied, p, here, tuck, board_b=None):
                             f'{cb.NAMES[p["piece"].lower()]} they '
                             + ('go down round' if which == 'pick' else 'let go of'))
     legs = [(f'-> over {a}', here, p['pick']['hover'], 'transit', open_a, over_board, others),
-            (f'over {a} -> down', p['pick']['hover'], p['pick']['pinch'], 'vertical', open_a, over_board, others),
-            (f'{a} -> up', p['pick']['pinch'], p['pick']['hover'], 'vertical', held, over_board, others),
+            (f'over {a} -> down', p['pick']['hover'], p['pick']['pinch'], 'vertical', open_a, under_a, at_a),
+            (f'{a} -> up', p['pick']['pinch'], p['pick']['hover'], 'vertical', held, under_a, at_a),
             (f'over {a} -> over {b}', p['pick']['hover'], p['place']['hover'], 'transit', held, over_board, between),
             (f'over {b} -> down', p['place']['hover'], p['place']['pinch'], 'vertical', held, under_b, at_b),
             (f'{b} -> up', p['place']['pinch'], p['place']['hover'], 'vertical', open_b, under_b, at_b)]
@@ -1791,7 +1803,7 @@ def plan_move(arm, board, pieces, position, move, q0, reach=None, spot=None, loo
     """
     moves, now, after = steps_left(position, move, done)
     refused = set((reach or {}).get('refused', []))
-    for a, b, _ in moves:
+    for a, b, _ in [] if isinstance(move, cb.Carry) else moves:      # a reset's are planned square by square already
         for sq in (a, b):
             if sq in refused:
                 raise MoveRefused(f'{sq} failed the reach check: the arm cannot work there')
@@ -2234,7 +2246,8 @@ def plan_steps(arm, board, pieces, position, moves, spot, tuck, here):
         rise = carry_rise(board, pieces, occupied, board.centre_of(a), to_point,
                           cb.piece_sizes(pieces, letter))
         first = last = None
-        for rise in lifts(rise, tall):
+        deep = -board.local(board.centre_of(a))[2]            # a spot on the table: so far under the board's top
+        for rise in lifts(rise + deep, tall + deep):
             try:
                 p = plan_step(arm, board, pieces, occupied, a, b, letter, spot, rise)
                 p['clear_m'] = check_step(arm, board, pieces, occupied, p, here, tuck)
@@ -3478,7 +3491,8 @@ def another_line(arm, board, pieces, plan, k, p, point, here=None):
     (over the old one, if not given). Raises PlanError or kin.Unreachable.
     """
     old, last = p['pick'], None
-    near = obstacles(board, pieces, occupied_at(plan['position'], plan['steps'], k), p['from'])
+    near = (obstacles(board, pieces, occupied_at(plan['position'], plan['steps'], k), p['from'])
+            + ground(board, pieces, p['from'])[1])
     grips = plan_grip_at(arm, board, point, board.up, p['sizes'], near, p['rise_mm'] / 1000, held=False,
                          lines=[ln for ln in lines_for(p['sizes']) if list(ln) != list(old['line'])],
                          seed=old['pinch'], every=True)['options']
@@ -3852,10 +3866,10 @@ class NearLooks:
         aim = p['aim'] = {}
         for which in ('pick', 'place'):
             square = p['from'] if which == 'pick' else p['to']
-            if square == cb.CAPTURED:
-                continue
+            if square == cb.CAPTURED or cb.SPOTS.get(square, ' ')[-1] == 'arm':
+                continue           # put there as planned, by joints as far off as they are now: picked up so too
             board = p.get(f'board_{which}', plan['board'])
-            entry = aim[which] = {'at': board.centre_of(square)[:2], 'shift': np.zeros(3)}
+            entry = aim[which] = {'at': board.nearest_to(square)[:2], 'shift': np.zeros(3)}
             guess = self.learned.guess(which, entry['at']) if self.learned is not None else None
             if guess is None:
                 continue
@@ -3949,9 +3963,10 @@ class NearLooks:
     def onto(self, arm, plan, k, p, needed, board, here=None):
         """Step k with its pick's grip moved `needed` (m, base frame), the pieces round it on `board`, the fixed jaw
         where those leave it the most room: every leg checked again, from `here` (over it as it was, if not given)."""
-        beside = obstacles(board, self.pieces, occupied_at(plan['position'], plan['steps'], k), p['from'])
+        under, side = ground(board, self.pieces, p['from'])
+        beside = obstacles(board, self.pieces, occupied_at(plan['position'], plan['steps'], k), p['from']) + side
         grip = dict(aside(arm, p, 'pick', needed), gap=p['pick'].get('gap', GAP_FIXED))
-        grip = settled(arm, p['sizes'], grip, (board.centre, board.up), beside)
+        grip = settled(arm, p['sizes'], grip, under, beside)
         grip.pop('gaps')
         new = dict(p, pick=grip, board_pick=board)
         check_again(arm, board, self.pieces, plan, k, new, 'pick', p['pick']['hover'] if here is None else here)
@@ -4140,6 +4155,8 @@ class NearLooks:
         any more, or cannot be gone down to where it is.
         """
         name, square = cb.NAMES[p['piece'].lower()], p['from']
+        if square in cb.SPOTS:
+            return p, None
         self.tried, self.short = [], None  # it may have been pushed: what was seen before is of before
         needed, self.needs = self.needs, None
         seen = there = None                # what this look saw, and whether the piece stands there: None, not surely
@@ -4224,8 +4241,8 @@ class NearLooks:
         if which == 'pick':
             self.tried, self.needs, self.expect, self.hovered, self.known = [], None, None, None, False
             self.stands, self.stood, self.short = np.zeros(3), False, None
-        if (which == 'place' and p['to'] == cb.CAPTURED) or not self.looking:
-            return p, None
+        if p['from' if which == 'pick' else 'to'] in (cb.CAPTURED, *cb.SPOTS) or not self.looking:
+            return p, None         # beside the board: too few of its corners in view
         piece = None
         if which == 'pick' and p['piece'].lower() in ROUND_TOPS:
             p, piece = self.piece_over(arm, plan, k, p, 0)
@@ -4362,7 +4379,7 @@ class NearLooks:
         first): (what to do, as round_it has it; the step; what was seen). A piece with a round
         top by itself; otherwise, and if it is not found, the board is looked at, for the record.
         """
-        if not self.looking:
+        if not self.looking or p['from'] in cb.SPOTS:
             return 'close', p, None
         piece = None
         if p['piece'].lower() in ROUND_TOPS:
@@ -4509,7 +4526,8 @@ def check_aside(arm, board, pieces, occupied, p, new, which):
     name, qa, qb = f'at {square}, where the camera sees it', p[which]['pinch'], new[which]['pinch']
     arm.check_leg(name, qa, qb, 'vertical')
     arm.keep_clear_leg(name, qa, qb, jaw)
-    arm.leg_clearance(name, qa, qb, jaw, (board.centre, board.up), obstacles(board, pieces, occupied), holding)
+    under, side = ground(board, pieces, square)
+    arm.leg_clearance(name, qa, qb, jaw, under, obstacles(board, pieces, occupied) + side, holding)
 
 
 class EmptyJaw(RuntimeError):
@@ -4800,6 +4818,7 @@ def pick_up(arm, plan, k, p, step, near, done, correct=False, ask_above=False):
     pawn = seeing and p['piece'].lower() in ROUND_TOPS
     tries = PICK_TRIES if pawn else PICK_TRIES_BLIND if seeing else 1
     why = 'nothing in the jaw'
+    ask_above = ask_above or cb.SPOTS.get(square, ' ')[-1] == 'you'      # put there by hand: only eyes tell
     missed = False           # the last time down it closed, and held nothing
     ask_down = correct       # moved by hand from above, it asks down there too
     for n in range(tries):
@@ -5088,9 +5107,11 @@ def plan_for_lab(arm, plan, after_look=False):
     return {
         'at': datetime.datetime.now().isoformat(timespec='milliseconds'),       # tells one plan from the next
         'move': plan['move'], 'after_look': after_look, 'board': lowered(plan['board']).as_record(),
-        'position': dict(plan['position']),
+        'position': {sq: letter for sq, letter in plan['position'].items() if sq not in cb.SPOTS},
         'off': [{'piece': theirs(letter), 'stands': spot(point)}
-                for point, _, letter in plan['pieces'].get('put_off', [])],
+                for point, _, letter in plan['pieces'].get('put_off', [])]
+        + [{'piece': letter, 'square': sq, 'stands': spot(plan['board'].centre_of(sq))}
+           for sq, letter in plan['position'].items() if sq in cb.SPOTS],
         'start': drawn(arm, plan['start']), 'legs': plan_legs(arm, plan), 'settle_s': 0.3,
         'steps': [{'piece': p['piece'], 'from': p['from'], 'to': None if p['to'] == cb.CAPTURED else p['to'],
                    'held': [round(float(v), 5) for v in grip_offset(p['sizes'], True)],
@@ -5119,6 +5140,8 @@ def hand_out(arm, plan, after_look=False):
 
 
 def read_position(args):
+    if getattr(args, 'position', None) is not None:          # a reset's: the pieces beside the board in it too
+        return dict(args.position), 'given'
     if args.fen:
         return cb.parse_fen(args.fen), 'given'
     if POSITION.exists():
@@ -5202,7 +5225,9 @@ def cmd_move(args):
               'position_before': cb.to_fen(position), 'outcome': None}
     if done:
         record['done_before'] = list(done)      # the squares whose pieces an earlier try moved already
-    path = TRIALS / f'chess-{stamp()}.yaml'
+    record.update(getattr(args, 'also', {}))
+    # A reset's carries are no moves of a game: the records, the site's counts and the aim read chess-*.yaml.
+    path = TRIALS / f'{getattr(args, "records", "chess")}-{stamp()}.yaml'
     seen, eye, side = {}, None, None
     hand_out(arm, None)
     try:
@@ -5355,6 +5380,8 @@ def plain(value):
         return {plain(k): plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, np.ndarray)):
         return [plain(v) for v in value]
+    if isinstance(value, str):
+        return str(value)           # cb.Carry
     return value.item() if isinstance(value, np.generic) else value
 
 
