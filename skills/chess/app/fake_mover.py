@@ -10,6 +10,7 @@ real lens model, wherever the fake arm's joints put the camera).
 
     fake_mover.py --world DIR [--pace S] -- board --white far ...
     fake_mover.py --world DIR -- first-look ...
+    fake_mover.py --world DIR -- reset carry d4-d2 ...      (board_reset.py)
     fake_mover.py --world DIR --lab -- move d7d5 ...
 
 DIR is a pretend datasets/ folder (calibration/, trials/, chess/) inside
@@ -316,6 +317,9 @@ def run(world, argv, pace=0.0, lab=False):
         if command == 'first-look':
             import first_look  # noqa: PLC0415
             code = first_look.main(argv[1:])
+        elif command == 'reset':
+            import board_reset  # noqa: PLC0415
+            code = board_reset.main(argv[1:])
         else:
             code = cm.main(argv)
     finally:

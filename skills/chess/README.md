@@ -21,6 +21,7 @@ and on pictures the tests make, so no arm and no camera.
 | File | What |
 |---|---|
 | `chess_mover.py` | The mover: `board`, `reach`, `move`, `look`, `landed`, `rest` (`make chess-board`, `chess-reach`, `chess-move`, `chess-look`, `chess-landed`, `chess-rest`) |
+| `board_reset.py` | The board reset after a game: what the arm can put back and in which order (`plan`), and one piece carried (`carry`). The app runs both |
 | `chess_board.py` | The board as the arm sees it: where each square is and what stands on it. No arm, no camera |
 | `board_find.py` | The board found again in a picture, near where it was |
 | `landings.py` | Where a piece landed, from a picture and one click. No arm, no camera |
@@ -248,6 +249,44 @@ Some questions stay yours, and the page says so:
   can wait), and what measuring the board asks.
 
 The rules are in `app/jobs.py` (`by_itself`, `Auto`).
+
+## Resetting the board after a game
+
+When a game is over, **Reset the board** on the Play page has the arm put
+the pieces back where they start, those beside the board too. In the middle
+of a game the same button is under Moves.
+
+1. It works out what it can do. This takes 5 to 10 minutes, and nothing
+   moves.
+2. The page says how many pieces the arm can put back, how long it takes and
+   what is left to you, with the reason for each. It may ask two things of
+   you before it starts:
+   - **Move these yourself first**: a few pieces that stand so close
+     together that the jaws have no way down round any of them.
+   - **Pieces you took**: the arm knows where it put the ones it took, from
+     its own records. Where yours stand it cannot know, so it names a spot
+     for each, measured from the board's edge. Tick the ones you set there.
+     It stops over each and lets you correct the jaw before it goes down.
+3. It makes one carry after another, each with the same checks, looks,
+   questions and Stop as a move. With Auto off it asks before each one.
+   Put no piece on the board yourself meanwhile: the arm would not know.
+4. At the end it lists what is yours. Once every piece stands, **The board
+   stands: new game** starts the next one.
+
+A piece it finds no way for, or misses, waits until the others stand, and is
+then tried once more. After a miss where the camera cannot say that the piece
+still stands, and after a Stop, it pauses; if a piece may be anywhere, it asks
+you where it is now, and does not go on before you have said. Closing the app
+loses nothing: it picks up from the last carry's record.
+
+A carry is no move of a game. Its records are `datasets/trials/reset-*.yaml`,
+which the Records page, the site's counts and the arm's aim leave out. So it
+takes no picture to measure a landing in, whatever the game's setting. The
+game itself is kept in `datasets/chess/games/` when the next one begins.
+
+It works on the pretend arm too: a whole reset was played there from a
+finished game on 2027-01-01, 20 carries, with a Stop on the way. Not tried
+on the real arm yet.
 
 ## Correcting the arm by hand
 

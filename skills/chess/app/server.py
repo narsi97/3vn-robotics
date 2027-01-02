@@ -49,6 +49,7 @@ import game as chess  # noqa: E402
 import jobs  # noqa: E402
 import lab_board  # noqa: E402
 import records  # noqa: E402
+import reset_flow  # noqa: E402
 import setup_flow as sf  # noqa: E402
 
 STATIC = HERE / 'static'
@@ -124,6 +125,7 @@ class App:
     """Everything the page sees and does; the HTTP handler only passes requests in."""
 
     auto_wait = jobs.AUTO_WAIT      # s the page says that the arm is about to move, before Auto lets it
+    spots_sure = False              # a reset's pieces beside the board: you say which stand there
 
     def __init__(self, paths, python=sys.executable, fake_world=None, pace=0.0, opener=None,
                  stockfish=None, seed=None):
@@ -164,6 +166,8 @@ class App:
         except (ValueError, KeyError):
             self.game = self.new_game_obj()
         self._made_from_trials()
+        self.reset = reset_flow.ResetFlow(self, saved.get('reset'))
+        self.reset.pick_up()
         self.preview = cam.Preview(opener or self._default_opener())
         self.opponent, self.opponent_note = self._make_opponent()
         self._names = None
@@ -191,11 +195,15 @@ class App:
         state = yaml.safe_load((self.fake_world / 'world.yaml').read_text())
         return cm.board_at(state['board_at'])
 
-    def mover_argv(self, args, first_look=False):
+    #: The programs a run may be, and how fake_mover.py calls each.
+    PROGRAMS = {'chess_mover': (CHESS / 'chess_mover.py', []), 'first_look': (HERE / 'first_look.py', ['first-look']),
+                'board_reset': (CHESS / 'board_reset.py', ['reset'])}
+
+    def mover_argv(self, args, program='chess_mover'):
+        script, called = self.PROGRAMS[program]
         if self.fake:
             return [self.python, '-I', str(HERE / 'fake_mover.py'), '--world', str(self.fake_world),
-                    '--pace', str(self.pace), '--', *(['first-look'] if first_look else []), *args]
-        script = HERE / 'first_look.py' if first_look else CHESS / 'chess_mover.py'
+                    '--pace', str(self.pace), '--', *called, *args]
         return [self.python, '-I', str(script), *args]
 
     def ports(self):
@@ -219,7 +227,8 @@ class App:
         with self.lock:
             data = {'settings': self.settings, 'arm': self.arm, 'camera_check': self.camera_check,
                     'last': self.last, 'pending': self.pending, 'held': self.held,
-                    'landings': self.landings, 'game': self.game.as_record()}
+                    'landings': self.landings, 'game': self.game.as_record(),
+                    'reset': self.reset.state if hasattr(self, 'reset') else None}
             tmp = self.state_path.with_suffix('.tmp')
             tmp.write_text(json.dumps(data, indent=1))
             tmp.replace(self.state_path)
@@ -342,8 +351,8 @@ class App:
         return check
 
     # -- runs of the mover
-    def start(self, name, args, title, first_look=False, meta=None, on_end=None):
-        job = jobs.Job(name, self.mover_argv(args, first_look), cwd=str(ROOT), log_path=str(self.paths.log),
+    def start(self, name, args, title, program='chess_mover', meta=None, on_end=None):
+        job = jobs.Job(name, self.mover_argv(args, program), cwd=str(ROOT), log_path=str(self.paths.log),
                        title=title, meta=meta)
         job.on_end.append(self._ended)
         if on_end:
@@ -364,7 +373,7 @@ class App:
                 arm = 'holding'
             elif line.strip() == 'torque off' or 'limp: fold it down by hand' in line:
                 arm = 'limp'
-        if job.name in ('move', 'first_look') and job.returncode == 0 and 'planned only' not in text:
+        if job.name in ('move', 'first_look', 'reset') and job.returncode == 0 and 'planned only' not in text:
             arm = 'held upright'
         if any(WAITS_OVER in line for line in out):
             arm = 'waiting over the board'
@@ -400,10 +409,11 @@ class App:
         if kind == 'reach':
             return self.start('reach', ['reach', *pieces], 'Working out the reach map', on_end=self._reach_ended)
         if kind == 'first_look':
+            self.reset.refuse('/api/game/first-look')
             self._need_board()
             args = [*pieces, '--fen', self.game.position.placement(), *self._camera_arg(),
                     '--wait', self.settings['wait']]
-            return self.start('first_look', args, 'The arm\'s first look', first_look=True)
+            return self.start('first_look', args, 'The arm\'s first look', program='first_look')
         if kind == 'rest':
             return self.start('rest', ['rest'], 'Letting the arm down')
         if kind == 'landing':
@@ -510,6 +520,7 @@ class App:
         if changes:
             self.set_settings(changes)
         with self.lock:
+            self._keep_game()
             self.game = self.new_game_obj()
             self.pending = None
             self.last = None
@@ -517,6 +528,16 @@ class App:
             self.choose_arm_move()
             self.save()
         return self.game_state()
+
+    def _keep_game(self):
+        """The game that ends here, written to games/ beside the arm's pictures: the app keeps only the one going on."""
+        if self.game.moves:
+            folder = self.paths.out / 'games'
+            folder.mkdir(parents=True, exist_ok=True)
+            status = self.game.status()
+            (folder / f'{now().replace(":", "").replace("T", "_")}.json').write_text(json.dumps(
+                {'ended': now(), 'status': status, 'final': self.game.position.fen(), 'game': self.game.as_record()},
+                indent=1, default=str))
 
     def game_start_placement(self):
         """The pieces as the game starts, for the board's last shot (white's side from the pieces)."""
@@ -971,7 +992,7 @@ class App:
     def live_look(self):
         """The picture the running move's look just took, once it is written."""
         job = self.runner.job
-        if not job or job.name != 'move' or not job.started or not job.running:
+        if not job or job.name not in ('move', 'reset') or not job.started or not job.running:
             return None
         found = [p for p in self.paths.out.glob('look-move-*/seen.png') if p.stat().st_mtime >= job.started - 1]
         if not found:
@@ -1034,9 +1055,12 @@ class App:
     def state(self, page=True):
         """Everything the page shows. `page`: whether it is the page that asks (jobs.Auto.shown)."""
         job = self.runner.job
-        if job and job.name == 'move' and self.runner.busy():
-            self._follow_instead(job)
-            self._take_pictures(job)
+        if job and self.runner.busy():
+            if job.name == 'move':
+                self._follow_instead(job)
+                self._take_pictures(job)
+            elif job.name == 'reset':
+                self.reset.follow_instead(job)
         ports = self.ports()
         return {
             'mode': self.mode,
@@ -1052,6 +1076,7 @@ class App:
             'landings': self.landings_to_click(),
             'settings': self.settings,
             'game': self.game_state(),
+            'reset': self.reset.shown(),
         }
 
     def lab_plan(self):
@@ -1063,7 +1088,7 @@ class App:
         """
         with self.lock:
             job, pending = self.runner.job, (self.pending or {}).get('uci')
-        if job is None or job.name != 'move' or not job.started or job.stopped:
+        if job is None or job.name not in ('move', 'reset') or not job.started or job.stopped:
             return None
         asks = job.question is not None            # seen before the answers: the go takes the question away
         if job.meta.get('plan_only') and job.returncode in (None, 0):
@@ -1083,7 +1108,13 @@ class App:
         with self.lock:
             position, held = dict(self.game.position.pieces()), self.held
             took = [m['trial'] for m in self.game.moves if m['by'] == 'arm' and 'x' in m['san'] and m.get('trial')]
+            reset = self.reset.state and dict(self.reset.state)
         beside = [piece for trial in took for piece in lab_board.put_off(self.paths.root / trial)]
+        if reset:
+            position = dict(reset['position'])
+            if reset['beside'] is not None:         # else still being worked out: as the game left them
+                beside = [{'piece': s['letter'], 'square': s['spot'], 'file': s['file'], 'rank': s['rank']}
+                          for s in reset['beside'] if s['there']]
         return dict(lab_board.scene(self.paths, self.board_path(), position, plan, beside), held=held,
                     mode=self.mode, busy=self.runner.busy())
 
@@ -1109,19 +1140,21 @@ class LabApp(App):
 
     mode, mode_words = 'lab', 'arm in the lab'
     auto_wait = 0               # no one stands at it to be warned
+    spots_sure = True           # no one stands at it: the pieces beside its board are drawn where the reset has them
     thinks = False              # you made your move, and the arm's is being chosen
 
     def ports(self):
         return ['the 3D lab']
 
-    def mover_argv(self, args, first_look=False):
-        return [self.python, '-I', str(HERE / 'fake_mover.py'), '--world', str(self.fake_world), '--lab', '--', *args]
+    def mover_argv(self, args, program='chess_mover'):
+        return [self.python, '-I', str(HERE / 'fake_mover.py'), '--world', str(self.fake_world), '--lab', '--',
+                *self.PROGRAMS[program][1], *args]
 
     def _move_options(self):
         return ['--wait', self.settings['wait'], '--no-step', '--no-look', '--no-aim', '--no-side-camera']
 
     def start(self, name, *args, **kwargs):
-        if name != 'move':
+        if name not in ('move', 'reset', 'reset_plan'):
             raise ValueError('The arm in the lab only makes its moves: it needs no setup, no measuring and no rest.')
         return super().start(name, *args, **kwargs)
 
@@ -1435,6 +1468,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(409, {'error': f'This page is now connected to the {app.mode_words}: nothing was '
                                              'done. Look at it again, then press what you want.'}, extra=extra)
         routes = {
+            '/api/reset/start': lambda: (app.reset.start(), app.state())[1],
+            '/api/reset/spot': lambda: (app.reset.spot(body.get('spot'), body.get('there') is True), app.state())[1],
+            '/api/reset/go': lambda: (app.reset.go(body.get('first') is True), app.state())[1],
+            '/api/reset/where': lambda: (app.reset.where(body.get('at')), app.state())[1],
+            '/api/reset/again': lambda: (app.reset.again(), app.state())[1],
+            '/api/reset/end': lambda: (app.reset.end(), app.state())[1],
+            '/api/reset/call-off': lambda: (app.reset.call_off(), app.state())[1],
+            '/api/reset/finish': lambda: (app.reset.finish(), app.state())[1],
             '/api/connect': lambda: self.arms.connect(body.get('mode'), body.get('anyway') is True).state(),
             '/api/settings': lambda: (app.set_settings(body), app.state())[1],
             '/api/auto': lambda: (app.auto.switch(body.get('on') is True), app.state())[1],
@@ -1461,6 +1502,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if route is None:
             return self._send(404, {'error': 'no such action'})
         try:
+            app.reset.refuse(url.path)
             return self._send(200, route(), extra=extra)
         except (ValueError, RuntimeError) as exc:
             return self._send(400, {'error': str(exc)}, extra=extra)

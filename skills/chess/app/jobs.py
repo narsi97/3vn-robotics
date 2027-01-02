@@ -89,7 +89,7 @@ HAS_STOPPED = re.compile(r'\s*(stopped|STOPPED)\b')
 STOP_ANSWERS = ('no', 'stop', 'q', 'keep')
 #: The runs that never move the arm: late, they are no reason to cut its power (it may be holding itself up).
 #: One that comes to move it has to leave this list.
-NEVER_MOVE = ('board', 'reach')
+NEVER_MOVE = ('board', 'reach', 'reset_plan')
 
 #: What a move of the lab's arm comes to that you stop, or do not let it make.
 BACK = 'Stopped: the arm and the pieces are back where they were.'
